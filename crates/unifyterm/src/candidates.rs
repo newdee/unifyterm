@@ -12,6 +12,10 @@
 //! | Tab, Right     | put the chosen command on the input line, not run it    |
 //! | Enter          | the same, when a row is chosen; else Enter is the shell's |
 //! | Esc            | close the list until the input changes                  |
+//!
+//! Up and Down with no list showing are the shell's: they walk its own history. The command
+//! each puts on the line is not typed, so no list opens for it until a key types something:
+//! Up again goes on to the command before, as in any shell.
 
 use unifyterm_history::Candidate;
 use unifyterm_programs::Offer;
@@ -69,16 +73,28 @@ pub(crate) struct Candidates {
     /// The input last asked about, and its number: answers to older questions are dropped.
     asked_for: Option<String>,
     asked: u64,
+    /// Up or Down went to the shell: it is walking its history, and no list opens until a key types.
+    walking: bool,
 }
 
 impl Candidates {
     /// The question to ask for the input now on the line, if one is needed:
     /// its number and its text. `None` input (no input line) closes the list.
     pub(crate) fn question(&mut self, input: Option<&str>) -> Option<(u64, String)> {
-        let Some(text) = input.filter(|text| !text.trim().is_empty()) else {
+        // No input line: a command is running; the walk through the shell's history is over too.
+        let Some(line) = input else {
             self.close_all();
             return None;
         };
+        // An empty line: no list. A shell walking its history empties the line before it puts the
+        // next command there: the walk goes on.
+        let Some(text) = Some(line).filter(|text| !text.trim().is_empty()) else {
+            self.close_list();
+            return None;
+        };
+        if self.walking {
+            return None;
+        }
         if self.quiet_for.as_deref() == Some(text) {
             return None;
         }
@@ -113,6 +129,9 @@ impl Candidates {
 
     /// The rows to draw and the chosen one; `None` when the list is closed.
     pub(crate) fn visible(&self) -> Option<(&[Row], Option<usize>, &str)> {
+        if self.walking {
+            return None;
+        }
         let input = self.shown_for.as_deref()?;
         (!self.rows.is_empty() && self.quiet_for.is_none()).then_some((self.rows.as_slice(), self.chosen, input))
     }
@@ -141,7 +160,24 @@ impl Candidates {
         Outcome::Taken
     }
 
+    /// Up or Down went to the shell (no list showing): the lines it puts there are its history's,
+    /// not typed, and no list opens for them.
+    pub(crate) fn walked(&mut self) {
+        self.walking = true;
+        self.chosen = None;
+    }
+
+    /// A key that types or changes the line: the list may open again.
+    pub(crate) fn typed(&mut self) {
+        self.walking = false;
+    }
+
     fn close_all(&mut self) {
+        self.walking = false;
+        self.close_list();
+    }
+
+    fn close_list(&mut self) {
         self.shown_for = None;
         self.rows.clear();
         self.chosen = None;
@@ -247,6 +283,32 @@ mod tests {
         let (number, _) = list.question(Some("panes k")).unwrap();
         list.answer(number, Vec::new(), vec![offer("panes kill-pane", "Close a pane")]);
         assert_eq!(shown(&list), ["panes kill-pane"], "with nothing in the history, the lists' words alone");
+    }
+
+    #[test]
+    fn up_walks_the_shell_s_history_until_a_key_types() {
+        let mut list = Candidates::default();
+        // An empty line: Up is the shell's, and it puts the last command there.
+        assert_eq!(list.question(Some("")), None);
+        assert_eq!(list.key(Key::Previous), Outcome::Passed);
+        list.walked();
+        assert_eq!(list.question(Some("git status")), None, "a line the shell recalled: no list");
+        assert!(list.visible().is_none());
+        assert_eq!(list.key(Key::Previous), Outcome::Passed, "Up again: the shell's, the command before");
+        // PowerShell empties the line before it puts the next command there.
+        assert_eq!(list.question(Some("")), None);
+        assert_eq!(list.question(Some("cargo test")), None, "still walking, the empty line between notwithstanding");
+        // A key types: the list is back for what is on the line.
+        list.typed();
+        let (number, text) = list.question(Some("cargo test -")).expect("asked again once typed");
+        assert_eq!(text, "cargo test -");
+        list.answer(number, rows(&["cargo test --workspace"]), Vec::new());
+        assert_eq!(shown(&list), ["cargo test --workspace"]);
+        assert_eq!(list.key(Key::Previous), Outcome::Taken, "with the list showing, Up chooses in it, as before");
+        // A command run (no input line) ends the walk.
+        list.walked();
+        list.question(None);
+        assert!(list.question(Some("ls")).is_some(), "the next prompt: typing opens the list");
     }
 
     #[test]

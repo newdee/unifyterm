@@ -95,6 +95,8 @@ On macOS the window's own keys use Cmd, as the second column shows; the keys at 
 | Enter | Enter | With a command chosen: put it on the line (it does not run) |
 | Esc | Esc | Close the list or a popup |
 
+With no list showing, Up and Down are the shell's: they walk its own history, and no list opens for the commands they bring back until you type; Up again gives the command before. With the list showing, they choose in it.
+
 In a popup, Enter takes what it offers (a corrected command goes on the line, not run) and Esc closes it. A click on a tab goes to it; a middle click closes it. A click on an agent's card goes to its pane, or copies where the pane is when that fails.
 
 ## Settings

@@ -947,6 +947,10 @@ impl TerminalView {
             "escape" if plain => Some(candidates::Key::Close),
             _ => None,
         };
+        // Any other key types or changes the line: the list may open again (see `walked` below).
+        if !matches!(list_key, Some(candidates::Key::Next | candidates::Key::Previous)) {
+            self.candidates.typed();
+        }
         if let Some(list_key) = list_key {
             match self.candidates.key(list_key) {
                 // Right with no row chosen takes the model's suggestion, when there is one.
@@ -957,6 +961,10 @@ impl TerminalView {
                         cx.stop_propagation();
                         return;
                     }
+                }
+                // Up, Down, Ctrl-P, Ctrl-N with no list: the shell walks its history; no list for those lines.
+                Outcome::Passed if matches!(list_key, candidates::Key::Next | candidates::Key::Previous) => {
+                    self.candidates.walked();
                 }
                 Outcome::Passed => {}
                 Outcome::Taken => {
@@ -1020,6 +1028,9 @@ impl TerminalView {
 
     fn paste_clipboard(&mut self, cx: &mut Context<'_, Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        // Pasted is typed: the list may open again (the paste keys are an action, not a key the
+        // terminal's key handler sees).
+        self.candidates.typed();
         logged(self.session.paste(&text));
         self.session.clear_selection();
         self.session.scroll_to_bottom();
@@ -1152,6 +1163,8 @@ impl EntityInputHandler for TerminalView {
             return;
         }
         self.session.clear_selection();
+        // Typed (an input method's text too, which comes with no key of its own): the list may open again.
+        self.candidates.typed();
         self.send(text.as_bytes(), cx);
     }
 
