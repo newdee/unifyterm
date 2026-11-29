@@ -1,0 +1,16 @@
+[package]
+name = "unifyterm-process"
+description = "Starting a program from UnifyTerm's window as the person would: found where their login shell finds it, with no console window, and stopped with everything it started."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

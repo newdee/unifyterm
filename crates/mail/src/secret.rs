@@ -11,11 +11,15 @@ const SERVICE: &str = "unifyterm-mail";
 /// The password for `login`: from `command` when it names a program, else from the keychain.
 pub fn password(login: &str, command: &[String]) -> Result<String> {
     if let Some((program, arguments)) = command.split_first().filter(|(program, _)| !program.trim().is_empty()) {
-        let output = std::process::Command::new(program)
-            .args(arguments)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .with_context(|| format!("mail.password_command: run {program}"))?;
+        // Found as the person's shell finds it (UnifyTerm opened from the Dock has a short PATH),
+        // with no console window.
+        let Some(place) = unifyterm_process::place(program) else {
+            bail!("mail.password_command: {program} was not found");
+        };
+        let mut run = place.command();
+        run.args(arguments).stdin(std::process::Stdio::null());
+        unifyterm_process::no_window(&mut run);
+        let output = run.output().with_context(|| format!("mail.password_command: run {program}"))?;
         if !output.status.success() {
             bail!("mail.password_command: {program} ended with {}", output.status);
         }
@@ -63,5 +67,7 @@ mod tests {
         let silent: Vec<String> =
             if cfg!(windows) { ["cmd", "/c", "rem"] } else { ["sh", "-c", "true"] }.map(String::from).to_vec();
         assert!(format!("{:#}", password("me@example.com", &silent).expect_err("nothing")).contains("printed nothing"));
+        let missing = vec!["no-such-program-anywhere".to_owned()];
+        assert!(format!("{:#}", password("me@example.com", &missing).expect_err("none")).contains("was not found"));
     }
 }

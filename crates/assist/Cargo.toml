@@ -17,6 +17,8 @@ ureq = { version = "3.5", features = ["json"] }
 unifyterm-history = { path = "../history" }
 # How near a mistyped name is to a known one: the same rule as for a program's own commands.
 unifyterm-programs = { path = "../programs" }
+# Programs started as the person would: found by the login shell's PATH, stopped with what they start.
+unifyterm-process = { path = "../process" }
 dirs = "6"
 
 [dev-dependencies]

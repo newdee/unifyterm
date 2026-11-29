@@ -54,6 +54,8 @@ unifyterm-assist = { path = "../assist" }
 unifyterm-programs = { path = "../programs" }
 # The mail (Ctrl-Shift-M): the mailbox, its sync and sending.
 unifyterm-mail = { path = "../mail" }
+# Programs started as the person would: found by the login shell's PATH, stopped with what they start.
+unifyterm-process = { path = "../process" }
 # The mail's times, in the local time zone (already in the tree through imap).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"

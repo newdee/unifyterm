@@ -411,7 +411,7 @@ fn own_help(ut: &std::path::Path, names: &[String], command: &str) -> Option<Str
     }
     let mut run = std::process::Command::new(ut);
     run.args([name, "--help"]);
-    crate::shell::no_window(&mut run);
+    unifyterm_process::no_window(&mut run);
     let output = run.output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     Some(text.chars().take(MOST).collect())

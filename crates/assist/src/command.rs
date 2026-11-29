@@ -7,10 +7,9 @@
 //! it reads no project's files or instructions. It gets a fixed time; then
 //! it is stopped, with every program it started.
 
-use std::ffi::OsString;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Process, ExitStatus, Stdio};
+use std::path::PathBuf;
+use std::process::{Command as Process, ExitStatus, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -25,9 +24,6 @@ const LOOK: Duration = Duration::from_millis(50);
 const PROMPT: &str = "{prompt}";
 /// The most of what a failed program said that is kept for the message.
 const SAID: usize = 300;
-/// How long the user's login shell gets to say its `PATH`.
-#[cfg(unix)]
-const SHELL_WAIT: Duration = Duration::from_secs(5);
 
 /// A program that answers questions.
 #[derive(Debug, Clone)]
@@ -80,16 +76,13 @@ fn with_question(arguments: &[String], question: String) -> (Vec<String>, Option
 impl Provider for Command {
     fn complete(&self, request: &Request) -> Result<String, Error> {
         let name = self.name();
-        let Some(place) = place(name) else { return Err(Error::NoProgram(name.to_owned())) };
+        let Some(place) = unifyterm_process::place(name) else { return Err(Error::NoProgram(name.to_owned())) };
         if let Err(error) = std::fs::create_dir_all(&self.directory) {
             return Err(Error::Failed(format!("make {}: {error}", self.directory.display())));
         }
         let (arguments, input) = with_question(&self.line[1..], prompt(request));
-        let mut process = Process::new(&place.program);
+        let mut process = place.command();
         process.args(arguments).current_dir(&self.directory);
-        if let Some(path) = &place.path {
-            process.env("PATH", path);
-        }
         let ran = run(process, input.as_deref(), request.timeout.max(self.wait), name)?;
         if !ran.status.success() {
             let said = String::from_utf8_lossy(if ran.err.is_empty() { &ran.out } else { &ran.err }).into_owned();
@@ -99,72 +92,6 @@ impl Provider for Command {
         let answer = String::from_utf8_lossy(&ran.out).trim().to_owned();
         if answer.is_empty() { Err(Error::BadAnswer(format!("{name} printed nothing"))) } else { Ok(answer) }
     }
-}
-
-/// Where a program is, and the `PATH` it is to run with when that is not this process's own.
-struct Place {
-    program: PathBuf,
-    path: Option<OsString>,
-}
-
-/// Where `program` is: as named when the name is a path, else in this
-/// process's `PATH`, else in the `PATH` of the user's login shell.
-///
-/// UnifyTerm opened from the Dock or a launcher has the system's short
-/// `PATH`, without Homebrew's or the user's directories: an agent's command
-/// line is not in it, and neither is the `node` it runs with. So the program
-/// then runs with the login shell's `PATH`.
-fn place(program: &str) -> Option<Place> {
-    if program.trim().is_empty() {
-        return None;
-    }
-    if program.contains(['/', '\\']) {
-        return Path::new(program).is_file().then(|| Place { program: program.into(), path: None });
-    }
-    if let Some(found) = find_in(program, &std::env::var_os("PATH").unwrap_or_default()) {
-        return Some(Place { program: found, path: None });
-    }
-    let path = login_path()?;
-    find_in(program, &path).map(|found| Place { program: found, path: Some(path) })
-}
-
-/// The first file called `program` in the directories of `path`. On
-/// Windows a program is named without its extension: the extensions of
-/// `PATHEXT` are tried in order, so `pi` finds `pi.cmd`.
-fn find_in(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    let extensions: Vec<String> = if cfg!(windows) {
-        let known = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        // The name as it is first: it may have its extension already.
-        std::iter::once(String::new()).chain(known.split(';').map(str::to_owned)).collect()
-    } else {
-        vec![String::new()]
-    };
-    std::env::split_paths(path)
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .flat_map(|directory| extensions.iter().map(move |extension| directory.join(format!("{program}{extension}"))))
-        .find(|file| file.is_file())
-}
-
-/// The `PATH` the user's login shell has, asked once: `$SHELL -l -c 'printenv PATH'`.
-#[cfg(unix)]
-fn login_path() -> Option<OsString> {
-    static PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| {
-        let shell = std::env::var("SHELL").ok()?;
-        let mut process = Process::new(&shell);
-        process.args(["-l", "-c", "printenv PATH"]);
-        let ran = run(process, None, SHELL_WAIT, &shell).ok()?;
-        // A profile file may print lines of its own: the path is the last line that is one.
-        let said = String::from_utf8_lossy(&ran.out).into_owned();
-        said.lines().map(str::trim).rfind(|line| line.starts_with('/')).map(OsString::from)
-    })
-    .clone()
-}
-
-/// Windows has one `PATH` for programs however they are started.
-#[cfg(not(unix))]
-const fn login_path() -> Option<OsString> {
-    None
 }
 
 /// A program that ended: how, and what it printed.
@@ -182,7 +109,7 @@ fn run(mut process: Process, input: Option<&str>, wait: Duration, name: &str) ->
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    apart(&mut process);
+    unifyterm_process::apart(&mut process);
     let mut child = match process.spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Error::NoProgram(name.to_owned())),
@@ -202,7 +129,7 @@ fn run(mut process: Process, input: Option<&str>, wait: Duration, name: &str) ->
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
             Ok(None) | Err(_) => {
-                stop(&mut child);
+                unifyterm_process::stop(&mut child);
                 return Err(Error::Failed(format!("{name} gave no answer in {} s: it was stopped", wait.as_secs())));
             }
         }
@@ -210,7 +137,7 @@ fn run(mut process: Process, input: Option<&str>, wait: Duration, name: &str) ->
     // A program it started may still hold the pipes open: they are not waited for longer than a moment.
     let moment = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
     let (Ok(out), Ok(err)) = (out.recv_timeout(moment), err.recv_timeout(moment)) else {
-        stop(&mut child);
+        unifyterm_process::stop(&mut child);
         return Err(Error::Failed(format!("{name} ended, but what it started holds its output open")));
     };
     Ok(Ran { status, out, err })
@@ -228,49 +155,6 @@ fn read_all<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Receiver<Vec<
         let _ = send.send(bytes);
     });
     receive
-}
-
-/// Sets a process up to be stopped with everything it starts, and to show no window.
-fn apart(process: &mut Process) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        /// `CREATE_NO_WINDOW`: a console program started by a window program gets no console window.
-        const NO_WINDOW: u32 = 0x0800_0000;
-        process.creation_flags(NO_WINDOW);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        // A process group of its own: the group is what gets stopped.
-        process.process_group(0);
-    }
-}
-
-/// Stops a program and every program it started.
-fn stop(child: &mut Child) {
-    let id = child.id().to_string();
-    // Windows: `taskkill /T` ends the tree below the program. Unix: the program leads a
-    // process group (see `apart`); a signal to minus its number goes to the whole group.
-    let mut killer = if cfg!(windows) {
-        let mut killer = Process::new("taskkill");
-        killer.args(["/PID", &id, "/T", "/F"]);
-        killer
-    } else {
-        let mut killer = Process::new("kill");
-        killer.args(["-KILL", "--", &format!("-{id}")]);
-        killer
-    };
-    killer.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        killer.creation_flags(0x0800_0000);
-    }
-    let _ = killer.status();
-    // Whatever the above did, the program itself is stopped and waited for: no zombie is left.
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 #[cfg(test)]
@@ -390,19 +274,5 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "stopped at its time: {:?}", started.elapsed());
         std::thread::sleep(Duration::from_secs(4));
         assert!(!directory.path().join("late.txt").exists(), "what it started was stopped too");
-    }
-
-    #[test]
-    fn a_program_is_found_by_its_name_in_a_path() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = if cfg!(windows) { "agent.cmd" } else { "agent" };
-        std::fs::write(directory.path().join(file), "").unwrap();
-        let path = std::env::join_paths([Path::new("no-such-directory"), directory.path()]).unwrap();
-        // Windows does not tell `agent.cmd` from `agent.CMD`: the extension is as PATHEXT writes it.
-        let found = find_in("agent", &path).map(|found| found.to_string_lossy().to_lowercase());
-        let wanted = directory.path().join(file).to_string_lossy().to_lowercase();
-        assert_eq!(found, Some(wanted), "without its extension on Windows");
-        assert_eq!(find_in("other", &path), None);
-        assert_eq!(find_in("agent", std::ffi::OsStr::new("")), None, "an empty PATH names no directory");
     }
 }

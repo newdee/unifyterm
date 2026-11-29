@@ -1,5 +1,27 @@
 # 验收记录
 
+## 2026-11-29 · 插件第一期·三（A）：从窗口启动程序，收敛到一处（未发版）
+
+用户："go on"（第三步）。做插件运行时之前，先查了"插件程序怎么启动"。窗口直接启动、由用户在设置里写的程序有 5 类，各写各的：
+
+| 程序 | 按登录 shell 的 PATH 找 | Windows 不弹控制台 | 超时连同子进程一起结束 |
+|---|---|---|---|
+| assist（AI 命令行） | 有（程序 + PATH） | 有 | 有 |
+| agents（keepane） | 只找程序，不带 PATH（`command -v`） | 有 | 只结束它本身 |
+| `mail.on_new` | 没有 | 没有 | 只结束它本身 |
+| `mail.password_command` | 没有 | 没有 | —（等它结束） |
+| 插件 | 没有 | 有 | 只结束它本身 |
+
+定性：结构缺陷。"像用户那样启动程序、连同子进程一起结束"这一组功能散在 3 个 crate 里，各写一份：不弹窗口的写法有 3 份，找程序 2 份，结束整棵进程树只有 assist 有。从 Dock 或桌面启动时，`on_new` 和 `password_command` 在 macOS 上找不到 Homebrew 装的程序（`keepane`、`pass`、`op`），在 Windows 上会闪一下控制台窗口。这一点是推断：失败条件和 0.1.1 修过的 agents 问题相同，没有实测。插件被结束后，它启动的子进程（如 lark-cli）会留下来。
+
+修法：新建 `crates/process`（`unifyterm-process`，只用 std），放 `place`（找程序；当前 PATH → 登录 shell 的 PATH → Windows 上当前程序所在目录；写成路径时，Windows 上按 `PATHEXT` 补扩展名）、`Place::command`（用登录 shell 的 PATH 运行）、`login_path`/`login_path_of`、`no_window`、`apart`、`stop`。函数从 assist 搬来，行为不变。5 类都改用它；各调用方原来的行为保持不变，只有两处有意修复：邮件的两个程序和插件按登录 shell 的 PATH 找、不弹窗口；`on_new` 超时和插件被结束时，连同子进程一起结束。插件已经自己退出时不再调 `stop`：unix 上进程被回收后 pid 可能分给别人。agents 原来"先按原样启动、找不到再问 shell"，现在由 `place` 一次找完；Windows 上原来 `Command::new` 会去当前程序目录找，`place` 最后也查这里，没有丢掉原来能找到的情况。README"已知限制"里关于 agents 找 keepane 的一句不再符合事实（写的是 `command -v`），改为说明所有由窗口启动的程序都这样找；网站上没有这句。许可证清单加了 `unifyterm-process`。
+
+验收（连续三轮干净）：
+
+1. 静态 + 测试（计数，干净 1）：workspace clippy 0，fmt 0；process/assist/unifyterm/mail/plugin/ut 的测试 391 通过 0 失败；`notices.ps1 -Check` 通过；docs/site/scripts 检查 0 失败；隐私 0。改过的文件都是 LF，和 index 一致（assist 那份工作区原来是 CRLF）。改动净减 208 行。review 没发现问题：agents 超时只结束程序本身，和原来一样；登录 shell 只问一次，过滤规则不变。写测试时发现两处测试问题，都不是代码问题：一是"结束整棵树"的测试起初抓不到变异，因为 Rust 给 `cmd /c` 加的引号 cmd 不认，孙进程根本没跑起来，改用 `raw_arg`，并加一个不结束的对照（它必须写出标记），之后变异被抓到；二是 Windows 不分大小写，找到的是 `tool.EXE`，比较时改成不分大小写。
+2. 机制通路（计数，干净 2）：补了"当前程序目录"的测试（测试程序找它自己），属于测试覆盖缺口。4 个变异都被抓到：不查当前程序目录、不补 `PATHEXT`、登录 shell 的 PATH 不设到命令上、`password_command` 找不到时不说明。文件已还原。
+3. 边界 + 实机（计数，干净 3）。用真 `ut.exe`（Windows）：只写名字靠 PATH 找到；`.cmd` 包装靠 `PATHEXT` 找到；路径不带 `.exe` 也能找到；`.cmd` 包着的不回应插件 2.48 s 结束，底下的 `fake_plugin.exe` 残留 0 个；不在 PATH 里的名字，报错说明找过哪些地方。unix 一侧（登录 shell 的 PATH，用一个自制的"登录 shell"测）在 CI 的 macOS 和 Linux 上跑。
+
 ## 2026-11-29 · 插件第一期·二（后半）：设置里的插件、插件客户端、假插件、`ut plugin`（未发版）
 
 用户："开始吧"、"可以不发版本，不过代码可以推上去吧"。按 `docs/plan-plugins.md` 第一期第二步。

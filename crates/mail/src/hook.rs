@@ -8,7 +8,7 @@
 use std::io::Write as _;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 
 use crate::net::NewMail;
 
@@ -33,13 +33,16 @@ pub fn words(command: &[String], mail: &NewMail) -> Vec<String> {
 pub fn run(command: &[String], mail: &NewMail) -> Result<()> {
     let words = words(command, mail);
     let Some((program, arguments)) = words.split_first() else { return Ok(()) };
-    let mut child = std::process::Command::new(program)
+    // Found as the person's shell finds it, with no console window, stopped with what it starts.
+    let Some(place) = unifyterm_process::place(program) else { bail!("mail.on_new: {program} was not found") };
+    let mut start = place.command();
+    start
         .args(arguments)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .with_context(|| format!("mail.on_new: run {program}"))?;
+        .stderr(std::process::Stdio::null());
+    unifyterm_process::apart(&mut start);
+    let mut child = start.spawn().with_context(|| format!("mail.on_new: run {program}"))?;
     let json = serde_json::to_vec(mail)?;
     if let Some(mut input) = child.stdin.take() {
         // A program that reads nothing closes its input: that is not a failure.
@@ -57,7 +60,7 @@ pub fn run(command: &[String], mail: &NewMail) -> Result<()> {
                 Ok(Some(_)) => return,
                 Ok(None) if start.elapsed() > MOST => {
                     log::warn!("mail.on_new: {name} ran for a minute: stopped");
-                    let _ = child.kill();
+                    unifyterm_process::stop(&mut child);
                     return;
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(200)),

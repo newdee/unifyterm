@@ -9,7 +9,7 @@
 //! time is an error to show, never a hang.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -59,16 +59,20 @@ impl Client {
     /// with `params`, and checks what it offers. Also gives what of it was left out, and why.
     pub fn start(command: &[String], params: &InitializeParams) -> Result<(Self, Vec<String>)> {
         let Some((program, arguments)) = command.split_first() else { bail!("no program to start") };
-        let mut start = Command::new(program);
+        // Found as the person's shell finds it (UnifyTerm opened from the Dock has a short PATH),
+        // with no console window, and stopped with what it starts.
+        let Some(place) = unifyterm_process::place(program) else {
+            bail!("start {program}: program not found, in this PATH or the login shell's");
+        };
+        let mut start = place.command();
         start.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        no_console(&mut start);
+        unifyterm_process::apart(&mut start);
         let mut child = start.spawn().with_context(|| format!("start {program}"))?;
         match Self::pipes(&mut child) {
             Ok((to_plugin, events)) => Self::greet(child, to_plugin, events, program, params),
             Err(error) => {
                 // Not left running with no one to end it.
-                let _ = child.kill();
-                let _ = child.wait();
+                unifyterm_process::stop(&mut child);
                 Err(error)
             }
         }
@@ -273,9 +277,12 @@ impl Client {
         self.kill();
     }
 
+    /// Ends it now, with what it started. Only while it runs: once it has ended its number may be
+    /// another program's.
     fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            unifyterm_process::stop(&mut self.child);
+        }
         self.ended = true;
     }
 }
@@ -284,8 +291,7 @@ impl Drop for Client {
     fn drop(&mut self) {
         // Never left running when UnifyTerm no longer has it.
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            unifyterm_process::stop(&mut self.child);
         }
     }
 }
@@ -322,15 +328,3 @@ fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>) {
     }
     let _ = send.send(Event::Ended);
 }
-
-/// A plugin started from the window opens no console window of its own (Windows).
-#[cfg(windows)]
-fn no_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt as _;
-    /// `CREATE_NO_WINDOW`.
-    const NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn no_console(_: &mut Command) {}
