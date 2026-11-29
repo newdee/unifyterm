@@ -1,0 +1,561 @@
+//! The plugins of the settings (`[plugins.NAME]`) in the window: the ones that start with it
+//! (`background = true`) are kept running on threads of their own, each once on the machine (a
+//! lock, as a mailbox's sync); what they tell of comes to the window ([`Plugins::take`]): the count
+//! on each one's button in the row of tabs, a note at the window's foot and `on_new` for a new
+//! thing, lines for the log. A plugin that ends is started again (`unifyterm_plugin::runtime`).
+//! Their views come later: until then a plugin's key, or its button, shows how it is.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use unifyterm_config::Plugin;
+use unifyterm_plugin::runtime::{self, Event, Restart, Spec, Stop};
+use unifyterm_plugin::types::Color;
+use unifyterm_plugin::types::{InitializeParams, Notify};
+use unifyterm_plugin::wire::Notice;
+
+/// How often a window that does not hold a plugin's lock asks for it again.
+const LOCK_AGAIN: Duration = Duration::from_secs(30);
+/// How long the window waits, as it closes, for its plugins to end: each is asked to end, given
+/// the client's wait, then ended with what it started (`taskkill` or a signal, a moment more).
+const END_MOST: Duration = Duration::from_secs(unifyterm_plugin::client::END_WAIT.as_secs() + 2);
+
+/// How a plugin is, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum State {
+    /// Not started with the window: it starts when its view is opened.
+    WithItsView,
+    Starting,
+    Up,
+    /// Not running: why, and when it is started again.
+    Down {
+        why: String,
+        again_at: Instant,
+    },
+    /// Another UnifyTerm window runs it (it holds the machine's lock).
+    Elsewhere,
+}
+
+/// A plugin, as its button and its notes show it.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    /// Its name in the settings.
+    pub(crate) name: String,
+    /// The mark on its button: its own once it has said hello, the name's first letter before.
+    pub(crate) icon: String,
+    pub(crate) title: String,
+    pub(crate) accent: Option<Color>,
+    pub(crate) keys: Vec<String>,
+    pub(crate) state: State,
+    /// What it last said of itself (`status`).
+    status: Option<String>,
+    /// The unread count of each of its views.
+    counts: BTreeMap<String, u32>,
+    on_new: Vec<String>,
+}
+
+impl Shown {
+    fn new(name: &str, plugin: &Plugin) -> Self {
+        let icon = name.chars().next().map(|first| first.to_uppercase().collect()).unwrap_or_default();
+        Self {
+            name: name.to_owned(),
+            icon,
+            title: name.to_owned(),
+            accent: None,
+            keys: plugin.keys.clone(),
+            state: if plugin.background { State::Starting } else { State::WithItsView },
+            status: None,
+            counts: BTreeMap::new(),
+            on_new: plugin.on_new.clone(),
+        }
+    }
+
+    /// The count on its button: its views' unread, while it runs.
+    pub(crate) fn unread(&self) -> u32 {
+        if self.state == State::Up { self.counts.values().sum() } else { 0 }
+    }
+
+    /// Whether its button is drawn as not running.
+    pub(crate) fn faint(&self) -> bool {
+        self.state != State::Up
+    }
+
+    /// How it is, in a line: in the note its key shows (with its key under it), and on its
+    /// button's tip ([`Shown::tip`]).
+    pub(crate) fn status(&self, now: Instant) -> String {
+        match &self.state {
+            State::Up => {
+                let said = self.status.as_ref().map(|said| format!(" · {said}")).unwrap_or_default();
+                format!("running · {} unread{said}", self.unread())
+            }
+            State::Starting => "starting…".to_owned(),
+            State::WithItsView => {
+                "not started: it starts when its view opens, and views come in a later version".to_owned()
+            }
+            State::Down { why, again_at } => {
+                format!("not running: {why} · started again in {}", wait_text(again_at.saturating_duration_since(now)))
+            }
+            State::Elsewhere => "runs in another UnifyTerm window: its notes and counts are there".to_owned(),
+        }
+    }
+}
+
+impl Shown {
+    /// Its button's tip: what it is, how it is, its key.
+    pub(crate) fn tip(&self, now: Instant) -> String {
+        let keys = self.keys.first().map(|key| format!(" · {key}")).unwrap_or_default();
+        format!("{} · {}{keys}", self.title, self.status(now))
+    }
+}
+
+/// A wait as it is said: seconds under two minutes, minutes above.
+fn wait_text(wait: Duration) -> String {
+    let seconds = wait.as_secs();
+    if seconds < 120 { format!("{seconds} s") } else { format!("{} min", seconds.div_ceil(60)) }
+}
+
+/// A new thing a plugin told of: for the note at the window's foot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Note {
+    pub(crate) name: String,
+    pub(crate) icon: String,
+    pub(crate) accent: Option<Color>,
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+/// What came from the plugins since the window last looked.
+#[derive(Debug, Default)]
+pub(crate) struct Came {
+    /// A button looks otherwise.
+    pub(crate) changed: bool,
+    /// The newest new thing, for the note.
+    pub(crate) note: Option<Note>,
+}
+
+/// What a plugin's thread tells the window.
+enum Told {
+    Event(Event),
+    Elsewhere,
+}
+
+/// A plugin's thread: how it is stopped, and how the window knows it has ended.
+struct Running {
+    name: String,
+    stop: Arc<Stop>,
+    ended: Receiver<()>,
+}
+
+/// The window's plugins.
+pub(crate) struct Plugins {
+    /// Their settings, as they were started with them.
+    settings: BTreeMap<String, Plugin>,
+    shown: Vec<Shown>,
+    told: Receiver<(String, Told)>,
+    send: Sender<(String, Told)>,
+    running: Vec<Running>,
+    data: Option<PathBuf>,
+    version: String,
+}
+
+impl Plugins {
+    /// The plugins of `plugins`, the ones that start with the window started; `data` is UnifyTerm's
+    /// data directory (their folders, the machine's locks), `version` this UnifyTerm's.
+    pub(crate) fn start(plugins: &BTreeMap<String, Plugin>, data: Option<&Path>, version: &str) -> Self {
+        let (send, told) = mpsc::channel();
+        let mut started = Self {
+            settings: BTreeMap::new(),
+            shown: Vec::new(),
+            told,
+            send,
+            running: Vec::new(),
+            data: data.map(Path::to_path_buf),
+            version: version.to_owned(),
+        };
+        started.update(plugins);
+        started
+    }
+
+    /// The settings' plugins now: one that is new, or whose settings changed, starts (again); one
+    /// that is gone, or changed, ends; the others run on as they are, their counts kept.
+    pub(crate) fn update(&mut self, plugins: &BTreeMap<String, Plugin>) {
+        let kept = |name: &str| self.settings.get(name).is_some_and(|old| plugins.get(name) == Some(old));
+        let ending: Vec<String> = self.settings.keys().filter(|name| !kept(name)).cloned().collect();
+        let starting: Vec<String> = plugins.keys().filter(|name| !kept(name)).cloned().collect();
+        self.stop_these(&ending);
+        let mut shown: Vec<Shown> = Vec::with_capacity(plugins.len());
+        for (name, plugin) in plugins {
+            if starting.contains(name) {
+                shown.push(self.begin(name, plugin));
+            } else if let Some(old) = self.shown.iter().find(|one| one.name == *name) {
+                shown.push(old.clone());
+            }
+        }
+        self.shown = shown;
+        self.settings = plugins.clone();
+    }
+
+    /// The plugin `name` as its button first shows it; started, when it starts with the window.
+    fn begin(&mut self, name: &str, plugin: &Plugin) -> Shown {
+        let mut one = Shown::new(name, plugin);
+        if !plugin.background {
+            return one;
+        }
+        let Some(data) = self.data.clone() else {
+            one.state = State::Down { why: "no data directory".into(), again_at: Instant::now() };
+            return one;
+        };
+        let params =
+            InitializeParams::from_host(&self.version, unifyterm_plugin::folder(&data, name), plugin.settings_json());
+        let spec = Spec { command: plugin.command.clone(), params, restart: Restart::default() };
+        match keep(name.to_owned(), spec, data, self.send.clone()) {
+            Ok(running) => self.running.push(running),
+            Err(error) => log::warn!("plugins.{name}: no thread to run it: {error}"),
+        }
+        one
+    }
+    /// The plugins as their buttons show them, in the settings' order (by name).
+    pub(crate) fn shown(&self) -> &[Shown] {
+        &self.shown
+    }
+
+    /// The plugin `name`.
+    pub(crate) fn one(&self, name: &str) -> Option<&Shown> {
+        self.shown.iter().find(|one| one.name == name)
+    }
+
+    /// Takes what the plugins told since the last time: their buttons change, `on_new` runs for
+    /// each new thing, and the newest is given for the note.
+    pub(crate) fn take(&mut self, now: Instant) -> Came {
+        let mut came = Came::default();
+        while let Ok((name, told)) = self.told.try_recv() {
+            let Some(one) = self.shown.iter_mut().find(|one| one.name == name) else { continue };
+            match told {
+                Told::Elsewhere => came.changed |= set(&mut one.state, State::Elsewhere),
+                Told::Event(Event::Up { manifest, left_out }) => {
+                    for why in left_out {
+                        log::warn!("plugins.{name}: left out: {why}");
+                    }
+                    (one.icon, one.title, one.accent) = (manifest.icon, manifest.title, manifest.accent);
+                    one.counts.clear();
+                    one.state = State::Up;
+                    came.changed = true;
+                }
+                Told::Event(Event::Down { again_in: None, .. }) => {}
+                Told::Event(Event::Down { why, again_in: Some(wait) }) => {
+                    log::warn!("plugins.{name}: not running: {why}; started again in {}", wait_text(wait));
+                    one.state = State::Down { why, again_at: now + wait };
+                    came.changed = true;
+                }
+                Told::Event(Event::Log(line)) => log::info!("plugins.{name}: {line}"),
+                Told::Event(Event::Notice(notice)) => match notice {
+                    Notice::Badge(badge) => {
+                        came.changed |= one.counts.insert(badge.view, badge.count) != Some(badge.count);
+                    }
+                    Notice::Notify(notify) => {
+                        run_on_new(&name, &one.on_new, &notify);
+                        came.note = Some(Note {
+                            name: name.clone(),
+                            icon: one.icon.clone(),
+                            accent: one.accent,
+                            title: notify.title,
+                            body: notify.body,
+                        });
+                    }
+                    Notice::Status(status) => {
+                        came.changed |= one.status.as_deref() != Some(status.text.as_str());
+                        one.status = Some(status.text);
+                    }
+                    Notice::ViewChanged(_) | Notice::Log(_) | Notice::Unknown(_) => {}
+                },
+            }
+        }
+        came
+    }
+
+    /// Stops every plugin: each is asked to end, and given [`END_MOST`] in all, so that none is left
+    /// running when the window has closed.
+    pub(crate) fn stop(&mut self) {
+        let all: Vec<String> = self.running.iter().map(|one| one.name.clone()).collect();
+        self.stop_these(&all);
+    }
+
+    /// Stops the plugins `names` (those running), [`END_MOST`] in all: when this returns they have
+    /// ended, and let go of the machine's locks.
+    fn stop_these(&mut self, names: &[String]) {
+        let (ending, running): (Vec<Running>, Vec<Running>) =
+            self.running.drain(..).partition(|one| names.contains(&one.name));
+        self.running = running;
+        for one in &ending {
+            one.stop.stop();
+        }
+        let until = Instant::now() + END_MOST;
+        for one in ending {
+            let _ = one.ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+        }
+        // What an ended one told after the window last looked is of a run that is over.
+        let left: Vec<(String, Told)> = self.told.try_iter().filter(|(name, _)| !names.contains(name)).collect();
+        for kept in left {
+            let _ = self.send.send(kept);
+        }
+    }
+}
+
+impl Drop for Plugins {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Changes `state` to `new`; whether it changed.
+fn set(state: &mut State, new: State) -> bool {
+    let changed = *state != new;
+    *state = new;
+    changed
+}
+
+/// Runs the plugin `name`'s `on_new` for `notify`; what goes wrong is said in the log.
+fn run_on_new(name: &str, on_new: &[String], notify: &Notify) {
+    let words = unifyterm_plugin::hook::words(on_new, name, notify);
+    let input = unifyterm_plugin::hook::input(name, notify);
+    if let Err(error) = unifyterm_process::hand_off(&words, &input, &format!("plugins.{name}.on_new")) {
+        log::warn!("{error}");
+    }
+}
+
+/// Keeps the plugin `name` running on a thread of its own, once on the machine: it waits for the
+/// machine's lock of it (another window may hold it), then runs until stopped.
+fn keep(name: String, spec: Spec, data: PathBuf, send: Sender<(String, Told)>) -> std::io::Result<Running> {
+    let stop = Arc::new(Stop::default());
+    let (done, ended) = mpsc::channel();
+    let stopping = Arc::clone(&stop);
+    let label = name.clone();
+    std::thread::Builder::new().name(format!("plugin {name}")).spawn(move || {
+        while !stopping.stopped() {
+            match unifyterm_process::Lock::take(&data, &format!("plugin-{name}")) {
+                Ok(Some(_held)) => {
+                    runtime::run(&spec, &stopping, &mut |event| {
+                        let _ = send.send((name.clone(), Told::Event(event)));
+                    });
+                    break;
+                }
+                Ok(None) => {
+                    let _ = send.send((name.clone(), Told::Elsewhere));
+                }
+                Err(error) => log::warn!("plugins.{name}: the machine's lock: {error}"),
+            }
+            if stopping.wait(LOCK_AGAIN) {
+                break;
+            }
+        }
+        let _ = done.send(());
+    })?;
+    Ok(Running { name: label, stop, ended })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(text: &str) -> BTreeMap<String, Plugin> {
+        unifyterm_config::Config::parse(text).expect("settings").plugins
+    }
+
+    #[test]
+    fn a_plugin_not_started_with_the_window_says_so_and_runs_nothing() {
+        let data = tempfile::tempdir().expect("a folder");
+        let plugins =
+            Plugins::start(&settings("[plugins.gh]\ncommand = [\"x\"]\nkeys = [\"f9\"]"), Some(data.path()), "test");
+        let gh = plugins.one("gh").expect("shown");
+        assert_eq!((gh.icon.as_str(), gh.state.clone(), gh.unread()), ("G", State::WithItsView, 0));
+        assert!(gh.status(Instant::now()).contains("starts when its view opens"));
+        assert!(plugins.running.is_empty(), "nothing started");
+    }
+
+    #[test]
+    fn what_a_plugin_tells_changes_its_button_and_a_new_thing_is_a_note() {
+        let mut plugins =
+            Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"ctrl-alt-f\"]"), None, "test");
+        let (send, told) = mpsc::channel();
+        plugins.told = told;
+        let manifest: unifyterm_plugin::manifest::Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.1.0", "icon": "飞", "accent": "cyan",
+            "views": [{"id": "chats", "kind": "inbox", "title": "Chats"}, {"id": "mentions", "kind": "inbox", "title": "@"}]
+        }))
+        .expect("a manifest");
+        let tell = |told: Told| send.send(("feishu".to_owned(), told)).expect("sent");
+        tell(Told::Event(Event::Up { manifest, left_out: vec![] }));
+        for (view, count) in [("chats", 2), ("mentions", 1)] {
+            tell(Told::Event(Event::Notice(Notice::Badge(unifyterm_plugin::types::Badge {
+                view: view.into(),
+                count,
+            }))));
+        }
+        let notify =
+            Notify { view: "chats".into(), item: Some("c1".into()), title: "Lin".into(), body: "Thursday?".into() };
+        tell(Told::Event(Event::Notice(Notice::Notify(notify))));
+        let now = Instant::now();
+        let came = plugins.take(now);
+        let feishu = plugins.one("feishu").expect("shown");
+        assert!(came.changed);
+        assert_eq!(
+            (feishu.icon.as_str(), feishu.accent, feishu.unread()),
+            ("飞", Some(Color::Cyan), 3),
+            "its views' counts added"
+        );
+        assert_eq!(
+            came.note.map(|note| (note.icon, note.title, note.body)),
+            Some(("飞".into(), "Lin".into(), "Thursday?".into()))
+        );
+        assert_eq!(feishu.status(now), "running · 3 unread", "the note shows its key on a line of its own");
+        assert_eq!(feishu.tip(now), "Feishu · running · 3 unread · ctrl-alt-f");
+        assert!(!plugins.take(now).changed, "nothing more: nothing changed");
+
+        tell(Told::Event(Event::Down { why: "it ended".into(), again_in: Some(Duration::from_secs(60)) }));
+        let came = plugins.take(now);
+        let feishu = plugins.one("feishu").expect("shown");
+        assert!(came.changed && feishu.faint() && feishu.unread() == 0, "not running: no count");
+        assert_eq!(feishu.status(now), "not running: it ended · started again in 60 s");
+        tell(Told::Elsewhere);
+        assert!(plugins.take(now).changed);
+        assert!(plugins.one("feishu").expect("shown").status(now).contains("another UnifyTerm window"));
+    }
+
+    #[test]
+    fn a_new_thing_runs_on_new_with_the_placeholders_filled() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let out = folder.path().join("told");
+        let on_new = if cfg!(windows) {
+            format!("[\"cmd\", \"/c\", \"echo {{title}}: {{body}} > {}\"]", out.display()).replace('\\', "\\\\")
+        } else {
+            format!("[\"sh\", \"-c\", \"echo '{{title}}: {{body}}' > '{}'\"]", out.display())
+        };
+        let text = format!("[plugins.feishu]\ncommand = [\"x\"]\non_new = {on_new}");
+        let mut plugins = Plugins::start(&settings(&text), None, "test");
+        let (send, told) = mpsc::channel();
+        plugins.told = told;
+        let notify = Notify { view: "chats".into(), item: None, title: "Lin".into(), body: "Thursday".into() };
+        send.send(("feishu".to_owned(), Told::Event(Event::Notice(Notice::Notify(notify))))).expect("sent");
+        assert!(plugins.take(Instant::now()).note.is_some());
+        let until = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&out).is_ok_and(|said| said.contains("Lin")) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read_to_string(&out).expect("on_new ran").trim(), "Lin: Thursday");
+    }
+
+    #[test]
+    fn a_plugin_runs_in_one_window_and_another_says_where_it_is() {
+        let data = tempfile::tempdir().expect("a folder");
+        // A program that is not there: the first window holds the lock all the same, and tries again.
+        let text = "[plugins.feishu]\ncommand = [\"unifyterm-no-such-plugin\"]\nbackground = true";
+        let mut first = Plugins::start(&settings(text), Some(data.path()), "test");
+        let mut second = Plugins::start(&settings(text), Some(data.path()), "test");
+        // Which window takes it first is the threads' race: one of them runs it, the other says so.
+        let state = |plugins: &Plugins| plugins.one("feishu").expect("shown").state.clone();
+        let settled = |first: &Plugins, second: &Plugins| {
+            let (one, other) = (state(first), state(second));
+            (matches!(one, State::Down { .. }) && other == State::Elsewhere)
+                || (one == State::Elsewhere && matches!(other, State::Down { .. }))
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && !settled(&first, &second) {
+            first.take(Instant::now());
+            second.take(Instant::now());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(settled(&first, &second), "{:?} and {:?}", state(&first), state(&second));
+        let started = Instant::now();
+        first.stop();
+        second.stop();
+        assert!(started.elapsed() < Duration::from_secs(2), "both stopped at once: {:?}", started.elapsed());
+        // Stopped means ended: the lock is free at once, for the plugins started again with new settings.
+        let free = unifyterm_process::Lock::take(data.path(), "plugin-feishu").expect("asked");
+        assert!(free.is_some(), "the machine's lock was let go before stop returned");
+    }
+
+    /// A plugin of the fewest words: it answers the hello and then runs on, reading nothing.
+    fn tiny_plugin(folder: &Path) -> String {
+        let hello =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocol":1,"name":"tiny","title":"Tiny","version":"0","icon":"T"}}"#;
+        let (file, text) = if cfg!(windows) {
+            ("tiny.cmd", format!("@echo {hello}\r\n@ping -n 30 127.0.0.1 >nul\r\n"))
+        } else {
+            ("tiny.sh", format!("#!/bin/sh\nprintf '%s\\n' '{hello}'\nsleep 30\n"))
+        };
+        let path = folder.join(file);
+        std::fs::write(&path, text).expect("written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+        }
+        path.display().to_string().replace('\\', "\\\\")
+    }
+
+    #[test]
+    fn a_window_s_plugins_have_ended_when_stop_returns() {
+        let data = tempfile::tempdir().expect("a folder");
+        let text = format!("[plugins.tiny]\ncommand = [\"{}\"]\nbackground = true", tiny_plugin(data.path()));
+        let mut plugins = Plugins::start(&settings(&text), Some(data.path()), "test");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && plugins.one("tiny").is_some_and(|one| one.state != State::Up) {
+            plugins.take(Instant::now());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(plugins.one("tiny").map(|one| one.state.clone()), Some(State::Up), "it said hello");
+        plugins.stop();
+        // It was asked to end, did not, and was ended: only then is the machine's lock let go.
+        let free = unifyterm_process::Lock::take(data.path(), "plugin-tiny").expect("asked");
+        assert!(free.is_some(), "stop returned before the plugin had ended");
+    }
+
+    #[test]
+    fn new_settings_start_and_end_only_the_plugins_that_changed() {
+        let data = tempfile::tempdir().expect("a folder");
+        let tiny = tiny_plugin(data.path());
+        let both = format!(
+            "[plugins.a]\ncommand = [\"{tiny}\"]\nbackground = true\n[plugins.b]\ncommand = [\"{tiny}\"]\nbackground = true"
+        );
+        let mut plugins = Plugins::start(&settings(&both), Some(data.path()), "test");
+        let up = |plugins: &mut Plugins, names: &[&str]| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until
+                && !names.iter().all(|name| plugins.one(name).is_some_and(|one| one.state == State::Up))
+            {
+                plugins.take(Instant::now());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            names.iter().all(|name| plugins.one(name).is_some_and(|one| one.state == State::Up))
+        };
+        assert!(up(&mut plugins, &["a", "b"]), "both said hello");
+        let a_thread = plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop));
+        // b changes (a key), c is new, a stays as it is.
+        let changed = format!("{both}\nkeys = [\"f9\"]\n[plugins.c]\ncommand = [\"{tiny}\"]");
+        plugins.update(&settings(&changed));
+        assert_eq!(
+            plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop)),
+            a_thread,
+            "a runs on"
+        );
+        assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Up), "and is shown as it was");
+        assert_eq!(plugins.one("b").map(|one| one.state.clone()), Some(State::Starting), "b starts again");
+        assert_eq!(plugins.one("c").map(|one| one.state.clone()), Some(State::WithItsView), "c is shown");
+        assert!(up(&mut plugins, &["a", "b"]), "b is up again");
+        plugins.update(&settings(&format!("[plugins.b]\ncommand = [\"{tiny}\"]\nbackground = true\nkeys = [\"f9\"]")));
+        assert_eq!(plugins.shown().iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["b"], "a and c are gone");
+        assert!(unifyterm_process::Lock::take(data.path(), "plugin-a").expect("asked").is_some(), "a has ended");
+        assert_eq!(plugins.running.len(), 1);
+    }
+
+    #[test]
+    fn waits_are_said_in_seconds_then_minutes() {
+        assert_eq!(wait_text(Duration::from_secs(30)), "30 s");
+        assert_eq!(wait_text(Duration::from_secs(119)), "119 s");
+        assert_eq!(wait_text(Duration::from_secs(120)), "2 min");
+        assert_eq!(wait_text(Duration::from_secs(600)), "10 min");
+    }
+}

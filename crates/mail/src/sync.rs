@@ -3,7 +3,6 @@
 //! again; a dropped connection is tried again later, a refused password or sign-in
 //! is said and tried again much later.
 
-use std::fs::File;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,27 +29,17 @@ const REFUSED_WAIT: Duration = Duration::from_mins(30);
 /// The machine's one sync of a mailbox, while this is held.
 #[derive(Debug)]
 pub struct Lock {
-    _file: File,
+    _held: unifyterm_process::Lock,
 }
 
 impl Lock {
     /// The lock of the mailbox `address`, when no other sync holds it.
     pub fn take(directory: &Path, address: &str) -> Result<Option<Self>> {
-        std::fs::create_dir_all(directory)?;
         let name: String =
             address.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
-        let name = format!("mail-{name}.lock");
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(directory.join(&name))
-            .with_context(|| format!("open {name}"))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => Err(error).with_context(|| format!("lock {name}")),
-        }
+        let name = format!("mail-{name}");
+        let held = unifyterm_process::Lock::take(directory, &name).with_context(|| format!("lock {name}.lock"))?;
+        Ok(held.map(|held| Self { _held: held }))
     }
 }
 

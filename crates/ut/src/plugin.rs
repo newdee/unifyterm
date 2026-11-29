@@ -11,8 +11,9 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, bail};
 use unifyterm_config::{Config, File};
 use unifyterm_plugin::client::Client;
+use unifyterm_plugin::folder;
 use unifyterm_plugin::manifest::{Input, Manifest, Scope};
-use unifyterm_plugin::types::{HostInfo, InitializeParams};
+use unifyterm_plugin::types::InitializeParams;
 
 pub(crate) const USAGE: &str = "usage: ut plugin                    the plugins in the settings
        ut plugin list               the same
@@ -45,18 +46,7 @@ pub(crate) struct Looked {
 fn look(name: &str, command: &[String], settings: &serde_json::Value, data: &Path) -> Result<Looked> {
     let folder = folder(data, name);
     std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
-    let params = InitializeParams {
-        protocol: unifyterm_plugin::PROTOCOL,
-        host: HostInfo {
-            name: "UnifyTerm".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            os: std::env::consts::OS.into(),
-        },
-        data_dir: folder,
-        settings: settings.clone(),
-        proxy: None,
-        locale: "en".into(),
-    };
+    let params = InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, settings.clone());
     let started = Instant::now();
     let (mut client, left_out) = Client::start(command, &params)?;
     let millis = started.elapsed().as_millis();
@@ -213,11 +203,6 @@ fn add(
     file.save()?;
     writeln!(out, "\nput in the settings as [plugins.{name}]")?;
     Ok(0)
-}
-
-/// The plugin `name`'s own folder in the data directory, given to it as `dataDir`.
-fn folder(data: &Path, name: &str) -> PathBuf {
-    data.join("plugins").join(name)
 }
 
 /// The program after `--`, or the reason there is none, with `form`: how the command is written.

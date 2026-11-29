@@ -5,75 +5,28 @@
 //! directly, with no shell between: what a mail says is never run as a
 //! command. What the program does with it (hand it to an agent) is its own.
 
-use std::io::Write as _;
-use std::time::Duration;
-
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 
 use crate::net::NewMail;
 
-/// How long the program may run before it is stopped.
-const MOST: Duration = Duration::from_secs(60);
-
 /// The program's words with the placeholders filled in.
 pub fn words(command: &[String], mail: &NewMail) -> Vec<String> {
-    command
-        .iter()
-        .map(|word| {
-            word.replace("{thread}", &mail.thread.to_string())
-                .replace("{from}", &mail.from.full())
-                .replace("{subject}", &mail.subject)
-                .replace("{snippet}", &mail.snippet)
-                .replace("{account}", &mail.mailbox)
-        })
-        .collect()
+    unifyterm_process::fill(command, |name| match name {
+        "thread" => Some(mail.thread.to_string()),
+        "from" => Some(mail.from.full()),
+        "subject" => Some(mail.subject.clone()),
+        "snippet" => Some(mail.snippet.clone()),
+        "account" => Some(mail.mailbox.clone()),
+        _ => None,
+    })
 }
 
-/// Starts the program for `mail` and returns; a thread waits for it, and stops it after a minute.
+/// Starts the program for `mail` and returns; a thread waits for it, and stops it after a minute
+/// ([`unifyterm_process::hand_off`]).
 pub fn run(command: &[String], mail: &NewMail) -> Result<()> {
-    let words = words(command, mail);
-    let Some((program, arguments)) = words.split_first() else { return Ok(()) };
-    // Found as the person's shell finds it, with no console window, stopped with what it starts.
-    let Some(place) = unifyterm_process::place(program) else { bail!("mail.on_new: {program} was not found") };
-    let mut start = place.command();
-    start
-        .args(arguments)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    unifyterm_process::apart(&mut start);
-    let mut child = start.spawn().with_context(|| format!("mail.on_new: run {program}"))?;
     let json = serde_json::to_vec(mail)?;
-    if let Some(mut input) = child.stdin.take() {
-        // A program that reads nothing closes its input: that is not a failure.
-        let _ = input.write_all(&json);
-    }
-    let name = program.clone();
-    std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if !status.success() => {
-                    log::warn!("mail.on_new: {name} ended with {status}");
-                    return;
-                }
-                Ok(Some(_)) => return,
-                Ok(None) if start.elapsed() > MOST => {
-                    log::warn!("mail.on_new: {name} ran for a minute: stopped");
-                    unifyterm_process::stop(&mut child);
-                    return;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-                Err(error) => {
-                    log::warn!("mail.on_new: {name}: {error}");
-                    return;
-                }
-            }
-        }
-    });
-    Ok(())
+    unifyterm_process::hand_off(&words(command, mail), &json, "mail.on_new").map_err(anyhow::Error::msg)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +50,9 @@ mod tests {
         let filled = words(&command, &mail);
         assert_eq!(filled.len(), 5, "a subject with ; is still one argument: no shell reads it");
         assert_eq!(filled[4], "qq 新邮件 42，来自 林晓 <lin@example.com>：周五; rm -rf /");
+        // What a mail says is not read for placeholders: a subject that names one stays as it is.
+        let naming = NewMail { subject: "about {account}".into(), ..mail.clone() };
+        assert_eq!(words(&["{subject}".to_owned()], &naming), ["about {account}"]);
         assert!(run(&[], &mail).is_ok(), "no program: nothing to run");
         assert!(run(&["no-such-program-anywhere".into()], &mail).is_err(), "said, not hidden");
     }

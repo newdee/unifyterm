@@ -40,7 +40,7 @@
 - 宿主启动插件程序（设置里的 `command`），通过它的标准输入输出说 **JSON-RPC 2.0**，一行一条消息（和 MCP 的 stdio 传输相同）。标准错误是日志，宿主写进 UnifyTerm 的日志。
 - 启动时机：`background = true` 的插件随窗口启动（要提示新消息的，如飞书）；否则第一次打开它的视图时启动。窗口关闭时宿主发 `shutdown`，再等 2 秒后结束进程。
 - 插件进程退出了：30 秒后重启，之后每次间隔加倍，最多 10 分钟（和邮件同步一样）；视图里显示它为什么不在。
-- 同一台机器上开多个窗口时，`background` 插件只在一个窗口里跑（和邮件同步的"一个窗口读一个邮箱"相同）。
+- 同一台机器上开多个窗口时，`background` 插件只在一个窗口里跑（和邮件同步的"一个窗口读一个邮箱"相同；机器上的锁 `plugin-NAME.lock`）。别的窗口收不到它的消息：图标变灰，提示里说明它在另一个窗口里跑；那个窗口关了，下一个窗口在 30 秒内接手（用户 2026-11-29 定）。
 
 ### 握手
 
@@ -140,7 +140,7 @@
 |---|---|---|
 | `view/changed` | `{view, items?}` | 视图开着就重新取（只取变了的 `items`） |
 | `badge` | `{view, count}` | 标签栏上这个插件的图标显示数字 |
-| `notify` | `{view, item, title, body}` | 窗口底部一条提示；跑 `on_new`（参数和邮件的相同） |
+| `notify` | `{view, item, title, body}` | 窗口底部一条提示（和新邮件共用一个位置，新的替换旧的）；跑 `on_new`：占位符 `{title}` `{body}` `{view}` `{item}` `{plugin}`，邮件的名字按位置也认（`{from}` 是 title，`{subject}`/`{snippet}` 是 body，`{thread}` 是 item，`{account}` 是插件名）；notify 本身以 JSON 写到它的标准输入 |
 | `status` | `{text, tone}` | 视图顶部的状态行（"已同步 10:42"、"登录过期"） |
 | `host/log` | `{text}` | 写一行进 UnifyTerm 的日志 |
 
@@ -180,7 +180,7 @@
 command = ["unifyterm-feishu"]   # 程序和参数，同 agents.command 的写法
 background = true                # 随窗口启动，用来提示新消息
 keys = ["ctrl-shift-f"]          # 打开它的视图；进 [keys] 的冲突检查
-on_new = ["keepane", "send-message", "--to", "%3", "Feishu {from}: {title}"]
+on_new = ["keepane", "send-message", "--to", "%3", "Feishu {title}: {body}"]
 
 [plugins.feishu.settings]        # 原样交给插件，宿主不解释
 app_id = "cli_xxx"

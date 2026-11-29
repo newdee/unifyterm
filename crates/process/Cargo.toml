@@ -11,6 +11,8 @@ publish = false
 workspace = true
 
 [dependencies]
+# A program handed off that fails, or runs too long, is said in UnifyTerm's log.
+log = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

@@ -27,6 +27,21 @@ pub struct InitializeParams {
     pub locale: String,
 }
 
+impl InitializeParams {
+    /// What this UnifyTerm (`version`) greets a plugin with: its folder, its settings.
+    #[must_use]
+    pub fn from_host(version: &str, data_dir: PathBuf, settings: serde_json::Value) -> Self {
+        Self {
+            protocol: crate::PROTOCOL,
+            host: HostInfo { name: "UnifyTerm".into(), version: version.into(), os: std::env::consts::OS.into() },
+            data_dir,
+            settings,
+            proxy: None,
+            locale: "en".into(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HostInfo {

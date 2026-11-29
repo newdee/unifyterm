@@ -9,12 +9,15 @@
 //! ([`place`]). Windows has one `PATH` for programs however they are started.
 //!
 //! Every program started from the window this way: an agent's command line and the agents list,
-//! `mail.on_new`, `password_command`, plugins.
+//! `mail.on_new`, `password_command`, plugins. Also here: the machine's [`Lock`], so that of the
+//! windows open one runs a mailbox's sync or a plugin.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the person's login shell gets to say its `PATH`.
 pub const SHELL_WAIT: Duration = Duration::from_secs(5);
@@ -135,20 +138,117 @@ fn output_within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
             let _ = send.send(bytes);
         });
     }
-    let deadline = std::time::Instant::now() + wait;
+    let deadline = Instant::now() + wait;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return said.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok();
+                return said.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
             }
             Ok(Some(_)) => return None,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(LOOK),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
             Ok(None) | Err(_) => {
                 stop(&mut child);
                 return None;
             }
         }
     }
+}
+
+/// The machine's one run of something (a mailbox's sync, a plugin), while this is held: a file
+/// locked in `directory`. Let go when dropped, and by the system when the program ends however it
+/// ends.
+#[derive(Debug)]
+pub struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    /// The lock `name` (`mail-me_qq.com`, `plugin-feishu`: the file `NAME.lock`), when no other
+    /// program holds it.
+    ///
+    /// # Errors
+    /// When the file cannot be made or locked for another reason than another holding it.
+    pub fn take(directory: &Path, name: &str) -> std::io::Result<Option<Self>> {
+        std::fs::create_dir_all(directory)?;
+        let file =
+            File::options().create(true).truncate(false).write(true).open(directory.join(format!("{name}.lock")))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+/// `command`'s words with each `{NAME}` that `value` knows filled in, in one pass: what is filled
+/// in is not read for more of them (a subject that says `{account}` stays so). A `{NAME}` it does
+/// not know stays as it is. Each word stays one word: the program gets it as one argument.
+#[must_use]
+pub fn fill(command: &[String], value: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    command
+        .iter()
+        .map(|word| {
+            let mut filled = String::with_capacity(word.len());
+            let mut rest = word.as_str();
+            while let Some(open) = rest.find('{') {
+                filled.push_str(&rest[..open]);
+                let after = &rest[open..];
+                let Some(close) = after.find('}') else {
+                    // No end to it: the rest is as it is.
+                    filled.push_str(after);
+                    rest = "";
+                    break;
+                };
+                match value(&after[1..close]) {
+                    Some(known) => filled.push_str(&known),
+                    None => filled.push_str(&after[..=close]),
+                }
+                rest = &after[close + 1..];
+            }
+            filled.push_str(rest);
+            filled
+        })
+        .collect()
+}
+
+/// How long a program [`hand_off`] starts may run before it is stopped.
+pub const HANDED_MOST: Duration = Duration::from_mins(1);
+
+/// Starts `command` (found by [`place`], [`apart`]), writes `input` to its standard input, and
+/// returns: a thread waits for it, says in the log under `label` (`mail.on_new`) when it fails,
+/// and stops it, with what it started, after [`HANDED_MOST`]. Its words are given to it as they are,
+/// with no shell between. Nothing to run (no words) is not a failure.
+///
+/// # Errors
+/// When the program is not found or does not start.
+pub fn hand_off(command: &[String], input: &[u8], label: &str) -> Result<(), String> {
+    let Some((program, arguments)) = command.split_first() else { return Ok(()) };
+    let Some(place) = place(program) else { return Err(format!("{label}: {program} was not found")) };
+    let mut start = place.command();
+    start.args(arguments).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    apart(&mut start);
+    let mut child = start.spawn().map_err(|error| format!("{label}: run {program}: {error}"))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        // A program that reads nothing closes its input: that is not a failure.
+        let _ = pipe.write_all(input);
+    }
+    let (name, label) = (program.clone(), label.to_owned());
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if !status.success() => return log::warn!("{label}: {name} ended with {status}"),
+                Ok(Some(_)) => return,
+                Ok(None) if started.elapsed() > HANDED_MOST => {
+                    log::warn!("{label}: {name} ran for a minute: stopped");
+                    return stop(&mut child);
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+                Err(error) => return log::warn!("{label}: {name}: {error}"),
+            }
+        }
+    });
+    Ok(())
 }
 
 /// Starts `command` with no console window: on Windows a console program started by a window
@@ -201,6 +301,49 @@ pub fn stop(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholders_are_filled_in_one_pass_and_unknown_ones_stay() {
+        let command: Vec<String> =
+            ["{a} and {b}", "{a}{a}", "{unknown}", "{open", "x{a}y{open", "none"].map(String::from).to_vec();
+        let value = |name: &str| match name {
+            "a" => Some("{b}".to_owned()),
+            "b" => Some("B".to_owned()),
+            _ => None,
+        };
+        assert_eq!(fill(&command, value), ["{b} and B", "{b}{b}", "{unknown}", "{open", "x{b}y{open", "none"]);
+    }
+
+    #[test]
+    fn a_lock_is_held_by_one_at_a_time_and_let_go_when_dropped() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let held = Lock::take(directory.path(), "plugin-feishu").expect("taken").expect("free");
+        assert!(Lock::take(directory.path(), "plugin-feishu").expect("asked").is_none(), "one at a time");
+        assert!(Lock::take(directory.path(), "plugin-other").expect("asked").is_some(), "another name is another lock");
+        drop(held);
+        assert!(Lock::take(directory.path(), "plugin-feishu").expect("asked").is_some(), "free again");
+    }
+
+    #[test]
+    fn a_program_handed_off_gets_its_input_and_one_not_found_is_said() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let out = directory.path().join("got");
+        let command: Vec<String> = if cfg!(windows) {
+            // No quotes in it: cmd does not read Rust's quoting of them (a temporary folder has no spaces).
+            vec!["cmd".into(), "/c".into(), format!("findstr . > {}", out.display())]
+        } else {
+            vec!["sh".into(), "-c".into(), format!("cat > '{}'", out.display())]
+        };
+        hand_off(&command, b"{\"title\":\"Lin\"}\n", "test").expect("started");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&out).is_ok_and(|got| got.contains("Lin")) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(std::fs::read_to_string(&out).expect("written").contains("\"title\":\"Lin\""));
+        let missing = hand_off(&["unifyterm-no-such-program".into()], b"", "plugins.x.on_new").expect_err("none");
+        assert_eq!(missing, "plugins.x.on_new: unifyterm-no-such-program was not found");
+        assert_eq!(hand_off(&[], b"", "test"), Ok(()), "nothing to run");
+    }
 
     #[test]
     fn a_program_is_found_in_a_path_by_its_name_and_on_windows_without_its_extension() {

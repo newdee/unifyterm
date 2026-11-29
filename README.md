@@ -326,18 +326,20 @@ When mail comes, ✉ in the row of tabs counts what is unread, and a note shows 
 
 ### Plugins
 
-A plugin is a program of its own that UnifyTerm starts and talks with on its standard input and output (JSON-RPC, one message a line; `docs/plan-plugins.md` is the protocol). It gives data and actions, chats or a calendar say, and UnifyTerm draws them with the keys and the theme of the mail. Being made: for now `ut plugin` adds, checks and removes plugins; the window does not start them or show their views yet.
+A plugin is a program of its own that UnifyTerm starts and talks with on its standard input and output (JSON-RPC, one message a line; `docs/plan-plugins.md` is the protocol). It gives data and actions, chats or a calendar say, and UnifyTerm draws them with the keys and the theme of the mail. Being made: the window starts the plugins with `background = true`, shows each one's mark and unread count beside ✉ (faint while it does not run; its tip says why), a note at its foot for each new thing, and runs `on_new`; a plugin that ends is started again after 30 s, then twice as long each time, at most 10 minutes. Their views come in a later version: until then a plugin's key, or a click on its mark, shows how it is. With more than one window open, a plugin runs in one of them; the others show its mark faint.
 
 ```toml
 [plugins.feishu]
 command = ["unifyterm-feishu"]   # the program and its arguments, run with no shell between
 background = true                # started with the window, to tell of new messages
 keys = ["ctrl-alt-f"]            # show its view; a default key of the window's gives way to it
-on_new = ["keepane", "send-message", "--to", "%3", "Feishu {from}: {title}"]
+on_new = ["keepane", "send-message", "--to", "%3", "Feishu {title}: {body}"]
 
 [plugins.feishu.settings]        # given to the plugin as they are; UnifyTerm reads none of it
 app_id = "cli_xxx"
 ```
+
+`on_new` runs once for each new thing a plugin tells of, with `{title}` (who or what, as `Lin`), `{body}`, `{view}`, `{item}` and `{plugin}` (its name here) in its words, and the mail's names in the same places (`{from}` is the title, `{subject}` the body); the notice is JSON on its input. No shell is between.
 
 NAME is small letters, digits and `-`, not starting with `-`: two of one program (two accounts) are two names. `ut plugin check NAME` starts it, says hello and prints what it offers: its views, its actions (one that sends something must ask first, or it is left out), the tools it gives agents (only those that read or draft), and what it wrote on standard error. `ut plugin add NAME -- PROGRAM` checks it the same way, prints what it offers, and puts it in the settings once it has said hello and you say yes. `ut plugin remove NAME` takes it out with what it keeps in its folder in the data directory. Not on a terminal, both need `--yes`.
 

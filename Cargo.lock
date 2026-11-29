@@ -8105,6 +8105,7 @@ dependencies = [
  "unifyterm-config",
  "unifyterm-history",
  "unifyterm-mail",
+ "unifyterm-plugin",
  "unifyterm-process",
  "unifyterm-programs",
  "ureq",
@@ -8191,6 +8192,7 @@ dependencies = [
 name = "unifyterm-process"
 version = "0.9.7"
 dependencies = [
+ "log",
  "tempfile",
 ]
 

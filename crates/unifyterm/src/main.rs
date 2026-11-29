@@ -21,6 +21,7 @@ mod lights;
 mod logging;
 mod mailbox;
 mod marks;
+mod plugins;
 mod powerline;
 mod prompt;
 mod recorder;
@@ -64,6 +65,13 @@ actions!(
         AddMail
     ]
 );
+
+/// A plugin's key (`[plugins.NAME] keys`): until its view comes, how it is.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = unifyterm, no_json)]
+struct ShowPlugin {
+    name: String,
+}
 
 const APP_NAME: &str = "UnifyTerm";
 const WINDOW_SIZE: (f32, f32) = (960., 620.);
@@ -111,8 +119,10 @@ const SIDEBAR_PICTURE_FADE: f32 = 0.54;
 const SIDEBAR_PICTURE_FROM: f32 = 480.;
 /// How often the mailbox's file is looked at for new mail and what was read.
 const MAIL_LOOK: Duration = Duration::from_millis(1500);
-/// How long the note of new mail stays.
+/// How long the note of new mail, or of a plugin's new thing, stays.
 const MAIL_NOTE: Duration = Duration::from_secs(6);
+/// How often what the plugins told is taken.
+const PLUGINS_LOOK: Duration = Duration::from_millis(250);
 /// How often the settings file is looked at for a change.
 const SETTINGS_LOOK: Duration = Duration::from_millis(500);
 /// The longest title a tab shows, in characters.
@@ -328,6 +338,18 @@ struct Workspace {
     /// Whether the system's three buttons show (macOS; see [`lights`]).
     lights: Lights,
     mail: Mail,
+    plugins: plugins::Plugins,
+    /// The note at the window's foot, and when it was put up: a new mail, a plugin's new thing.
+    note: Option<(Note, std::time::Instant)>,
+}
+
+/// What the note at the window's foot tells of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Note {
+    /// A new mail: its conversation, who, what.
+    Mail { thread: i64, who: String, subject: String },
+    /// A plugin's new thing, or how a plugin is (its key or its button was pressed).
+    Plugin(plugins::Note),
 }
 
 /// The mail: the view, whether it shows in place of the terminal, the sync, and what the
@@ -340,8 +362,6 @@ struct Mail {
     unread: usize,
     /// The newest mail from someone else seen so far: a newer one is told of.
     newest: Option<i64>,
-    /// The note of new mail: the conversation, who, what, and when it was put up.
-    note: Option<(i64, String, String, std::time::Instant)>,
     _events: Subscription,
 }
 
@@ -440,6 +460,45 @@ fn seen_through(color: theme::Rgb, opacity: f32) -> Hsla {
     Hsla { a: opacity, ..solid(color) }
 }
 
+/// A plugin's color (a color name of the theme's): the theme's own of that name.
+fn accent_of(color: Option<unifyterm_plugin::types::Color>, theme: &theme::Theme) -> Option<Hsla> {
+    use unifyterm_plugin::types::Color;
+    let index = match color? {
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Yellow => 3,
+        Color::Blue => 4,
+        Color::Magenta => 5,
+        Color::Cyan => 6,
+        Color::Unknown => return None,
+    };
+    Some(solid(theme.ansi[index]))
+}
+
+/// A button's tip: a line of text in a small panel.
+struct Tip {
+    text: SharedString,
+    panel: Hsla,
+    edge: Hsla,
+    ink: Hsla,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .max_w(px(320.))
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(self.edge)
+            .bg(self.panel)
+            .text_color(self.ink)
+            .text_size(px(12.))
+            .child(self.text.clone())
+    }
+}
+
 /// The agents' sidebar.
 #[derive(Default)]
 struct Sidebar {
@@ -510,6 +569,7 @@ impl Workspace {
         let mail_view = cx.new(|cx| mailbox::MailView::new(Arc::clone(&settings), settings_path, cx));
         let mail_events = cx.subscribe_in(&mail_view, window, Self::mail_event);
         let mail_sync = mailbox::start_syncs(&settings.config.mail);
+        let plugins = start_plugins(&settings.config);
         let mut workspace = Self {
             tabs: Vec::new(),
             active: 0,
@@ -539,11 +599,13 @@ impl Workspace {
                 sync: mail_sync,
                 unread: 0,
                 newest: None,
-                note: None,
                 _events: mail_events,
             },
+            plugins,
+            note: None,
         };
         Self::watch_mail(cx);
+        Self::watch_plugins(cx);
         if let Some(file) = file {
             Self::follow_settings(file.path, theme_named, cx);
         }
@@ -602,13 +664,13 @@ impl Workspace {
     }
 
     fn look_at_mail(&mut self, cx: &mut Context<'_, Self>) {
-        let note_was = self.mail.note.is_some();
-        if self.mail.note.as_ref().is_some_and(|(_, _, _, put)| put.elapsed() > MAIL_NOTE) {
-            self.mail.note = None;
+        let note_was = self.note.is_some();
+        if self.note.as_ref().is_some_and(|(_, put)| put.elapsed() > MAIL_NOTE) {
+            self.note = None;
         }
         let counts = self.mail.view.update(cx, |view, _| view.counts());
         let Some((unread, newest)) = counts else {
-            if note_was != self.mail.note.is_some() {
+            if note_was != self.note.is_some() {
                 cx.notify();
             }
             return;
@@ -619,9 +681,10 @@ impl Workspace {
             && self.settings.config.mail.notify
             && let Some(summary) = self.mail.view.read(cx).newest()
         {
-            self.mail.note = Some((summary.id, summary.with, summary.subject, std::time::Instant::now()));
+            let note = Note::Mail { thread: summary.id, who: summary.with, subject: summary.subject };
+            self.note = Some((note, std::time::Instant::now()));
         }
-        let changed = unread != self.mail.unread || newer || note_was != self.mail.note.is_some();
+        let changed = unread != self.mail.unread || newer || note_was != self.note.is_some();
         (self.mail.unread, self.mail.newest) = (unread, Some(newest));
         if changed {
             cx.notify();
@@ -632,7 +695,7 @@ impl Workspace {
     fn toggle_mail(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.mail.shown = !self.mail.shown;
         if self.mail.shown {
-            self.mail.note = None;
+            self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Mail { .. }));
             self.mail.view.update(cx, |view, cx| view.shown(window, cx));
             window.focus(&self.mail.view.read(cx).focus);
         } else if let Some(tab) = self.tabs.get(self.active) {
@@ -662,8 +725,44 @@ impl Workspace {
         if !self.mail.shown {
             self.toggle_mail(window, cx);
         }
-        self.mail.note = None;
+        self.note = None;
         self.mail.view.update(cx, |view, cx| view.choose(thread, cx));
+    }
+
+    /// Takes what the plugins told now and then: their buttons, and a note of a new thing.
+    fn watch_plugins(cx: &mut Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PLUGINS_LOOK).await;
+                let alive = this.update(cx, |this, cx| {
+                    let came = this.plugins.take(std::time::Instant::now());
+                    if let Some(note) = came.note.clone() {
+                        this.note = Some((Note::Plugin(note), std::time::Instant::now()));
+                    }
+                    if came.changed || came.note.is_some() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A plugin's key, or its button: until its view comes, a note of how it is.
+    fn show_plugin(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        let Some(one) = self.plugins.one(name) else { return };
+        let note = plugins::Note {
+            name: one.name.clone(),
+            icon: one.icon.clone(),
+            accent: one.accent,
+            title: one.title.clone(),
+            body: one.status(std::time::Instant::now()),
+        };
+        self.note = Some((Note::Plugin(note), std::time::Instant::now()));
+        cx.notify();
     }
 
     #[expect(clippy::trivially_copy_pass_by_ref, reason = "GPUI hands a subscriber the event by reference")]
@@ -801,10 +900,17 @@ impl Workspace {
         }
         let backdrop = if wallpaper.is_some() { Backdrop::Wallpaper } else { Backdrop::Color };
         (self.pictures_at, self.picture, self.wallpaper) = (pictures_at, picture, wallpaper);
-        // Other keys in the settings: they are the window's keys from now on.
-        if config.keys != self.settings.config.keys {
+        // Other keys in the settings (a plugin's too): they are the window's keys from now on.
+        let plugin_keys = |config: &Config| {
+            config.plugins.iter().map(|(name, one)| (name.clone(), one.keys.clone())).collect::<Vec<_>>()
+        };
+        if config.keys != self.settings.config.keys || plugin_keys(&config) != plugin_keys(&self.settings.config) {
             cx.clear_key_bindings();
-            cx.bind_keys(key_bindings(&config.keys));
+            cx.bind_keys(window_bindings(&config));
+        }
+        // Another plugin, or other settings of one: that one starts (again); the others run on.
+        if config.plugins != self.settings.config.plugins {
+            self.plugins.update(&config.plugins);
         }
         // The setting changed: it is what holds again, not what the key asked before.
         if config.window.tab_bar != self.settings.config.window.tab_bar {
@@ -1326,6 +1432,7 @@ impl Workspace {
                     )
                 })
         });
+        let plugins = self.plugin_buttons(cx);
         let own_bar = self.title_bar == TitleBar::Tabs;
         // Full screen has no title bar: the tabs do not move the window then.
         let handle = window_handle(if window.is_fullscreen() { TitleBar::System } else { self.title_bar });
@@ -1353,17 +1460,104 @@ impl Workspace {
             .child(handle)
             .children(newer)
             .children(mail)
+            .children(plugins)
             .children(buttons)
     }
 
-    /// The note of new mail, at the window's foot on the right: a click shows that conversation.
-    fn mail_note(&self, cx: &mut Context<'_, Self>) -> Option<gpui::Stateful<gpui::Div>> {
-        let (thread, who, subject, _) = self.mail.note.clone()?;
+    /// A button for each plugin, beside the mail's: its mark in its color, its unread count; faint
+    /// while it does not run. Its tip says how it is; a click shows that in a note.
+    fn plugin_buttons(&self, cx: &mut Context<'_, Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let theme = &self.settings.theme;
-        let keys = self.settings.config.keys.mail.first().cloned().unwrap_or_default();
+        let (well, muted, panel, edge, ink) = (
+            solid(theme.well()),
+            solid(theme.muted()),
+            solid(theme.panel()),
+            solid(theme.edge()),
+            solid(theme.foreground),
+        );
+        let now = std::time::Instant::now();
+        self.plugins
+            .shown()
+            .iter()
+            .map(|one| {
+                let mark = if one.faint() { muted } else { accent_of(one.accent, theme).unwrap_or(muted) };
+                let tip: SharedString = one.tip(now).into();
+                let name = one.name.clone();
+                let unread = one.unread();
+                let down = matches!(one.state, plugins::State::Down { .. });
+                div()
+                    .id(SharedString::from(format!("plugin-{}", one.name)))
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(TAB_HEIGHT - 6.))
+                    .px_2()
+                    .mr_1()
+                    .rounded(px(theme.button_rounding()))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(mark)
+                    .when(one.faint(), |button| button.opacity(0.6))
+                    .hover(move |button| button.bg(well))
+                    .tooltip(move |_, cx| cx.new(|_| Tip { text: tip.clone(), panel, edge, ink }).into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_plugin(&name, cx)))
+                    .child(SharedString::from(one.icon.clone()))
+                    .when(unread > 0, |button| {
+                        button.child(
+                            div()
+                                .px(px(5.))
+                                .rounded_full()
+                                .bg(solid(theme.accent()))
+                                .text_color(solid(theme.background))
+                                .text_size(px(10.))
+                                .child(SharedString::from(unread.to_string())),
+                        )
+                    })
+                    .when(down, |button| {
+                        button.child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(4.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(solid(theme.ansi[1])),
+                        )
+                    })
+            })
+            .collect()
+    }
+
+    /// The note at the window's foot on the right: a new mail (a click shows that conversation), a
+    /// plugin's new thing or how a plugin is (a click puts it away).
+    fn note_at_foot(&self, cx: &mut Context<'_, Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let (note, _) = self.note.clone()?;
+        let theme = &self.settings.theme;
+        let (mark, head, line, keys) = match &note {
+            Note::Mail { who, subject, .. } => {
+                let keys = self.settings.config.keys.mail.first().cloned().unwrap_or_default();
+                ("✉".to_owned(), who.clone(), subject.clone(), keys)
+            }
+            Note::Plugin(told) => {
+                let keys = self
+                    .settings
+                    .config
+                    .plugins
+                    .get(&told.name)
+                    .and_then(|plugin| plugin.keys.first().cloned())
+                    .unwrap_or_default();
+                (told.icon.clone(), told.title.clone(), told.body.clone(), keys)
+            }
+        };
+        let mark_color = match &note {
+            Note::Plugin(told) => accent_of(told.accent, theme).unwrap_or(solid(theme.foreground)),
+            Note::Mail { .. } => solid(theme.foreground),
+        };
         Some(
             div()
-                .id("mail-note")
+                .id("note")
                 .absolute()
                 .right(px(16.))
                 .bottom(px(16.))
@@ -1377,13 +1571,29 @@ impl Workspace {
                 .occlude()
                 .cursor_pointer()
                 .text_color(solid(theme.foreground))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_mail_at(thread, window, cx)))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("✉ {who}"))))
-                .child(div().text_size(px(12.)).text_color(solid(theme.muted())).child(SharedString::from(subject)))
-                .child(div().text_size(px(11.)).text_color(solid(theme.accent())).child(SharedString::from(keys))),
+                .on_click(cx.listener(move |this, _, window, cx| match &note {
+                    Note::Mail { thread, .. } => this.open_mail_at(*thread, window, cx),
+                    Note::Plugin(_) => {
+                        this.note = None;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(div().text_color(mark_color).child(SharedString::from(mark)))
+                        .child(SharedString::from(head)),
+                )
+                .child(div().text_size(px(12.)).text_color(solid(theme.muted())).child(SharedString::from(line)))
+                .when(!keys.is_empty(), |note| {
+                    note.child(
+                        div().text_size(px(11.)).text_color(solid(theme.accent())).child(SharedString::from(keys)),
+                    )
+                }),
         )
     }
-
     /// Goes to the tab beside the active one, around the ends.
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<'_, Self>) {
         let count = self.tabs.len();
@@ -1580,6 +1790,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleTabBar, _, cx| this.toggle_tab_bar(cx)))
             .on_action(cx.listener(|this, _: &ToggleMail, window, cx| this.toggle_mail(window, cx)))
             .on_action(cx.listener(|this, _: &AddMail, window, cx| this.add_mail(window, cx)))
+            .on_action(cx.listener(|this, asked: &ShowPlugin, _, cx| this.show_plugin(&asked.name, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.pointer_moved(event.position, window, cx);
             }))
@@ -1601,7 +1812,7 @@ impl Render for Workspace {
                     })
                     .when(self.sidebar.shown, |area| area.child(self.sidebar(window, cx))),
             )
-            .children(self.mail_note(cx))
+            .children(self.note_at_foot(cx))
             .children(over_the_text)
     }
 }
@@ -1638,6 +1849,34 @@ fn key_bindings(keys: &config::KeysConfig) -> Vec<KeyBinding> {
         }
     }
     bindings
+}
+
+/// The plugins' keys: each shows its plugin (until their views come, how it is).
+fn plugin_bindings(plugins: &std::collections::BTreeMap<String, unifyterm_config::Plugin>) -> Vec<KeyBinding> {
+    let mut bindings = Vec::new();
+    for (name, plugin) in plugins {
+        for chord in &plugin.keys {
+            if gpui::Keystroke::parse(chord).is_err() {
+                log::warn!("plugins.{name}.keys: \"{chord}\" is not a key this window can take: left out");
+                continue;
+            }
+            bindings.push(KeyBinding::new(chord, ShowPlugin { name: name.clone() }, None));
+        }
+    }
+    bindings
+}
+
+/// All of the window's keys: its own commands', and the plugins'.
+fn window_bindings(config: &Config) -> Vec<KeyBinding> {
+    let mut bindings = key_bindings(&config.keys);
+    bindings.extend(plugin_bindings(&config.plugins));
+    bindings
+}
+
+/// The plugins of `config`, the ones that start with the window started.
+fn start_plugins(config: &Config) -> plugins::Plugins {
+    let data = unifyterm_history::data_directory().inspect_err(|error| log::warn!("plugins: {error:#}")).ok();
+    plugins::Plugins::start(&config.plugins, data.as_deref(), env!("CARGO_PKG_VERSION"))
 }
 
 /// Lets a release build print to the console it was started from. It is a
@@ -1766,7 +2005,7 @@ fn main() {
     };
 
     Application::new().run(move |cx: &mut App| {
-        cx.bind_keys(key_bindings(&start.settings.config.keys));
+        cx.bind_keys(window_bindings(&start.settings.config));
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
         let own_bar = TitleBar::choose(&start.settings.config.window) == TitleBar::Tabs;
         let options = WindowOptions {

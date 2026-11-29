@@ -104,7 +104,7 @@ impl Stop {
     }
 
     /// Waits `wait`, or less when stopped; whether it was stopped.
-    fn wait(&self, wait: Duration) -> bool {
+    pub fn wait(&self, wait: Duration) -> bool {
         let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
         let (stopped, _) =
             self.woken.wait_timeout_while(stopped, wait, |stopped| !*stopped).unwrap_or_else(PoisonError::into_inner);
