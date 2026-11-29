@@ -156,7 +156,8 @@ fn output_within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
 
 /// The machine's one run of something (a mailbox's sync, a plugin), while this is held: a file
 /// locked in `directory`. Let go when dropped, and by the system when the program ends however it
-/// ends.
+/// ends. On macOS and Linux a program another thread starts at that moment holds it too until it
+/// has started (it is a copy of this one until then): [`Lock::take_within`] gives that a moment.
 #[derive(Debug)]
 pub struct Lock {
     _file: File,
@@ -178,7 +179,28 @@ impl Lock {
             Err(std::fs::TryLockError::Error(error)) => Err(error),
         }
     }
+
+    /// [`Lock::take`], asked again for at most `within` while another holds it: one let go a
+    /// moment ago may still be held by a program just being started.
+    ///
+    /// # Errors
+    /// As [`Lock::take`].
+    pub fn take_within(directory: &Path, name: &str, within: Duration) -> std::io::Result<Option<Self>> {
+        let until = Instant::now() + within;
+        loop {
+            if let Some(held) = Self::take(directory, name)? {
+                return Ok(Some(held));
+            }
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            std::thread::sleep(LOCK_AGAIN_SOON);
+        }
+    }
 }
+
+/// How soon a lock held is asked for again within [`Lock::take_within`].
+const LOCK_AGAIN_SOON: Duration = Duration::from_millis(25);
 
 /// `command`'s words with each `{NAME}` that `value` knows filled in, in one pass: what is filled
 /// in is not read for more of them (a subject that says `{account}` stays so). A `{NAME}` it does
@@ -321,7 +343,14 @@ mod tests {
         assert!(Lock::take(directory.path(), "plugin-feishu").expect("asked").is_none(), "one at a time");
         assert!(Lock::take(directory.path(), "plugin-other").expect("asked").is_some(), "another name is another lock");
         drop(held);
-        assert!(Lock::take(directory.path(), "plugin-feishu").expect("asked").is_some(), "free again");
+        // A program another test starts at this moment may hold it until it has started.
+        let again = Lock::take_within(directory.path(), "plugin-feishu", Duration::from_secs(2)).expect("asked");
+        assert!(again.is_some(), "free again");
+        let started = Instant::now();
+        assert!(
+            Lock::take_within(directory.path(), "plugin-feishu", Duration::from_millis(200)).expect("asked").is_none()
+        );
+        assert!(started.elapsed() >= Duration::from_millis(200), "held: asked again until the time is up");
     }
 
     #[test]
