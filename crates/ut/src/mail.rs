@@ -304,7 +304,7 @@ fn send(thread: &str) -> Result<()> {
     out.flush()?;
     let mut said = String::new();
     io::stdin().lock().read_line(&mut said)?;
-    if !said.trim().eq_ignore_ascii_case("y") {
+    if !crate::said_yes(&said) {
         writeln!(out, "not sent")?;
         return Ok(());
     }
@@ -458,7 +458,7 @@ fn remove(name: &str, rest: &[&str]) -> Result<()> {
             io::stdout().flush()?;
             let mut said = String::new();
             io::stdin().lock().read_line(&mut said)?;
-            said.trim().eq_ignore_ascii_case("y")
+            crate::said_yes(&said)
         }
         [] => bail!("not on a terminal: add --yes to remove {name}"),
         _ => bail!("ut mail account remove NAME takes only --yes"),

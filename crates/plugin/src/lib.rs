@@ -6,6 +6,7 @@
 //! ([`types`]), what a plugin says it offers and the rules that holds to ([`manifest`]), and the
 //! lines on the wire ([`wire`]). Starting plugins and drawing their views are UnifyTerm's.
 
+pub mod client;
 pub mod manifest;
 pub mod types;
 pub mod wire;

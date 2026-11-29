@@ -113,6 +113,8 @@ unifyterm-history = { path = "../history" }
 unifyterm-config = { path = "../config" }
 # ut program: the descriptions programs give of their own commands.
 unifyterm-programs = { path = "../programs" }
+# ut plugin: a plugin started, greeted and looked at (the protocol's own side of it).
+unifyterm-plugin = { path = "../plugin" }
 # ut mail and the mail tools of ut mcp.
 unifyterm-mail = { path = "../mail" }
 # ut shell enable: the home and documents folders, where the shells' start files are.

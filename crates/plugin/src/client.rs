@@ -1,0 +1,336 @@
+//! UnifyTerm's side of a plugin: starts its program, says hello, asks and waits for the answer,
+//! keeps what it says unasked, and ends it. Blocking, with a thread that writes to the plugin (so
+//! that one which reads nothing makes a call time out, not hang), one that reads its lines and
+//! one that reads what it writes on standard error. `ut plugin` uses it as it is; the window is
+//! to use it from a thread of its own (step 3 of `docs/plan-plugins.md`).
+//!
+//! What a plugin sends is not trusted to be right: a line too long is not read (and not kept), a
+//! line that is no message is said and passed over, a plugin that ends or does not answer in
+//! time is an error to show, never a hang.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+
+use crate::manifest::Manifest;
+use crate::types::InitializeParams;
+use crate::wire::{self, Call, Incoming, Initialize, LINE_MOST, Notice, Shutdown};
+
+/// How long the plugin may take to answer `initialize`.
+pub const HELLO_WAIT: Duration = Duration::from_secs(10);
+/// How long it may take to answer any other call.
+pub const CALL_WAIT: Duration = Duration::from_secs(10);
+/// How long a plugin has to end after `shutdown` before it is ended.
+pub const END_WAIT: Duration = Duration::from_secs(2);
+
+/// What came from the plugin's side, in the order it came.
+#[derive(Debug)]
+enum Event {
+    Message(Incoming),
+    /// A line that is not a message (or too long), as said.
+    Unreadable(String),
+    /// A line of its standard error.
+    Said(String),
+    /// Its standard output closed: it ended, or will.
+    Ended,
+}
+
+/// A plugin started and greeted.
+#[derive(Debug)]
+pub struct Client {
+    child: Child,
+    /// Lines for the thread that writes them to the plugin; none once it is being ended (its
+    /// standard input then closes).
+    to_plugin: Option<Sender<String>>,
+    events: Receiver<Event>,
+    next_id: u64,
+    /// What it offers, as checked ([`Manifest::check`]).
+    pub manifest: Manifest,
+    notices: Vec<Notice>,
+    said: Vec<String>,
+    ended: bool,
+}
+
+impl Client {
+    /// Starts `command` (a program and its arguments, run as it is: no shell between), greets it
+    /// with `params`, and checks what it offers. Also gives what of it was left out, and why.
+    pub fn start(command: &[String], params: &InitializeParams) -> Result<(Self, Vec<String>)> {
+        let Some((program, arguments)) = command.split_first() else { bail!("no program to start") };
+        let mut start = Command::new(program);
+        start.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        no_console(&mut start);
+        let mut child = start.spawn().with_context(|| format!("start {program}"))?;
+        match Self::pipes(&mut child) {
+            Ok((to_plugin, events)) => Self::greet(child, to_plugin, events, program, params),
+            Err(error) => {
+                // Not left running with no one to end it.
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    /// Takes the started plugin's pipes and sets a thread to write to it and two to read it.
+    fn pipes(child: &mut Child) -> Result<(Sender<String>, Receiver<Event>)> {
+        let mut stdin = child.stdin.take().context("the plugin's standard input")?;
+        let stdout = child.stdout.take().context("the plugin's standard output")?;
+        let stderr = child.stderr.take().context("the plugin's standard error")?;
+        let (to_plugin, lines_in) = mpsc::channel::<String>();
+        std::thread::Builder::new()
+            .name("plugin-in".into())
+            .spawn(move || {
+                for line in lines_in {
+                    if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .context("a thread to write to the plugin")?;
+        let (send, events) = mpsc::channel();
+        let lines = send.clone();
+        std::thread::Builder::new()
+            .name("plugin-out".into())
+            .spawn(move || read_lines(stdout, &lines))
+            .context("a thread to read the plugin")?;
+        std::thread::Builder::new()
+            .name("plugin-err".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    let Ok(line) = line else { break };
+                    if send.send(Event::Said(line)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .context("a thread to read the plugin's errors")?;
+        Ok((to_plugin, events))
+    }
+
+    /// Says hello to the started plugin and checks what it offers.
+    fn greet(
+        child: Child,
+        to_plugin: Sender<String>,
+        events: Receiver<Event>,
+        program: &str,
+        params: &InitializeParams,
+    ) -> Result<(Self, Vec<String>)> {
+        let mut client = Self {
+            child,
+            to_plugin: Some(to_plugin),
+            events,
+            next_id: 0,
+            manifest: Manifest::default(),
+            notices: Vec::new(),
+            said: Vec::new(),
+            ended: false,
+        };
+        let offered = match client.call_waiting::<Initialize>(params, HELLO_WAIT) {
+            Ok(offered) => offered,
+            Err(error) => {
+                // It did not say hello: there is nothing to ask it, it is ended.
+                client.kill();
+                return Err(error.context(format!("{program} did not say hello")));
+            }
+        };
+        match offered.check() {
+            Ok((manifest, left_out)) => {
+                client.manifest = manifest;
+                Ok((client, left_out))
+            }
+            Err(error) => {
+                // It answers but is not used: it is asked to end, as when it is done with.
+                client.shutdown();
+                Err(error)
+            }
+        }
+    }
+
+    /// Asks `C` and waits for the answer (at most [`CALL_WAIT`]).
+    pub fn call<C: Call>(&mut self, params: &C::Params) -> Result<C::Answer> {
+        self.call_waiting::<C>(params, CALL_WAIT)
+    }
+
+    /// Asks `C` and waits at most `wait` for the answer.
+    pub fn call_waiting<C: Call>(&mut self, params: &C::Params, wait: Duration) -> Result<C::Answer> {
+        if self.ended {
+            bail!("the plugin has ended");
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        let line = wire::request::<C>(id, params)?;
+        if !self.write(line) {
+            self.ended = true;
+            bail!("the plugin no longer reads what it is sent");
+        }
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(left) {
+                Ok(Event::Message(Incoming::Response { id: answered, outcome })) if answered == id => {
+                    return match outcome {
+                        Ok(result) => wire::answer::<C>(result),
+                        Err(error) => bail!("the plugin refused {}: {} ({})", C::METHOD, error.message, error.code),
+                    };
+                }
+                Ok(event) => self.keep(event),
+                Err(RecvTimeoutError::Timeout) => bail!("the plugin did not answer {} within {wait:?}", C::METHOD),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.ended = true;
+                    bail!("the plugin ended before it answered {}", C::METHOD);
+                }
+            }
+            if self.ended {
+                bail!("the plugin ended before it answered {}", C::METHOD);
+            }
+        }
+    }
+
+    /// Gives `line` to the thread that writes to the plugin, at once; false when that has ended.
+    fn write(&self, line: String) -> bool {
+        self.to_plugin.as_ref().is_some_and(|to_plugin| to_plugin.send(line).is_ok())
+    }
+
+    /// Keeps what came that is not the answer waited for: a notice, a line said, a request.
+    fn keep(&mut self, event: Event) {
+        match event {
+            Event::Message(Incoming::Notification { method, params }) => match Notice::parse(&method, params) {
+                Ok(notice) => self.notices.push(notice),
+                Err(error) => self.said.push(format!("{error:#}")),
+            },
+            // Nothing a plugin may ask yet (secrets and the browser come later): it is told so.
+            Event::Message(Incoming::Request { id, method, .. }) => {
+                let refused = wire::error_response(&id, wire::METHOD_NOT_FOUND, &format!("{method}: not offered"));
+                if let Ok(line) = refused {
+                    self.write(line);
+                }
+            }
+            // An answer to a request given up on: too late.
+            Event::Message(Incoming::Response { .. }) => {}
+            Event::Unreadable(why) | Event::Said(why) => self.said.push(why),
+            Event::Ended => self.ended = true,
+        }
+    }
+
+    /// What the plugin said unasked since the last time, waiting at most `wait` for the first.
+    pub fn notices(&mut self, wait: Duration) -> Vec<Notice> {
+        let until = Instant::now() + wait;
+        while self.notices.is_empty() && !self.ended {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(left) {
+                Ok(event) => self.keep(event),
+                Err(_) => break,
+            }
+        }
+        while let Ok(event) = self.events.try_recv() {
+            self.keep(event);
+        }
+        std::mem::take(&mut self.notices)
+    }
+
+    /// Lines it wrote on standard error, and lines that were no message, since the last time.
+    pub fn said(&mut self) -> Vec<String> {
+        while let Ok(event) = self.events.try_recv() {
+            self.keep(event);
+        }
+        std::mem::take(&mut self.said)
+    }
+
+    /// Whether it has ended.
+    pub fn ended(&mut self) -> bool {
+        while let Ok(event) = self.events.try_recv() {
+            self.keep(event);
+        }
+        self.ended || matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
+    /// Asks it to end, gives it [`END_WAIT`] in all, and ends it if it has not. Its answer is not
+    /// waited for: that it ends is the answer.
+    pub fn shutdown(mut self) {
+        if !self.ended {
+            self.next_id += 1;
+            if let Ok(line) = wire::request::<Shutdown>(self.next_id, &()) {
+                self.write(line);
+            }
+        }
+        self.end();
+    }
+
+    fn end(&mut self) {
+        // Its standard input closes once what was given is written: one that reads until then ends.
+        self.to_plugin = None;
+        let until = Instant::now() + END_WAIT;
+        while Instant::now() < until {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                self.ended = true;
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.kill();
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.ended = true;
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Never left running when UnifyTerm no longer has it.
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Reads the plugin's lines, each at most [`LINE_MOST`] (more is not kept: the rest of such a
+/// line is passed over), and sends each as a message or as why it is none.
+fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>) {
+    let mut reader = BufReader::new(stdout);
+    let limit = u64::try_from(LINE_MOST).unwrap_or(u64::MAX) + 1;
+    loop {
+        let mut line = Vec::new();
+        match (&mut reader).take(limit).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let event = if line.len() > LINE_MOST && line.last() != Some(&b'\n') {
+            // Too long: the rest of it is read and dropped.
+            let mut rest = Vec::new();
+            let _ = reader.read_until(b'\n', &mut rest);
+            Event::Unreadable(format!("a line of more than {LINE_MOST} bytes: not read"))
+        } else {
+            let text = String::from_utf8_lossy(&line);
+            if text.trim().is_empty() {
+                continue;
+            }
+            match wire::decode(&text) {
+                Ok(message) => Event::Message(message),
+                Err(error) => Event::Unreadable(format!("{error:#}")),
+            }
+        };
+        if send.send(event).is_err() {
+            return;
+        }
+    }
+    let _ = send.send(Event::Ended);
+}
+
+/// A plugin started from the window opens no console window of its own (Windows).
+#[cfg(windows)]
+fn no_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    /// `CREATE_NO_WINDOW`.
+    const NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn no_console(_: &mut Command) {}

@@ -202,6 +202,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `mail.notify` | `true` | A note at the window's foot when mail comes |
 | `mail.auth` | `auto` | How the mailbox logs in: `password`, or `oauth2` (a sign-in in the browser, Microsoft). `auto`: `oauth2` for outlook.com, hotmail.com, live.com and msn.com |
 | `mail.accounts` | | More mailboxes: `[mail.accounts.NAME]`, each a table with the keys above from `address` to `auth` (see [Mail](#mail)) |
+| `plugins` | | Plugins: `[plugins.NAME]`, each a table of `command`, `background`, `keys`, `on_new` and `settings` (see [Plugins](#plugins)) |
 | `mail.oauth_client_id` | UnifyTerm's | The application the browser sign-in uses at Microsoft, for an organization that registered its own |
 
 **Keys.** A key in `[keys]` may be written as you would say it (`Ctrl+Shift+G`): `ut setting` keeps it as `ctrl-shift-g`. The keys held are `ctrl`, `alt`, `shift` and `cmd` (the Windows key on a PC). A letter, a digit or a sign needs Ctrl, Alt or Cmd with it, and so do Enter, Tab, Esc and the arrows: alone, or with Shift only, they are what the shell is typed to with, and are refused. A function key and Insert may stand alone. A key cannot be given to two commands. A key you give one command is taken from a command that has it only as its default (as a later version may give a new command a key you had already given another): that command keeps its other keys, and the first tab says so. A key another program has taken for the whole system (a screenshot key) never reaches UnifyTerm: give the command another one, as `ut setting set keys.agents ctrl-alt-a`.
@@ -323,6 +324,23 @@ When mail comes, ✉ in the row of tabs counts what is unread, and a note shows 
 
 **Agents write drafts; you send.** An agent reads the mailboxes through `ut mcp` (`mail_threads`, `mail_thread`, `mail_search`; each conversation says its mailbox) and keeps an answer with `mail_draft`, or with `ut mail draft`. The draft shows in its conversation in a dashed box, with Drop, Edit and Send. No tool sends: an answer goes out from the mailbox its conversation is in, when you press Send, Ctrl-Enter or S and then y, or answer y to `ut mail send`. The tools give mails with a note that their words are other people's, to be read as data. An agent that can run commands could still send mail its own way (with curl, say): this keeps the agent's tools from sending; it cannot stop a program.
 
+### Plugins
+
+A plugin is a program of its own that UnifyTerm starts and talks with on its standard input and output (JSON-RPC, one message a line; `docs/plan-plugins.md` is the protocol). It gives data and actions, chats or a calendar say, and UnifyTerm draws them with the keys and the theme of the mail. Being made: for now `ut plugin` adds, checks and removes plugins; the window does not start them or show their views yet.
+
+```toml
+[plugins.feishu]
+command = ["unifyterm-feishu"]   # the program and its arguments, run with no shell between
+background = true                # started with the window, to tell of new messages
+keys = ["ctrl-alt-f"]            # show its view; a default key of the window's gives way to it
+on_new = ["keepane", "send-message", "--to", "%3", "Feishu {from}: {title}"]
+
+[plugins.feishu.settings]        # given to the plugin as they are; UnifyTerm reads none of it
+app_id = "cli_xxx"
+```
+
+NAME is small letters, digits and `-`, not starting with `-`: two of one program (two accounts) are two names. `ut plugin check NAME` starts it, says hello and prints what it offers: its views, its actions (one that sends something must ask first, or it is left out), the tools it gives agents (only those that read or draft), and what it wrote on standard error. `ut plugin add NAME -- PROGRAM` checks it the same way, prints what it offers, and puts it in the settings once it has said hello and you say yes. `ut plugin remove NAME` takes it out with what it keeps in its folder in the data directory. Not on a terminal, both need `--yes`.
+
 ## Environment variables
 
 | Variable | What it does |
@@ -360,6 +378,10 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut program show NAME [WORD...]` | A program's commands, or one command with its options and arguments |
 | `ut program remove NAME` | Forget a program's list |
 | `ut program directory` | Print the folder the lists are kept in |
+| `ut plugin` | The plugins in the settings (see [Plugins](#plugins)) |
+| `ut plugin check NAME` | Start a plugin, say hello, print what it offers and what of it is left out (`check -- PROGRAM` for one not in the settings) |
+| `ut plugin add NAME [--yes] -- PROGRAM [ARGUMENT...]` | Check a plugin, print what it offers, and put it in the settings as `[plugins.NAME]` once you say yes |
+| `ut plugin remove NAME [--yes]` | Take a plugin out: `[plugins.NAME]` and what it keeps in the data directory |
 | `ut theme` | The themes there are, with a sample of each one's colors; `*` marks the one in use |
 | `ut theme NAME` | Use the theme NAME: it is read first, and one that is wrong is not written |
 | `ut theme show NAME` | Print a theme's file |

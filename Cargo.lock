@@ -8132,9 +8132,11 @@ dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "serde",
+ "serde_json",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.19+spec-1.1.0",
+ "unifyterm-plugin",
 ]
 
 [[package]]
@@ -8314,6 +8316,7 @@ dependencies = [
  "unifyterm-config",
  "unifyterm-history",
  "unifyterm-mail",
+ "unifyterm-plugin",
  "unifyterm-programs",
  "uu_arch",
  "uu_b2sum",

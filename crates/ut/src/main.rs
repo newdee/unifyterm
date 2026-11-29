@@ -17,6 +17,7 @@ mod links;
 mod mail;
 mod mcp;
 mod md;
+mod plugin;
 mod program;
 mod prompt;
 mod setting;
@@ -272,6 +273,12 @@ fn invoked_as(program: &OsString) -> String {
     }
 }
 
+/// Whether an answer to a `[y/N]` question is yes: `y` or `yes`, in any case. Anything else,
+/// nothing included, is no.
+pub(crate) fn said_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 pub(crate) const USAGE: &str = "usage: ut COMMAND [ARGUMENTS...]
        ut --list                         print every command's name
        ut --links DIRECTORY [--skip A,B] make DIRECTORY hold one link a command
@@ -285,6 +292,7 @@ pub(crate) const USAGE: &str = "usage: ut COMMAND [ARGUMENTS...]
        ut theme [NAME]                   the themes there are; with a name, use that one ('ut theme --help')
        ut prompt preview                 the prompt UnifyTerm writes, with these settings ('ut prompt --help')
        ut mail [list|show|send|sync]     the mailbox, as text ('ut mail --help'); Ctrl-Shift-M in the window
+       ut plugin [check NAME]            the plugins in the settings, and a look at one ('ut plugin --help')
        ut mcp                            an MCP server for agents: the history, these commands' help, the mail
        ut skill [--install DIRECTORY]    print the agents' skill file, or write DIRECTORY/unifyterm/SKILL.md
        ut --version
@@ -388,6 +396,7 @@ fn ut(args: &[OsString]) -> i32 {
         Some("theme" | "themes") => theme::main(&args[1..]),
         Some("prompt") => prompt::main(&args[1..]),
         Some("mail") => mail::main(&args[1..]),
+        Some("plugin" | "plugins") => plugin::main(&args[1..]),
         Some("mcp") => {
             let names = commands().into_iter().map(|(name, _)| name.to_owned()).collect();
             mcp::main(&args[1..], names, help)

@@ -267,6 +267,36 @@ const MAIL: Command = Command {
     ..LEAF
 };
 
+const PLUGIN: Command = Command {
+    name: "plugin",
+    aliases: &["plugins"],
+    about: "the plugins in the settings",
+    commands: &[
+        Command { name: "list", about: "the plugins in the settings", ..LEAF },
+        Command {
+            name: "check",
+            about: "start a plugin, say hello, print what it offers",
+            arguments: &[maybe("NAME"), many("PROGRAM")],
+            ..LEAF
+        },
+        Command {
+            name: "add",
+            about: "check a plugin, then put it in the settings once you say yes",
+            options: &[flag("--yes", "without asking")],
+            arguments: &[one("NAME"), one("PROGRAM"), many("ARGUMENT")],
+            ..LEAF
+        },
+        Command {
+            name: "remove",
+            about: "take a plugin out of the settings, and what it keeps",
+            options: &[flag("--yes", "without asking")],
+            arguments: &[one("NAME")],
+            ..LEAF
+        },
+    ],
+    ..LEAF
+};
+
 /// `ut` itself.
 pub(crate) const UT: Command = Command {
     name: "ut",
@@ -288,6 +318,7 @@ pub(crate) const UT: Command = Command {
         THEME,
         PROMPT,
         MAIL,
+        PLUGIN,
         Command { name: "mcp", about: "an MCP server for agents", ..LEAF },
         Command {
             name: "skill",
@@ -462,7 +493,8 @@ mod tests {
                     }
                     leading = false;
                     for alternative in alternatives {
-                        if alternative.starts_with('-') && alternative.len() > 1 {
+                        // `--` alone is where a program and its arguments begin: no option.
+                        if alternative.starts_with('-') && alternative.len() > 1 && alternative != "--" {
                             options.push(alternative.split('=').next().unwrap_or(alternative).to_owned());
                         }
                     }
@@ -537,6 +569,7 @@ mod tests {
             ("theme", crate::theme::USAGE),
             ("prompt", crate::prompt::USAGE),
             ("mail", crate::mail::USAGE),
+            ("plugin", crate::plugin::USAGE),
         ];
         let wrong: Vec<String> = commands.iter().flat_map(|(name, usage)| same(name, usage)).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");

@@ -136,14 +136,49 @@ impl File {
             crate::MailAuth::Password => drop(table.insert("auth", toml_edit::value("password"))),
             crate::MailAuth::Oauth2 => drop(table.insert("auth", toml_edit::value("oauth2"))),
         }
-        let mail = self.document.entry("mail").or_insert_with(|| implicit(Table::new()));
-        let Some(mail) = mail.as_table_mut() else { bail!("[mail] is not a table in the file") };
-        let accounts = mail.entry("accounts").or_insert_with(|| implicit(Table::new()));
-        let Some(accounts) = accounts.as_table_mut() else { bail!("mail.accounts is not a table in the file") };
-        accounts.insert(name, Item::Table(table));
+        let mail = table_in(self.document.as_table_mut(), "mail")?;
+        table_in(mail, "accounts")?.insert(name, Item::Table(table));
         if let Err(error) = Config::parse(&self.document.to_string()) {
             self.document = before;
             return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Puts the plugin `name` in the file as `[plugins.NAME]` with its program, in place of one
+    /// of that name (what else the old one had, its keys and settings, stays). Nothing is changed
+    /// when the settings would be refused with it.
+    pub fn set_plugin(&mut self, name: &str, command: &[String]) -> Result<()> {
+        if !unifyterm_plugin::manifest::is_name(name) {
+            bail!("\"{name}\": {}", crate::PLUGIN_NAME_RULE);
+        }
+        let before = self.document.clone();
+        let plugins = table_in(self.document.as_table_mut(), "plugins")?;
+        let table = table_in(plugins, name)?;
+        table.set_implicit(false);
+        table.insert("command", Item::Value(Value::Array(command.iter().collect())));
+        if let Err(error) = Config::parse(&self.document.to_string()) {
+            self.document = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Takes the plugin `name` out of the file, its settings with it.
+    pub fn remove_plugin(&mut self, name: &str) -> Result<()> {
+        let removed = self
+            .document
+            .get_mut("plugins")
+            .and_then(Item::as_table_like_mut)
+            .and_then(|plugins| plugins.remove(name))
+            .is_some();
+        if !removed {
+            bail!("there is no plugin {name}");
+        }
+        let empty =
+            self.document.get("plugins").and_then(Item::as_table_like).is_some_and(toml_edit::TableLike::is_empty);
+        if empty {
+            self.document.remove("plugins");
         }
         Ok(())
     }
@@ -248,6 +283,18 @@ impl File {
 fn implicit(mut table: Table) -> Item {
     table.set_implicit(true);
     Item::Table(table)
+}
+
+/// The table `key` of `parent`, made when there is none. One written inline (`plugins = {}`) is
+/// made a table of its own with what it holds, so that a table can be put in it as `[plugins.NAME]`.
+fn table_in<'a>(parent: &'a mut Table, key: &str) -> Result<&'a mut Table> {
+    let item = parent.entry(key).or_insert_with(|| implicit(Table::new()));
+    if let Some(inline) = item.as_inline_table() {
+        let mut table = inline.clone().into_table();
+        table.set_implicit(true);
+        *item = Item::Table(table);
+    }
+    item.as_table_mut().with_context(|| format!("{key} is not a table in the file"))
 }
 
 /// The value `key` has when the file leaves it out, written the way
@@ -618,6 +665,52 @@ mod tests {
         let error = format!("{:#}", file.set(named("keys.next_tab"), "ctrl-tab").expect_err("two given"));
         assert!(error.contains("keys.next_tab and keys.agents both have"), "{error}");
         assert_eq!(file.text(), before);
+    }
+
+    #[test]
+    fn a_table_written_inline_takes_a_plugin_or_a_mailbox_and_keeps_what_it_held() {
+        let (_d1, mut file) = opened("plugins = {}\n");
+        file.set_plugin("feishu", &["x".to_owned()]).expect("put in an empty inline table");
+        assert_eq!(Config::parse(&file.text()).expect("settings").plugins["feishu"].command, ["x"]);
+        let (_d2, mut file) = opened("plugins = { old = { command = [\"y\"], keys = [\"f9\"] } }\n");
+        file.set_plugin("old", &["z".to_owned()]).expect("put in place of one written inline");
+        let config = Config::parse(&file.text()).expect("settings");
+        assert_eq!((config.plugins["old"].command[0].as_str(), config.plugins["old"].keys[0].as_str()), ("z", "f9"));
+        let (_d3, mut file) = opened("[mail]\naccounts = {}\n");
+        let mailbox = crate::MailAccount { address: "a@example.com".into(), ..crate::MailAccount::default() };
+        file.set_mailbox("work", &mailbox).expect("put in an empty inline table");
+        assert_eq!(Config::parse(&file.text()).expect("settings").mail.mailboxes()[0].name, "work");
+        let (_d5, mut file) = opened("");
+        assert!(
+            format!("{:#}", file.set_plugin("-x", &["x".to_owned()]).expect_err("refused"))
+                .contains("not starting with -")
+        );
+    }
+
+    #[test]
+    fn a_plugin_is_put_in_its_own_table_and_taken_out_with_its_settings() {
+        let (_directory, mut file) = opened("# mine\n[font]\nsize = 15\n");
+        file.set_plugin("feishu", &["unifyterm-feishu".to_owned(), "--quiet".to_owned()]).expect("put");
+        let config = Config::parse(&file.text()).expect("settings");
+        assert_eq!(config.plugins["feishu"].command, ["unifyterm-feishu", "--quiet"]);
+        assert!(file.text().contains("[plugins.feishu]"), "a table of its own: {}", file.text());
+        assert!(file.text().starts_with("# mine\n"), "the owner's lines stay");
+        // Put again: the program changes, its keys stay.
+        let with_keys = file.text().replace("[plugins.feishu]\n", "[plugins.feishu]\nkeys = [\"f9\"]\n");
+        let (_d2, mut again) = opened(&with_keys);
+        again.set_plugin("feishu", &["other".to_owned()]).expect("put again");
+        let config = Config::parse(&again.text()).expect("settings");
+        assert_eq!(
+            (config.plugins["feishu"].command[0].as_str(), config.plugins["feishu"].keys[0].as_str()),
+            ("other", "f9")
+        );
+        let before = file.text();
+        assert!(file.set_plugin("Feishu", &["x".to_owned()]).is_err(), "a name it may not have");
+        assert!(file.set_plugin("empty", &[]).is_err(), "no program: refused");
+        assert_eq!(file.text(), before, "a refused one changes nothing");
+        file.remove_plugin("feishu").expect("taken out");
+        assert!(!file.text().contains("plugins"), "no plugins left: no table left: {}", file.text());
+        assert!(file.remove_plugin("feishu").is_err(), "none to take out now");
     }
 
     #[test]

@@ -11,7 +11,7 @@ const NAME_MOST: usize = 32;
 /// The most characters of a plugin's icon in the row of tabs ("飞", "📅", "GH").
 const ICON_MOST: usize = 2;
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub protocol: u32,
@@ -196,7 +196,11 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
     None
 }
 
-fn is_name(name: &str) -> bool {
+/// A plugin's name, in its manifest and in the settings (`[plugins.NAME]`): small letters, digits
+/// and `-`, at most 32, not starting with `-` (it is typed after a command, and names files and
+/// agents' tools).
+#[must_use]
+pub fn is_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= NAME_MOST
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

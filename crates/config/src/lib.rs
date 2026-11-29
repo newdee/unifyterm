@@ -89,6 +89,8 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub updates: UpdatesConfig,
     pub mail: MailConfig,
+    /// The plugins, by name: `[plugins.NAME]`.
+    pub plugins: std::collections::BTreeMap<String, Plugin>,
     /// Default keys that gave way to a key the file gives another command
     /// ([`KeysConfig::give_way`]), each said as the window's first tab says it.
     #[serde(skip)]
@@ -282,13 +284,15 @@ impl KeysConfig {
     /// gives a new command a default key the person had already given another
     /// would find two commands with one key, and use none of the settings.
     /// Says each key taken, and from which command.
-    fn give_way(&mut self, written: &[String]) -> Vec<String> {
-        let held: Vec<(&'static str, String)> = self
+    fn give_way(&mut self, written: &[String], plugins: &[(String, String)]) -> Vec<String> {
+        let mut held: Vec<(String, String)> = self
             .all()
             .into_iter()
             .filter(|(name, _)| written.iter().any(|given| given == name))
-            .flat_map(|(name, keys)| keys.iter().map(move |key| (name, key.clone())))
+            .flat_map(|(name, keys)| keys.iter().map(move |key| (format!("keys.{name}"), key.clone())))
             .collect();
+        // A plugin's keys are written by the person too.
+        held.extend(plugins.iter().cloned());
         let mut said = Vec::new();
         for (name, keys) in self.all_mut() {
             if written.iter().any(|given| given == name) {
@@ -297,7 +301,7 @@ impl KeysConfig {
             let mut taken = Vec::new();
             keys.retain(|key| match held.iter().find(|(_, given)| given == key) {
                 Some((owner, _)) => {
-                    taken.push(format!("\"{key}\" is keys.{owner}'s"));
+                    taken.push(format!("\"{key}\" is {owner}'s"));
                     false
                 }
                 None => true,
@@ -583,6 +587,51 @@ pub fn is_mailbox_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
         && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// What a plugin's name may be, as said when it is not.
+pub const PLUGIN_NAME_RULE: &str = "a plugin's name is small letters, digits and -, at most 32, not starting with -";
+
+/// One plugin of `[plugins.NAME]`: a program of its own that UnifyTerm starts and speaks the
+/// plugin protocol with (`docs/plan-plugins.md`). NAME is its name here (two of one program, as
+/// two Feishu accounts, are two names).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plugin {
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    /// Started with the window (to tell of new messages); else when its view is first opened.
+    pub background: bool,
+    /// The keys that show its view.
+    pub keys: Vec<String>,
+    /// A program run for each new thing it tells of, as `mail.on_new`.
+    pub on_new: Vec<String>,
+    /// `[plugins.NAME.settings]`: given to the plugin as they are; UnifyTerm reads none of it.
+    pub settings: toml::Table,
+}
+
+impl Plugin {
+    /// The settings as the plugin is given them: JSON of the same values, a date or a time as
+    /// the text TOML writes for it (serde would give it as an object of its own).
+    #[must_use]
+    pub fn settings_json(&self) -> serde_json::Value {
+        fn json(value: &toml::Value) -> serde_json::Value {
+            match value {
+                toml::Value::String(text) => serde_json::Value::String(text.clone()),
+                toml::Value::Integer(number) => serde_json::Value::from(*number),
+                toml::Value::Float(number) => serde_json::Value::from(*number),
+                toml::Value::Boolean(on) => serde_json::Value::Bool(*on),
+                toml::Value::Datetime(when) => serde_json::Value::String(when.to_string()),
+                toml::Value::Array(values) => values.iter().map(json).collect(),
+                toml::Value::Table(table) => table
+                    .iter()
+                    .map(|(key, value)| (key.clone(), json(value)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into(),
+            }
+        }
+        self.settings.iter().map(|(key, value)| (key.clone(), json(value))).collect::<serde_json::Map<_, _>>().into()
+    }
 }
 
 impl Default for MailConfig {
@@ -923,7 +972,12 @@ impl Config {
             .and_then(toml::Value::as_table)
             .map(|keys| keys.keys().cloned().collect())
             .unwrap_or_default();
-        config.keys_given_way = config.keys.give_way(&written);
+        let plugin_keys: Vec<(String, String)> = config
+            .plugins
+            .iter()
+            .flat_map(|(name, plugin)| plugin.keys.iter().map(move |key| (format!("plugins.{name}.keys"), key.clone())))
+            .collect();
+        config.keys_given_way = config.keys.give_way(&written, &plugin_keys);
         if !FONT_SIZES.contains(&config.font.size) {
             bail!("font.size is {}: it must be from {} to {}", config.font.size, FONT_SIZES.start(), FONT_SIZES.end());
         }
@@ -956,6 +1010,7 @@ impl Config {
         }
         config.check_model()?;
         config.keys.check()?;
+        config.check_plugins()?;
         config.mail.check()?;
         config.theme.check()?;
         config.prompt.check(prompt::Layer::Settings)?;
@@ -991,6 +1046,41 @@ impl Config {
     }
 
     /// What the provider named needs is there: a model, an address, a key's variable, a program.
+    /// Each `[plugins.NAME]`: a name that may name things, a program to start, keys in their
+    /// one form that no other command or plugin has (a default key of the window's has given way).
+    fn check_plugins(&self) -> Result<()> {
+        let mut taken: Vec<(String, &str)> = self
+            .keys
+            .all()
+            .into_iter()
+            .flat_map(|(name, keys)| keys.iter().map(move |key| (format!("keys.{name}"), key.as_str())))
+            .collect();
+        for (name, plugin) in &self.plugins {
+            if !unifyterm_plugin::manifest::is_name(name) {
+                bail!("[plugins.{name}]: {PLUGIN_NAME_RULE}");
+            }
+            if plugin.command.first().is_none_or(|program| program.trim().is_empty()) {
+                bail!("plugins.{name}.command is empty: it is a program and its arguments, as [\"unifyterm-feishu\"]");
+            }
+            if !plugin.on_new.is_empty() && plugin.on_new[0].trim().is_empty() {
+                bail!("plugins.{name}.on_new names no program");
+            }
+            let owner = format!("plugins.{name}.keys");
+            for key in &plugin.keys {
+                match chord::chord(key) {
+                    Ok(kept) if kept == *key => {}
+                    Ok(kept) => bail!("{owner} has \"{key}\": write it \"{kept}\""),
+                    Err(why) => bail!("{owner} has \"{key}\": {why}"),
+                }
+                if let Some((other, _)) = taken.iter().find(|(_, held)| *held == key.as_str()) {
+                    bail!("{other} and {owner} both have \"{key}\": a key does one thing");
+                }
+                taken.push((owner.clone(), key));
+            }
+        }
+        Ok(())
+    }
+
     fn check_model(&self) -> Result<()> {
         use providers::{Key, Reach};
         let empty = |text: &str| text.trim().is_empty();
@@ -1083,6 +1173,49 @@ mod tests {
         let both = format!("[keys]\nselect_all = [\"{new}\"]\nagents = [\"{new}\"]");
         let refused = format!("{:#}", Config::parse(&both).expect_err("refused"));
         assert!(refused.contains("both have"), "{refused}");
+    }
+
+    #[test]
+    fn plugins_are_tables_of_their_own_checked_and_their_keys_hold_as_the_person_s() {
+        let text = "[plugins.feishu]\ncommand = [\"unifyterm-feishu\", \"--quiet\"]\nbackground = true\nkeys = [\"ctrl-alt-f\"]\n\
+                    [plugins.feishu.settings]\napp_id = \"cli_x\"\n[plugins.feishu.settings.chats]\npinned = [\"ops\"]\n";
+        let config = Config::parse(text).expect("used");
+        let feishu = &config.plugins["feishu"];
+        assert_eq!((feishu.command.len(), feishu.background, feishu.keys[0].as_str()), (2, true, "ctrl-alt-f"));
+        assert_eq!(feishu.settings["chats"]["pinned"][0].as_str(), Some("ops"), "settings as they are, tables and all");
+        assert!(Config::parse("").expect("defaults").plugins.is_empty(), "no plugin: none, as before");
+        let refused = |text: &str| format!("{:#}", Config::parse(text).expect_err(text));
+        assert!(refused("[plugins.Feishu]\ncommand = [\"x\"]").contains("small letters"));
+        assert!(refused("[plugins.-x]\ncommand = [\"x\"]").contains("not starting with -"), "typed after a command");
+        assert!(refused("[plugins.feishu]\ncommand = []").contains("command is empty"));
+        assert!(
+            refused("[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"Ctrl+Alt+F\"]").contains("write it \"ctrl-alt-f\"")
+        );
+        assert!(refused("[plugins.feishu]\ncommand = [\"x\"]\ncolour = \"red\"").contains("unknown field"));
+        let clash = "[keys]\ncopy = [\"ctrl-alt-f\"]\n[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"ctrl-alt-f\"]";
+        assert!(refused(clash).contains("keys.copy and plugins.feishu.keys both have"), "{}", refused(clash));
+        let two = "[plugins.a]\ncommand = [\"x\"]\nkeys = [\"f9\"]\n[plugins.b]\ncommand = [\"y\"]\nkeys = [\"f9\"]";
+        assert!(refused(two).contains("plugins.a.keys and plugins.b.keys both have"), "{}", refused(two));
+        // A default key of the window's gives way to a plugin's, as to any key the person writes.
+        let default = KeysConfig::default().agents[0].clone();
+        let taking = format!("[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"{default}\"]");
+        let config = Config::parse(&taking).expect("the default gives way");
+        assert!(!config.keys.agents.contains(&default));
+        assert!(config.keys_given_way[0].contains("is plugins.feishu.keys's"), "{:?}", config.keys_given_way);
+    }
+
+    #[test]
+    fn a_plugin_s_settings_reach_it_as_json_of_the_same_values() {
+        let text = "[plugins.a]\ncommand = [\"x\"]\n[plugins.a.settings]\nname = \"ops\"\nevery = 30\nratio = 0.5\non = true\n\
+                    since = 2026-11-29T08:00:00Z\nday = 2026-11-29\nchats = [\"a\", \"b\"]\n[plugins.a.settings.deep]\nk = 1\n";
+        let json = Config::parse(text).expect("used").plugins["a"].settings_json();
+        let expected = serde_json::json!({
+            "name": "ops", "every": 30, "ratio": 0.5, "on": true,
+            "since": "2026-11-29T08:00:00Z", "day": "2026-11-29",
+            "chats": ["a", "b"], "deep": {"k": 1}
+        });
+        assert_eq!(json, expected, "a date is its text, as TOML writes it");
+        assert_eq!(Plugin::default().settings_json(), serde_json::json!({}));
     }
 
     #[test]

@@ -916,6 +916,91 @@
         ]
       },
       {
+        "name": "plugin",
+        "aliases": [
+          "plugins"
+        ],
+        "description": "the plugins in the settings",
+        "commands": [
+          {
+            "name": "list",
+            "description": "the plugins in the settings"
+          },
+          {
+            "name": "check",
+            "description": "start a plugin, say hello, print what it offers",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              {
+                "name": "PROGRAM",
+                "arity": {
+                  "minimum": 0,
+                  "maximum": null
+                }
+              }
+            ]
+          },
+          {
+            "name": "add",
+            "description": "check a plugin, then put it in the settings once you say yes",
+            "options": [
+              {
+                "name": "--yes",
+                "description": "without asking"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              },
+              {
+                "name": "PROGRAM",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              },
+              {
+                "name": "ARGUMENT",
+                "arity": {
+                  "minimum": 0,
+                  "maximum": null
+                }
+              }
+            ]
+          },
+          {
+            "name": "remove",
+            "description": "take a plugin out of the settings, and what it keeps",
+            "options": [
+              {
+                "name": "--yes",
+                "description": "without asking"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
         "name": "mcp",
         "description": "an MCP server for agents"
       },
