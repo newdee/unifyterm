@@ -11671,6 +11671,7 @@ Used by:
   unifyterm-config 0.9.7
   unifyterm-history 0.9.7
   unifyterm-mail 0.9.7
+  unifyterm-plugin 0.9.7
   unifyterm-programs 0.9.7
   unifyterm 0.9.7
   ut 0.9.7
