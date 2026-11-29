@@ -1,5 +1,15 @@
 # 验收记录
 
+## 2026-11-29 · 0.9.7：macOS 版用 Developer ID 签名
+
+用户："为啥每次启动时候，mac上都要输入密码，两次，询问unifyterm使用钥匙串"。
+
+定性：结构缺陷（发布方式）。在用户的 Mac 上只读查到：装的 unifyterm 三处都是 `Signature=adhoc`、`TeamIdentifier=not set`，标识 `unifyterm-11f2be2ac56c6886` 带构建哈希；钥匙串里 `unifyterm-mail` 2 项（两个邮箱的授权码）、OAuth 0 项。钥匙串的"始终允许"记的是程序的签名，ad-hoc 签名每次构建都变，所以每次更新后两个邮箱各问一次。用户选了 Apple Developer ID，并指出 magpie 已有证书：本机 `~/.certs` 有 magpie 用的 p12（核对：base64 解码与 p12 一致，密码能打开，指纹与证书说明一致，有效期到 2031-08-30）。签名者会公开显示为公司名，和"公开内容不含公司名"的规则冲突，已问过用户，用户定"用，照 magpie 做"；证书只进 Secrets，仓库文件里不写公司名。
+
+做了什么：4 个 Secret（证书、密码、签名身份、Team ID）从本机文件直接写进 newdee/unifyterm（值不经过对话）；release 的 macOS 任务导入到本次运行的临时钥匙串，单独签 `unifyterm`、`ut`（hardened runtime、时间戳、固定标识 `io.github.newdee.unifyterm` / `io.github.newdee.ut`），签后在同架构的 runner 上运行 `--version`；`make-app.sh` 在设了 `SIGN_IDENTITY` 时先签包里的 `ut` 再签 app。不用 `--deep`：smep 的验收记录里，包里签的程序单独拿出来验签失败、启动即被杀（AMFI）。公证要 Apple ID 和 App 专用密码，用户不记得（本机、smep、magpie 的文档里都没有记，smep 也只签名），暂只签名，流程在缺这两个 Secret 时跳过公证。
+
+验收：静态（scripts-check 0 失败、YAML 解析、`bash -n make-app.sh`、docs/site 检查 0 失败、仓库无公司名）；逻辑审读（单独程序先签先复制，包里那份另签；两份标识相同、团队相同；少证书多身份时签名失败、Release 停在草稿；缺公证账号时只签名）。机制要在真实 release 上看：签名、`--version`、Release 发布，以及在用户的 Mac 上只读核对 `Authority=Developer ID Application`。
+
 ## 2026-11-29 · 0.9.6：上方向键一直翻 shell 的历史
 
 发布：CI 三个系统全绿（0faddf0）；标签 `v0.9.6`；release 11m45s（16:43:32–16:55:17，四个任务同时开始，18 个文件后发布）；Release 正文写了改动；formula 3/3、Scoop 1/1、仓库 scoop 清单哈希一致（无 CR）；线上 index 有 0.9.6 三处、无 0.9.5。
