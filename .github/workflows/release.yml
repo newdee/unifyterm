@@ -167,14 +167,57 @@ jobs:
       - name: Build
         run: cargo build --workspace --release --locked --target ${{ matrix.target }}
 
+      # macOS: the Developer ID goes into a keychain of this run alone. A signature that is the
+      # same from one release to the next is what lets the system keychain keep its "Always
+      # Allow" for the mail's passwords across updates (an ad-hoc signature changes each build).
+      - name: Signing keychain (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "no certificate: the macOS build is not signed"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          if security find-identity -v -p codesigning "$keychain" | grep -q "0 valid identities found"; then
+            echo "the certificate gave no identity that signs code" >&2
+            exit 1
+          fi
+
       - name: Package and upload
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           version="${TAG#v}"
           name="unifyterm-$TAG-${{ matrix.name }}"
           out="target/${{ matrix.target }}/release"
+          if [ "$RUNNER_OS" != "macOS" ]; then SIGN_IDENTITY=""; fi
+          if [ -n "$SIGN_IDENTITY" ]; then
+            # The two programs as the archive and the app hold them: each with its own lasting identifier.
+            codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" -i io.github.newdee.unifyterm "$out/unifyterm"
+            codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" -i io.github.newdee.ut "$out/ut"
+            # The hardened runtime is on: the programs must still start (where this machine can run them).
+            if [ "${{ matrix.target }}" = "$(uname -m | sed s/arm64/aarch64/)-apple-darwin" ]; then
+              "$out/unifyterm" --version
+              "$out/ut" --version
+            fi
+          fi
           mkdir -p "dist/$name"
           cp "$out/unifyterm" "$out/ut" README.md LICENSE THIRD-PARTY-NOTICES "dist/$name/"
           if [ "$RUNNER_OS" = "Linux" ]; then
@@ -184,8 +227,17 @@ jobs:
             mkdir -p target/release
             cp "$out/unifyterm" "$out/ut" target/release/
             bash packaging/macos/make-app.sh "$version"
+            dmg="target/release/unifyterm-$version-macos-$(uname -m).dmg"
+            if [ -n "$SIGN_IDENTITY" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ]; then
+              # Notarized: macOS opens it as any other program. The ticket goes into the dmg and the app.
+              xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" --wait
+              xcrun stapler staple "$dmg"
+              xcrun stapler staple target/release/macos/UnifyTerm.app
+            elif [ -n "$SIGN_IDENTITY" ]; then
+              echo "no notarizing account: signed only"
+            fi
             cp -R target/release/macos/UnifyTerm.app "dist/$name/"
-            mv "target/release/unifyterm-$version-macos-$(uname -m).dmg" "dist/unifyterm-$version-${{ matrix.name }}.dmg"
+            mv "$dmg" "dist/unifyterm-$version-${{ matrix.name }}.dmg"
           fi
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           cd dist

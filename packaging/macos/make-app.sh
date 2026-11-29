@@ -5,9 +5,10 @@
 #   packaging/macos/make-app.sh 0.1.0
 #
 # The .app holds unifyterm and ut in Contents/MacOS, Info.plist and the icon.
-# It is not signed: that needs the user's Apple developer certificate, and
-# notarizing needs their account (docs/release.md). Unsigned, macOS asks once:
-# open it with right-click > Open.
+# With SIGN_IDENTITY set (a Developer ID in a keychain this shell can use), ut
+# and then the app are signed, with the hardened runtime and a timestamp as
+# notarizing wants; the release does that. Without it the app is not signed,
+# and macOS asks once: open it with right-click > Open.
 set -euo pipefail
 version="${1:?usage: make-app.sh VERSION}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -26,6 +27,12 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$set_dir" -o "$app/Contents/Resources/unifyterm.icns"
 rm -rf "$set_dir"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  # The program inside first, then the app (whose own program takes the bundle's identifier).
+  codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" -i io.github.newdee.ut "$app/Contents/MacOS/ut"
+  codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$app"
+  codesign --verify --strict --verbose=2 "$app"
+fi
 dmg="$root/target/release/unifyterm-$version-macos-$arch.dmg"
 hdiutil create -volname UnifyTerm -srcfolder "$app" -ov -format UDZO "$dmg" >/dev/null
 echo "made $app and $dmg"
