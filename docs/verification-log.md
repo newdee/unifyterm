@@ -34,6 +34,8 @@
 
 1. 静态 + 测试（计数，干净 1）：workspace clippy 0，fmt 0；process/assist/unifyterm/mail/plugin/ut 的测试 391 通过 0 失败；`notices.ps1 -Check` 通过；docs/site/scripts 检查 0 失败；隐私 0。改过的文件都是 LF，和 index 一致（assist 那份工作区原来是 CRLF）。改动净减 208 行。review 没发现问题：agents 超时只结束程序本身，和原来一样；登录 shell 只问一次，过滤规则不变。写测试时发现两处测试问题，都不是代码问题：一是"结束整棵树"的测试起初抓不到变异，因为 Rust 给 `cmd /c` 加的引号 cmd 不认，孙进程根本没跑起来，改用 `raw_arg`，并加一个不结束的对照（它必须写出标记），之后变异被抓到；二是 Windows 不分大小写，找到的是 `tool.EXE`，比较时改成不分大小写。
 2. 机制通路（计数，干净 2）：补了"当前程序目录"的测试（测试程序找它自己），属于测试覆盖缺口。4 个变异都被抓到：不查当前程序目录、不补 `PATHEXT`、登录 shell 的 PATH 不设到命令上、`password_command` 找不到时不说明。文件已还原。
+推送后 CI 发现（Linux、macOS 的 lint 失败，Windows 通过）：测试辅助函数 `a_tree` 用 `cfg!(windows)` 分两支，Windows 那一支在 unix 上也会编译，里面的 `inner` 只在 `#[cfg(windows)]` 块里用到，于是报"变量没用到"和"不必是 mut"。本机只跑 Windows 的 clippy，只在 unix 上编译的代码检查不到。改成 `#[cfg(windows)]`/`#[cfg(not(windows))]` 两个函数。本地装上 `x86_64-unknown-linux-gnu`、`aarch64-apple-darwin` 两个目标：没有 C 依赖的 crate（process、plugin）按这两个目标跑 clippy，都是 0；有 C 依赖的交给 CI。
+
 3. 边界 + 实机（计数，干净 3）。用真 `ut.exe`（Windows）：只写名字靠 PATH 找到；`.cmd` 包装靠 `PATHEXT` 找到；路径不带 `.exe` 也能找到；`.cmd` 包着的不回应插件 2.48 s 结束，底下的 `fake_plugin.exe` 残留 0 个；不在 PATH 里的名字，报错说明找过哪些地方。unix 一侧（登录 shell 的 PATH，用一个自制的"登录 shell"测）在 CI 的 macOS 和 Linux 上跑。
 
 ## 2026-11-29 · 插件第一期·二（后半）：设置里的插件、插件客户端、假插件、`ut plugin`（未发版）

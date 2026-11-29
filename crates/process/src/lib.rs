@@ -290,26 +290,28 @@ mod tests {
 
     /// A program that starts another, which writes `marker` after two seconds; its parent waits.
     fn a_tree(marker: &Path) -> Command {
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            let inner = format!("ping -n 3 127.0.0.1 >nul & echo x > \"{}\"", marker.display());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt as _;
-                // As typed: cmd reads its line itself, and Rust's quoting is not cmd's.
-                command.raw_arg(format!("/c start /b cmd /c \"{inner}\" & ping -n 30 127.0.0.1 >nul"));
-            }
-            command
-        } else {
-            let mut command = Command::new("sh");
-            command.args(["-c", &format!("(sleep 2; echo x > '{}') & sleep 30", marker.display())]);
-            command
-        };
+        let mut command = tree_command(marker);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         apart(&mut command);
         command
     }
 
+    #[cfg(windows)]
+    fn tree_command(marker: &Path) -> Command {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = Command::new("cmd");
+        let inner = format!("ping -n 3 127.0.0.1 >nul & echo x > \"{}\"", marker.display());
+        // As typed: cmd reads its line itself, and Rust's quoting is not cmd's.
+        command.raw_arg(format!("/c start /b cmd /c \"{inner}\" & ping -n 30 127.0.0.1 >nul"));
+        command
+    }
+
+    #[cfg(not(windows))]
+    fn tree_command(marker: &Path) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("(sleep 2; echo x > '{}') & sleep 30", marker.display())]);
+        command
+    }
     #[test]
     fn a_program_is_stopped_with_what_it_started() {
         let directory = tempfile::tempdir().expect("a folder");
