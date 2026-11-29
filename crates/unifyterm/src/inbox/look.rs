@@ -604,6 +604,152 @@ fn preview(path: &std::path::Path, ink: Hsla) -> gpui::AnyElement {
     }
 }
 
+/// Where text is typed: told to the view (`keep`) as it is laid out, so an input method shows its
+/// list there, and the view takes what is typed while it is drawn. Laid over the field it is in.
+pub(crate) fn input_spot<V: gpui::EntityInputHandler>(
+    view: gpui::Entity<V>,
+    focus: gpui::FocusHandle,
+    keep: fn(&mut V, gpui::Bounds<gpui::Pixels>),
+) -> impl IntoElement {
+    let painted = view.clone();
+    gpui::canvas(
+        move |bounds, _, cx| view.update(cx, |view, _| keep(view, bounds)),
+        move |bounds, (), window, cx| {
+            window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, painted), cx);
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The search at the foot, while it is typed (`typing`: what an input method composes) and while
+/// it keeps the list to what it found; a caret while it is typed.
+pub(crate) fn search_field(colors: &Colors, searching: Option<&str>, typing: Option<&str>) -> Option<gpui::Div> {
+    let text = searching.filter(|text| typing.is_some() || !text.is_empty())?;
+    let shown = SharedString::from(format!("/ {text}{}", typing.unwrap_or_default()));
+    let field = div().relative().min_w(px(120.)).text_color(colors.ink);
+    Some(if typing.is_some() { field.child(with_caret(shown, Some(colors.accent))) } else { field.child(shown) })
+}
+
+/// How many lines a field of what is written takes: one (To, a subject), or as many as the words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lines {
+    One,
+    Many,
+}
+
+/// One field of what is written: its label, the people in it as chips, the words, and while it is
+/// typed (`typing`: what an input method composes) a caret; with no words, the hint.
+pub(crate) struct Field<'a> {
+    pub(crate) label: &'a str,
+    pub(crate) chips: &'a [String],
+    pub(crate) text: &'a str,
+    pub(crate) hint: &'a str,
+    pub(crate) typing: Option<&'a str>,
+    pub(crate) lines: Lines,
+}
+
+/// A field of what is written, drawn; the one typed in has the accent's edge.
+pub(crate) fn field(theme: &Theme, field: &Field<'_>) -> gpui::Div {
+    let colors = Colors::of(theme);
+    let composing = field.typing.unwrap_or_default();
+    let empty = field.text.is_empty() && composing.is_empty();
+    let shown: SharedString =
+        if empty { field.hint.to_owned().into() } else { format!("{}{composing}", field.text).into() };
+    let many = field.lines == Lines::Many;
+    div()
+        .relative()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(4.))
+        .when(many, |row| row.min_h(px(52.)).max_h(px(180.)).items_start())
+        .rounded(px(theme.panel_rounding() + 2.))
+        .border_1()
+        .border_color(if field.typing.is_some() { colors.accent } else { colors.edge })
+        .bg(colors.panel)
+        .text_size(px(13.5))
+        .when(!field.label.is_empty(), |row| {
+            row.child(
+                div().w(px(56.)).flex_none().text_size(px(11.5)).text_color(colors.muted).child(field.label.to_owned()),
+            )
+        })
+        .children(field.chips.iter().map(|chip| {
+            div()
+                .px_2()
+                .rounded_full()
+                .border_1()
+                .border_color(colors.rule)
+                .bg(colors.well)
+                .text_size(px(12.))
+                .child(SharedString::from(chip.clone()))
+        }))
+        .child(
+            div()
+                .when(many, gpui::Styled::w_full)
+                .text_color(if empty { colors.muted } else { colors.ink })
+                .child(with_caret(shown, field.typing.map(|_| colors.accent))),
+        )
+}
+
+/// A draft waiting in the conversation, not sent: a dashed box with its words, who wrote it when
+/// that is known, and the buttons for it under them.
+pub(crate) fn draft(
+    theme: &Theme,
+    widths: Widths,
+    by: Option<&str>,
+    text: &str,
+    buttons: Option<gpui::Div>,
+) -> gpui::Div {
+    let colors = Colors::of(theme);
+    let said = by.map_or_else(|| "✎ draft".to_owned(), |by| format!("✎ draft by {by}"));
+    div().flex().justify_end().child(
+        div()
+            // As wide as it grows: its words wrap, and the buttons go under them.
+            .w(px(widths.bubble))
+            .px_3()
+            .py_2()
+            .rounded(px(theme.panel_rounding() + 4.))
+            .border_2()
+            .border_dashed()
+            .border_color(colors.draft)
+            .bg(colors.draft_back)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_3()
+                    .text_size(px(11.5))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.draft)
+                            .child(SharedString::from(said)),
+                    )
+                    .child(div().text_color(colors.muted).child("not sent")),
+            )
+            .child(div().text_size(px(13.5)).child(SharedString::from(text.to_owned())))
+            .children(buttons),
+    )
+}
+
+/// Text with a caret after it, in `caret`'s color; none, the text as it is. The caret is in the line
+/// of the text: one apart would wrap to a line of its own after text that fills its row.
+fn with_caret(text: SharedString, caret: Option<Hsla>) -> gpui::AnyElement {
+    let Some(color) = caret else {
+        return text.into_any_element();
+    };
+    let shown = format!("{text}\u{258f}");
+    let caret = text.len()..shown.len();
+    let marked = gpui::HighlightStyle { color: Some(color), ..gpui::HighlightStyle::default() };
+    gpui::StyledText::new(shown).with_highlights(vec![(caret, marked)]).into_any_element()
+}
+
 /// The line at the foot: the mode, where the keys go, the search (`search`, when there is one),
 /// and the keys there.
 pub(crate) fn foot_line(

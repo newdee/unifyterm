@@ -4,7 +4,7 @@
 //! is typed (the mail being written, the search); VISUAL selects words of a mail to copy or quote.
 //! The line at the foot says the mode, the zone and its keys; `?` shows them all.
 
-use gpui::{ClipboardItem, Context, Keystroke, SharedString, Window, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, Keystroke, SharedString, Window, prelude::*, px};
 use unifyterm_mail::{Draft, Plan};
 
 use super::compose::Part;
@@ -418,25 +418,17 @@ impl MailView {
             self.hints().into_iter().map(|(key, what)| (key.into(), what.into())).collect();
         // The search, while it is typed and while it keeps the list to what it found; typed here.
         let typing = self.typing_search();
-        let search = self.nav.searching.as_ref().filter(|text| typing || !text.is_empty()).map(|text| {
-            let composing = if typing { self.composing.as_str() } else { "" };
-            let shown = SharedString::from(format!("/ {text}{composing}"));
-            let field = div().relative().min_w(px(120.)).text_color(colors.ink);
-            if !typing {
-                return field.child(shown);
-            }
-            let (view, painted, focus) = (cx.entity(), cx.entity(), self.focus.clone());
-            field.child(super::compose::with_caret(shown, Some(colors.accent))).child(
-                gpui::canvas(
-                    move |bounds, _, cx| view.update(cx, |view, _| view.input_bounds = Some(bounds)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, painted), cx);
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-        });
+        let search =
+            look::search_field(&colors, self.nav.searching.as_deref(), typing.then_some(self.composing.as_str())).map(
+                |field| {
+                    if !typing {
+                        return field;
+                    }
+                    field.child(look::input_spot(cx.entity(), self.focus.clone(), |view: &mut MailView, bounds| {
+                        view.input_bounds = Some(bounds);
+                    }))
+                },
+            );
         look::foot_line(&self.settings.theme, mode, place, search, &hints)
     }
     fn hints(&self) -> Vec<(&'static str, &'static str)> {

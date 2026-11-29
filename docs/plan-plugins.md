@@ -131,8 +131,9 @@
 
 - `key` 是在那个区里按的键；和宿主自己的键冲突时，宿主的键优先，帮助里写明哪个没生效。
 - `confirm`：宿主先弹确认框，按 `y` 才执行。**会发出东西的动作必须带 `confirm`**（宿主检查：动作有 `sends: true` 却没有 `confirm` 的，宿主拒绝这个动作）。
-- `input: "compose"`：宿主打开写的区（收件人、正文，和邮件一样）；`input: {form}`：宿主打开这张表单。
-- 执行：宿主 → 插件 `action/run` `{action, view, item, message, values}` → `{note, open}`
+- `input: "compose"`：宿主打开写的区（收件人、正文，和邮件一样；第一期只有正文，收件人等 `people/suggest` 一起做）；`input: {form}`：宿主打开这张表单。
+- 执行：宿主 → 插件 `action/run` `{action, view, item, message, compose}` → `{note, open}`
+  - `compose`：`{to, cc, subject, body}`，只有写的动作才带。发到哪里（`view` `item` `message`）按开始写的那一刻定，之后换了选中的会话也不变；换会话时没发出去的回复丢掉（和邮件一样），新写的留着。
 
 ## 七、插件主动告诉宿主的（通知，没有回复）
 

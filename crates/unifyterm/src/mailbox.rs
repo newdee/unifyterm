@@ -965,71 +965,24 @@ impl MailView {
     }
     /// The draft waiting in the conversation: a dashed box, with Drop, Edit and Send.
     fn draft_box(&self, draft: &unifyterm_mail::Draft, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
-        let colors = self.colors();
-        let theme = &self.settings.theme;
-        div()
+        let buttons = div()
             .flex()
             .justify_end()
-            .child(
-                div()
-                    // As wide as it grows: its words wrap, and the buttons go under them.
-                    .w(px(self.widths.bubble))
-                    .px_3()
-                    .py_2()
-                    .rounded(px(theme.panel_rounding() + 4.))
-                    .border_2()
-                    .border_dashed()
-                    .border_color(colors.draft)
-                    .bg(colors.draft_back)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap_3()
-                            .text_size(px(11.5))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors.draft)
-                                    .child(SharedString::from(format!("✎ draft by {}", draft.author))),
-                            )
-                            .child(div().text_color(colors.muted).child("not sent")),
-                    )
-                    .child(div().text_size(px(13.5)).child(SharedString::from(draft.text.clone())))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(self.button(
-                                "drop-draft",
-                                "Drop",
-                                Weight::Plain,
-                                cx.listener(|this, _, _, cx| this.drop_draft(cx)),
-                            ))
-                            .child(self.button(
-                                "edit-draft",
-                                "Edit",
-                                Weight::Plain,
-                                cx.listener(|this, _, _, cx| this.edit_draft(cx)),
-                            ))
-                            .child(self.button(
-                                "send-draft",
-                                "Send",
-                                Weight::Strong,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ask_send_draft();
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            )
+            .gap_2()
+            .child(self.button("drop-draft", "Drop", Weight::Plain, cx.listener(|this, _, _, cx| this.drop_draft(cx))))
+            .child(self.button("edit-draft", "Edit", Weight::Plain, cx.listener(|this, _, _, cx| this.edit_draft(cx))))
+            .child(self.button(
+                "send-draft",
+                "Send",
+                Weight::Strong,
+                cx.listener(|this, _, _, cx| {
+                    this.ask_send_draft();
+                    cx.notify();
+                }),
+            ));
+        look::draft(&self.settings.theme, self.widths, Some(&draft.author), &draft.text, Some(buttons))
             .into_any_element()
     }
-
     /// The menu of a mailbox: sign in again, change it, remove it (asked twice).
     fn menu(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
         let menu = self.menu.clone()?;

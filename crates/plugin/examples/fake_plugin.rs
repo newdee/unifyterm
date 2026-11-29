@@ -130,7 +130,9 @@ fn answer(method: &str, params: &Value, asked: &Asked, data_dir: &Mutex<String>)
         ]})),
         "thread/get" => {
             let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
-            Ok(json!({"id": id, "title": "Lin", "people": ["Lin"], "messages": [
+            // Ops' conversation has an answer waiting, written but not sent.
+            let draft = (id == "c2").then_some("Thanks: the page is back on our side too.");
+            Ok(json!({"id": id, "title": "Lin", "people": ["Lin"], "draft": draft, "messages": [
                 {"id": "m1", "author": "Lin", "time": LIN_BEFORE, "text": "The release was Friday; marketing asks for Thursday morning."},
                 {"id": "m2", "author": "Lin", "time": LIN_ASKED, "text": "Can the build and the tests make it?",
                  "files": [{"name": "plan.txt", "bytes": 12}]}
@@ -148,7 +150,11 @@ fn answer(method: &str, params: &Value, asked: &Asked, data_dir: &Mutex<String>)
             Ok(json!({"path": path}))
         }
         "action/run" => match params.get("action").and_then(Value::as_str) {
-            Some("reply") => Ok(json!({"note": "sent (not really: a pretend plugin)"})),
+            Some("reply") => {
+                let body = params.pointer("/compose/body").and_then(Value::as_str).unwrap_or_default();
+                let item = params.get("item").and_then(Value::as_str).unwrap_or("nothing");
+                Ok(json!({"note": format!("sent to {item} (not really: a pretend plugin): {body}")}))
+            }
             Some("read") => Ok(json!({"note": "read"})),
             Some("jump") => Ok(json!({"note": "there", "open": {"view": "mentions", "item": "m1"}})),
             other => Err((wire::INVALID_PARAMS, format!("no action {other:?}"))),

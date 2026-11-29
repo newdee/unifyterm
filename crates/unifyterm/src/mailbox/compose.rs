@@ -3,11 +3,12 @@
 //! mailboxes have written with. A new mail has a subject. Nothing is sent until the person says
 //! yes to what the confirmation shows.
 
-use gpui::{Context, ElementInputHandler, FontWeight, Hsla, SharedString, canvas, div, prelude::*, px};
+use gpui::{Context, FontWeight, Hsla, SharedString, div, prelude::*, px};
 use unifyterm_mail::{Address, Contact, Plan, Recipients};
 
 use super::keys::{Mode, Overlay, Pending, Zone};
 use super::{MailView, Read, Tone};
+use crate::inbox::look;
 
 /// How many people the list under To or Cc shows.
 const SUGGESTIONS: usize = 5;
@@ -317,61 +318,20 @@ impl MailView {
             Part::Subject => ("Subject", &[], &c.subject),
             Part::Body => ("", &[], &c.body),
         };
-        let composing = if active { self.composing.as_str() } else { "" };
         let started = self.nav.zone == Zone::Compose || c.thread.is_some() || c.kind == Kind::New;
         let hint = match (part, started) {
             (Part::Body, true) if !active => "i writes · Ctrl+Enter sends",
             (Part::Body, false) if !active => "r answers · c writes a new mail",
             _ => "",
         };
-        let shown: SharedString =
-            if text.is_empty() && composing.is_empty() { hint.into() } else { format!("{text}{composing}").into() };
-        let body = part == Part::Body;
-        let mut row = div()
-            .relative()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py(px(4.))
-            .when(body, |row| row.min_h(px(52.)).max_h(px(180.)).items_start())
-            .rounded(px(theme.panel_rounding() + 2.))
-            .border_1()
-            .border_color(if active { colors.accent } else { colors.edge })
-            .bg(colors.panel)
-            .text_size(px(13.5))
-            .when(!label.is_empty(), |row| {
-                row.child(div().w(px(56.)).flex_none().text_size(px(11.5)).text_color(colors.muted).child(label))
-            })
-            .children(chips.iter().map(|address| {
-                div()
-                    .px_2()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(colors.rule)
-                    .bg(colors.well)
-                    .text_size(px(12.))
-                    .child(SharedString::from(address.shown().to_owned()))
-            }))
-            .child(
-                div()
-                    .when(body, gpui::Styled::w_full)
-                    .text_color(if text.is_empty() && composing.is_empty() { colors.muted } else { colors.ink })
-                    .child(with_caret(shown, active.then_some(colors.accent))),
-            );
+        let chips: Vec<String> = chips.iter().map(|address| address.shown().to_owned()).collect();
+        let lines = if part == Part::Body { look::Lines::Many } else { look::Lines::One };
+        let typing = active.then_some(self.composing.as_str());
+        let mut row = look::field(theme, &look::Field { label, chips: &chips, text, hint, typing, lines });
         if active {
-            let (view, painted, focus) = (cx.entity(), cx.entity(), self.focus.clone());
-            row = row.child(
-                canvas(
-                    move |bounds, _, cx| view.update(cx, |view, _| view.input_bounds = Some(bounds)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, painted), cx);
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
+            row = row.child(look::input_spot(cx.entity(), self.focus.clone(), |view: &mut MailView, bounds| {
+                view.input_bounds = Some(bounds);
+            }));
             if matches!(part, Part::To | Part::Cc) {
                 row = row.children(self.suggestion_list(colors.ink, colors.muted));
             }
@@ -427,18 +387,6 @@ impl MailView {
 
 fn solid_selection(view: &MailView) -> Hsla {
     crate::solid(view.settings.theme.selection)
-}
-
-/// Text with the caret after it, in the line of the text (a caret apart would wrap to a line of
-/// its own after text that fills its row).
-pub(super) fn with_caret(text: SharedString, caret: Option<Hsla>) -> gpui::AnyElement {
-    let Some(color) = caret else {
-        return text.into_any_element();
-    };
-    let shown = format!("{text}\u{258f}");
-    let caret = text.len()..shown.len();
-    let marked = gpui::HighlightStyle { color: Some(color), ..gpui::HighlightStyle::default() };
-    gpui::StyledText::new(shown).with_highlights(vec![(caret, marked)]).into_any_element()
 }
 
 #[cfg(test)]

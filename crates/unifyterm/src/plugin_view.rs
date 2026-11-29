@@ -16,10 +16,11 @@ use gpui::{
     ClipboardItem, Context, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton, ScrollHandle,
     SharedString, Window, div, prelude::*, px,
 };
+use unifyterm_plugin::manifest::Input;
 use unifyterm_plugin::manifest::{Action, Manifest, Scope, View};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{
-    ActionRunParams, FileGetParams, Item, ItemsListParams, Thread, ThreadGetParams, Waiting,
+    ActionRunParams, Compose, FileGetParams, Item, ItemsListParams, Thread, ThreadGetParams, Waiting,
 };
 
 use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Side, Step, Use, Zone};
@@ -38,10 +39,36 @@ pub(crate) enum PluginEvent {
     Leave,
 }
 
-/// What a confirmation does on `y`: runs this action (of the plugin's, by its id).
+/// What a confirmation does on `y`: runs the plugin's action as it was when asked (on what was
+/// chosen then, with what was written).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pending {
-    action: String,
+    run: ActionRunParams,
+}
+
+/// What is being written: the words, and where they go, taken when the writing began (the
+/// plugin's action, on the view and the item chosen then; its title, and what is asked before it
+/// is sent). It goes there, asked so, whatever is chosen or running when it is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Writing {
+    to: ActionRunParams,
+    title: String,
+    ask: String,
+    body: String,
+}
+
+impl Writing {
+    /// Whether it stays while `chosen` shows: an answer belongs to its item, something new to
+    /// nothing chosen (as the mail's answer and new mail).
+    fn stays_with(&self, chosen: Option<&str>) -> bool {
+        self.to.item.is_none() || self.to.item.as_deref() == chosen
+    }
+
+    /// Whether it is still what `sent` sent: the same place and the same words.
+    fn is(&self, sent: &ActionRunParams) -> bool {
+        let words = sent.compose.as_ref().map(|compose| compose.body.as_str());
+        ActionRunParams { compose: None, ..sent.clone() } == self.to && words == Some(self.body.as_str())
+    }
 }
 
 /// Whether a note is good news.
@@ -75,6 +102,13 @@ pub(crate) struct PluginView {
     /// The messages whose quoted part shows.
     quotes_open: HashSet<String>,
     nav: inbox::Nav<Pending>,
+    /// What is being written, and what an input method is still composing.
+    writing: Option<Writing>,
+    composing: String,
+    /// Where what is typed goes, as last laid out: an input method shows its list there.
+    input_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    /// What was written is on its way: it is not sent again till the plugin answers.
+    sending: bool,
     note: Option<(String, Tone)>,
     /// How many lists, and conversations, have been asked for: an answer to one asked before the
     /// last is of what no longer shows (another view, another item), and is let go.
@@ -107,6 +141,10 @@ impl PluginView {
             thread: None,
             quotes_open: HashSet::new(),
             nav: inbox::Nav::default(),
+            writing: None,
+            composing: String::new(),
+            input_bounds: None,
+            sending: false,
             note: None,
             lists_asked: 0,
             threads_asked: 0,
@@ -186,14 +224,15 @@ impl PluginView {
         cx: &mut Context<'_, Self>,
         then: impl FnOnce(&mut Self, Result<Answer, String>, &mut Context<'_, Self>) + 'static,
     ) {
+        // Every ask has its answer, `then`: one that cannot be asked is answered why at once.
         let Some(asks) = self.asks.clone() else {
-            self.note = Some((format!("{} is not started", self.name), Tone::Wrong));
-            return;
+            let why = format!("{} is not started", self.name);
+            return then(self, Err(why), cx);
         };
         let (reply, answer) = std::sync::mpsc::channel();
         if asks.send(Request { ask, reply }).is_err() {
-            self.note = Some((format!("{} has ended", self.name), Tone::Wrong));
-            return;
+            let why = format!("{} has ended", self.name);
+            return then(self, Err(why), cx);
         }
         cx.spawn(async move |this, cx| {
             let got = cx
@@ -237,6 +276,7 @@ impl PluginView {
             self.nav.visual = None;
         }
         self.chosen = Some(id.clone());
+        self.keep_writing_if_it_stays();
         self.list_scroll.scroll_to_item(self.items.iter().position(|item| item.id == id).unwrap_or(0));
         self.threads_asked += 1;
         let asked = self.threads_asked;
@@ -305,10 +345,14 @@ impl PluginView {
                     self.read_list(cx);
                 }
             }
-            Step::New | Step::Write | Step::Quote(_) | Step::Compose(_) => {
-                self.nav.mode = Mode::Normal;
-                self.note = Some(("writing in a plugin's view comes in the next step".into(), Tone::Fine));
+            Step::New => self.write_new(),
+            Step::Write => {
+                if self.writing.is_none() && !self.start_answer() {
+                    self.nav.mode = Mode::Normal;
+                }
             }
+            Step::Quote(text) => self.quote(&text),
+            Step::Compose(key) => return self.compose_key(&key, cx),
             Step::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 self.note = Some((format!("copied {} characters", text.chars().count()), Tone::Fine));
@@ -323,11 +367,12 @@ impl PluginView {
             Step::NoFiles => self.note = Some(("this message has no files".into(), Tone::Fine)),
             Step::File(index, then) => self.file(index, then, cx),
             Step::FileAt(at) => self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 }),
-            Step::Confirmed(pending) => self.run_action(&pending.action, cx),
+            Step::Confirmed(pending) => self.run_action(pending.run, cx),
             Step::NotDone => self.note = Some(("not done".into(), Tone::Fine)),
             Step::SideEnter(at) => {
                 if at != self.view {
                     (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
+                    self.keep_writing_if_it_stays();
                     self.read_list(cx);
                 }
             }
@@ -335,6 +380,130 @@ impl PluginView {
         }
         let _ = window;
         true
+    }
+
+    /// Writing for the plugin's action `action` begins (words begun for it before stay).
+    fn start_writing(&mut self, action: &Action) {
+        let Some(to) = self.params_for(action) else { return };
+        if self.writing.as_ref().is_none_or(|writing| writing.to != to) {
+            let ask = send_question(action);
+            self.writing = Some(Writing { to, title: action.title.clone(), ask, body: String::new() });
+        }
+        self.nav.zone = Zone::Compose;
+        self.nav.mode = Mode::Insert;
+    }
+
+    /// What is written for another item than the one chosen now goes (an answer belongs to its
+    /// conversation); what is new stays.
+    fn keep_writing_if_it_stays(&mut self) {
+        if self.writing.as_ref().is_some_and(|writing| !writing.stays_with(self.chosen.as_deref())) {
+            self.writing = None;
+            self.composing.clear();
+            if self.nav.zone == Zone::Compose {
+                self.nav.mode = Mode::Normal;
+            }
+        }
+    }
+
+    /// What the plugin is asked to run `action` with now: on the view shown, the item chosen, the
+    /// message at the cursor, as the action is of one.
+    fn params_for(&self, action: &Action) -> Option<ActionRunParams> {
+        let view = self.current_view()?.id.clone();
+        let message = self.current_message().map(|message| message.id.clone());
+        Some(action_params(action, &view, self.chosen.as_deref(), message.as_deref()))
+    }
+
+    /// An answer to the conversation shown begins: the first of the plugin's actions of a
+    /// conversation that takes what is written. Whether there was one.
+    fn start_answer(&mut self) -> bool {
+        let answer = self
+            .actions_in(Zone::Conversation)
+            .into_iter()
+            .find(|action| action.input == Some(Input::Compose) && action.on == Scope::Thread)
+            .cloned();
+        match (answer, &self.thread) {
+            (Some(action), Some(_)) => {
+                self.start_writing(&action);
+                true
+            }
+            (Some(_), None) => {
+                self.note = Some(("nothing to answer: open a conversation first".into(), Tone::Fine));
+                false
+            }
+            (None, _) => {
+                self.note = Some(("this plugin takes nothing written here".into(), Tone::Fine));
+                false
+            }
+        }
+    }
+
+    /// `c`: something new is written, with the plugin's action of the view that takes it.
+    fn write_new(&mut self) {
+        let new = self.actions_in(Zone::Side).into_iter().find(|action| action.input == Some(Input::Compose)).cloned();
+        if let Some(action) = new {
+            self.start_writing(&action);
+        } else {
+            self.nav.mode = Mode::Normal;
+            self.note = Some(("nothing new is written in this view".into(), Tone::Fine));
+        }
+    }
+
+    /// `text` quoted (each line after "> ") at the head of what is written, an answer begun when
+    /// nothing is.
+    fn quote(&mut self, text: &str) {
+        if self.writing.is_none() && !self.start_answer() {
+            return;
+        }
+        if let Some(writing) = &mut self.writing {
+            writing.body = quoted_into(text, &writing.body);
+        }
+        self.nav.zone = Zone::Compose;
+        self.nav.mode = Mode::Insert;
+        self.note = Some(("quoted into what is written".into(), Tone::Fine));
+    }
+
+    /// A key while writing; whether it was one.
+    fn compose_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        let Some(writing) = &mut self.writing else {
+            self.nav.mode = Mode::Normal;
+            return true;
+        };
+        match key.name.as_str() {
+            "escape" => {
+                self.nav.mode = Mode::Normal;
+                self.composing.clear();
+            }
+            "enter" if key.ctrl => self.ask_send(),
+            "enter" => writing.body.push('\n'),
+            "backspace" => {
+                writing.body.pop();
+            }
+            "v" if key.ctrl => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    writing.body.push_str(&text);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Asks before what is written is sent, as the plugin says to ask; nothing written, nothing
+    /// to send.
+    fn ask_send(&mut self) {
+        let Some(writing) = &self.writing else { return };
+        if self.sending {
+            self.note = Some(("sending…".into(), Tone::Fine));
+            return;
+        }
+        if writing.body.trim().is_empty() {
+            self.note = Some(("nothing written yet".into(), Tone::Fine));
+            return;
+        }
+        let text = writing.ask.clone();
+        let compose = Compose { body: writing.body.clone(), ..Compose::default() };
+        let run = ActionRunParams { compose: Some(compose), ..writing.to.clone() };
+        self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { run } });
     }
 
     /// Half a page of the conversation; the keys are then on the message at the top.
@@ -364,50 +533,74 @@ impl PluginView {
             self.note = Some(("nothing chosen in the list: j or Enter chooses one".into(), Tone::Wrong));
             return true;
         }
-        if action.input.is_some() {
-            self.note = Some(("writing in a plugin's view comes in the next step".into(), Tone::Fine));
-        } else if action.sends {
-            let text = action.confirm.clone().unwrap_or_else(|| format!("{}?", action.title));
-            self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { action: action.id } });
+        if action.input == Some(Input::Compose) {
+            self.start_writing(&action);
+            return true;
+        }
+        let Some(run) = self.params_for(&action) else { return true };
+        if action.sends {
+            let text = send_question(&action);
+            self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { run } });
         } else {
-            self.run_action(&action.id, cx);
+            self.run_action(run, cx);
         }
         true
     }
 
-    /// Runs the plugin's action `id` on what is chosen; its word is the note, and what it opens is
-    /// chosen. The list and the conversation are read again.
-    fn run_action(&mut self, id: &str, cx: &mut Context<'_, Self>) {
-        let Some(view) = self.current_view().map(|view| view.id.clone()) else { return };
-        let Some(action) = self.manifest.iter().flat_map(|manifest| &manifest.actions).find(|action| action.id == id)
-        else {
-            return;
-        };
-        let message = self.current_message().map(|message| message.id.clone());
-        let params = action_params(action, &view, self.chosen.as_deref(), message.as_deref());
-        self.ask(Ask::Action(params), cx, |this, got, cx| match got {
+    /// Runs the plugin's action as `run` says; its word is the note, and what it opens is chosen.
+    /// The list and the conversation are read again.
+    fn run_action(&mut self, run: ActionRunParams, cx: &mut Context<'_, Self>) {
+        let writes = run.compose.is_some();
+        if writes {
+            if self.sending {
+                return;
+            }
+            self.sending = true;
+            self.note = Some(("sending…".into(), Tone::Fine));
+        }
+        let sent = run.clone();
+        self.ask(Ask::Action(run), cx, move |this, got, cx| {
+            if writes {
+                this.sending = false;
+            }
+            this.answered(&sent, got, cx);
+        });
+    }
+
+    /// The plugin answered the action `sent`: its word is the note, what was written went with it,
+    /// and what it opens is chosen; else why not, and what was written stays.
+    fn answered(&mut self, sent: &ActionRunParams, got: Result<Answer, String>, cx: &mut Context<'_, Self>) {
+        match got {
             Ok(Answer::Action(done)) => {
-                this.note = Some((done.note.unwrap_or_else(|| "done".into()), Tone::Fine));
-                // What it opens may be in another view: that view first, then its list.
-                let open = done.open.map(|open| (this.views().iter().position(|view| view.id == open.view), open.item));
-                if let Some((Some(at), _)) = &open
-                    && *at != this.view
-                {
-                    (this.view, this.filter) = (*at, 0);
+                self.note = Some((done.note.unwrap_or_else(|| "done".into()), Tone::Fine));
+                // What was written went with it: written no longer, unless more was written since.
+                if self.writing.as_ref().is_some_and(|writing| writing.is(sent)) {
+                    self.writing = None;
+                    self.composing.clear();
+                    if self.nav.zone == Zone::Compose {
+                        self.nav.mode = Mode::Normal;
+                    }
                 }
-                this.read_list(cx);
+                // What it opens may be in another view: that view first, then its list.
+                let open = done.open.map(|open| (self.views().iter().position(|view| view.id == open.view), open.item));
+                if let Some((Some(at), _)) = &open
+                    && *at != self.view
+                {
+                    (self.view, self.filter) = (*at, 0);
+                }
+                self.read_list(cx);
                 match open {
-                    Some((_, item)) => this.choose(item, cx),
+                    Some((_, item)) => self.choose(item, cx),
                     None => {
-                        if let Some(id) = this.chosen.clone() {
-                            this.choose(id, cx);
+                        if let Some(id) = self.chosen.clone() {
+                            self.choose(id, cx);
                         }
                     }
                 }
             }
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
-        });
+            Ok(_) => self.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => self.note = Some((why, Tone::Wrong)),
+        }
     }
 
     /// The file `index` of the message at the cursor: asked of the plugin, opened only from its
@@ -482,6 +675,22 @@ fn action_params(action: &Action, view: &str, chosen: Option<&str>, message: Opt
         message: message.filter(|_| action.on == Scope::Message).map(str::to_owned),
         compose: None,
     }
+}
+
+/// `text` quoted (each line after "> ") at the head of `body`, a line between.
+fn quoted_into(text: &str, body: &str) -> String {
+    let quoted = text.lines().fold(String::new(), |mut quoted, line| {
+        quoted.push_str("> ");
+        quoted.push_str(line);
+        quoted.push('\n');
+        quoted
+    });
+    format!("{quoted}\n{body}")
+}
+
+/// What is asked before `action` runs: the plugin's own words, else its title as a question.
+fn send_question(action: &Action) -> String {
+    action.confirm.clone().unwrap_or_else(|| format!("{}?", action.title))
 }
 
 /// The filter after `at` (`by` 1) or before it (-1), round, of `count`; none when there are none.
@@ -735,6 +944,7 @@ impl PluginView {
                     .children(draft),
             )
             .children(note)
+            .child(self.compose_box(cx))
     }
 
     /// The conversation's messages as bubbles.
@@ -789,29 +999,79 @@ impl PluginView {
 
     /// The draft waiting in the conversation: a dashed box.
     fn draft_box(&self, text: &str) -> gpui::Div {
-        let theme = &self.settings.theme;
-        let colors = self.colors();
-        div().flex().justify_end().child(
-            div()
-                .w(px(self.widths.bubble))
-                .px_3()
-                .py_2()
-                .rounded(px(theme.panel_rounding() + 4.))
-                .border_2()
-                .border_dashed()
-                .border_color(colors.draft)
-                .bg(colors.draft_back)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.draft)
-                        .child("✎ draft"),
-                )
-                .child(div().text_size(px(13.5)).child(SharedString::from(text.to_owned()))),
-        )
+        look::draft(&self.settings.theme, self.widths, None, text, None)
     }
 
+    /// What is being written, under the conversation: for which action, the words with a caret
+    /// while they are typed, Send for the mouse; with nothing written, how to begin.
+    fn compose_box(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let active = self.nav.zone == Zone::Compose
+            && self.nav.mode == Mode::Insert
+            && self.nav.overlay.is_none()
+            && !self.nav.typing_search();
+        let (title, text, hint) = match &self.writing {
+            Some(writing) if active => (writing.title.as_str(), writing.body.as_str(), String::new()),
+            Some(writing) => (writing.title.as_str(), writing.body.as_str(), "i writes · Ctrl+Enter sends".to_owned()),
+            None => {
+                let keys: Vec<String> = self
+                    .actions_in(Zone::Conversation)
+                    .into_iter()
+                    .chain(self.actions_in(Zone::Side))
+                    .filter(|action| action.input == Some(Input::Compose))
+                    .filter_map(|action| {
+                        action.key.as_ref().map(|key| format!("{key} {}", action.title.to_lowercase()))
+                    })
+                    .collect();
+                ("", "", keys.join(" · "))
+            }
+        };
+        let typing = active.then_some(self.composing.as_str());
+        let mut field = look::field(
+            theme,
+            &look::Field { label: "", chips: &[], text, hint: &hint, typing, lines: look::Lines::Many },
+        );
+        if active {
+            field = field.child(look::input_spot(cx.entity(), self.focus.clone(), |view: &mut Self, bounds| {
+                view.input_bounds = Some(bounds);
+            }));
+        }
+        let send = self.writing.is_some().then(|| {
+            look::button(
+                theme,
+                "plugin-send",
+                if self.sending { "Sending…" } else { "Send" },
+                look::Weight::Strong,
+                cx.listener(|this, _, _, cx| {
+                    this.ask_send();
+                    cx.notify();
+                }),
+            )
+        });
+        div()
+            .flex_none()
+            .mx_5()
+            .mb_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.writing.is_some() || this.start_answer() {
+                        this.nav.zone = Zone::Compose;
+                        this.nav.mode = Mode::Insert;
+                    }
+                    cx.notify();
+                }),
+            )
+            .children((!title.is_empty()).then(|| {
+                div().px_1().text_size(px(11.5)).text_color(colors.muted).child(SharedString::from(title.to_owned()))
+            }))
+            .child(field)
+            .children(send.map(|send| div().flex().justify_end().child(send)))
+    }
     /// The keys there are where the keys are now: the inbox's and the plugin's actions.
     fn hints(&self) -> Vec<(SharedString, SharedString)> {
         let fixed: &[(&str, &str)] = match (&self.nav.overlay, self.nav.mode, self.nav.zone) {
@@ -821,13 +1081,14 @@ impl PluginView {
             (Some(inbox::Overlay::Confirm { .. }), _, _) => &[("y", "yes"), ("any other", "no")],
             (Some(_), _, _) => &[("Esc", "close")],
             (None, Mode::Visual, _) => &[("h/l w/b j/k", "select"), ("y", "copy"), ("Esc", "out")],
-            (None, Mode::Insert, _) => &[("Enter", "done"), ("Esc", "clear")],
+            (None, Mode::Insert, _) if self.nav.typing_search() => &[("Enter", "done"), ("Esc", "clear")],
+            (None, Mode::Insert, _) => &[("Enter", "new line"), ("Ctrl+Enter", "send (asks first)"), ("Esc", "NORMAL")],
             (None, Mode::Normal, Zone::Side) => &[("j/k", "choose"), ("Enter", "show"), ("f", "filter")],
             (None, Mode::Normal, Zone::List) => &[("j/k", "move"), ("Enter", "open"), ("/", "search"), ("f", "filter")],
             (None, Mode::Normal, Zone::Conversation) => {
                 &[("j/k", "message"), ("v", "select"), ("y", "copy"), ("t", "files")]
             }
-            (None, Mode::Normal, Zone::Compose) => &[],
+            (None, Mode::Normal, Zone::Compose) => &[("i", "write")],
         };
         let mut hints: Vec<(SharedString, SharedString)> =
             fixed.iter().map(|(key, what)| (SharedString::from(*key), SharedString::from(*what))).collect();
@@ -875,6 +1136,16 @@ impl PluginView {
                 ],
             ),
             group("Files", &[("j k", "choose"), ("Enter", "open"), ("s", "save to Downloads"), ("p", "preview")]),
+            group(
+                "[4] Writing (INSERT)",
+                &[
+                    ("i, Enter", "write"),
+                    (">", "quote into it"),
+                    ("c", "something new"),
+                    ("Ctrl+Enter", "send (asks first)"),
+                    ("Esc", "NORMAL, the words kept"),
+                ],
+            ),
         ];
         let actions: Vec<(SharedString, SharedString)> = self
             .manifest
@@ -912,7 +1183,7 @@ impl PluginView {
         Some(look::card(&self.settings.theme, self.widths.window, &shown, &self.overlay_scroll))
     }
 
-    fn foot_line(&self) -> gpui::Div {
+    fn foot_line(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let place = match &self.nav.overlay {
             Some(inbox::Overlay::Help) => "all keys".to_owned(),
             Some(inbox::Overlay::Files { .. }) => "files".to_owned(),
@@ -929,8 +1200,19 @@ impl PluginView {
                 format!("[{}] {name}", self.nav.zone.number())
             }
         };
-        let search = self.nav.searching.as_ref().map(|text| {
-            div().min_w(px(120.)).text_color(self.colors().ink).child(SharedString::from(format!("/ {text}")))
+        let typing = self.nav.typing_search();
+        let search = look::search_field(
+            &self.colors(),
+            self.nav.searching.as_deref(),
+            typing.then_some(self.composing.as_str()),
+        )
+        .map(|field| {
+            if !typing {
+                return field;
+            }
+            field.child(look::input_spot(cx.entity(), self.focus.clone(), |view: &mut Self, bounds| {
+                view.input_bounds = Some(bounds);
+            }))
         });
         look::foot_line(&self.settings.theme, self.nav.mode, place, search, &self.hints())
     }
@@ -973,18 +1255,26 @@ impl gpui::EntityInputHandler for PluginView {
         if self.nav.typing_search() {
             self.nav.searching.get_or_insert_default().push_str(text);
             self.read_list(cx);
-            cx.notify();
+        } else if self.nav.mode == Mode::Insert
+            && let Some(writing) = &mut self.writing
+        {
+            writing.body.push_str(text);
         }
+        self.composing.clear();
+        cx.notify();
     }
 
+    /// What an input method is still composing shows where it goes.
     fn replace_and_mark_text_in_range(
         &mut self,
         _: Option<std::ops::Range<usize>>,
-        _: &str,
+        text: &str,
         _: Option<std::ops::Range<usize>>,
         _: &mut Window,
-        _: &mut Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) {
+        text.clone_into(&mut self.composing);
+        cx.notify();
     }
 
     fn bounds_for_range(
@@ -994,7 +1284,7 @@ impl gpui::EntityInputHandler for PluginView {
         _: &mut Window,
         _: &mut Context<'_, Self>,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
-        None
+        self.input_bounds
     }
 
     fn character_index_for_point(
@@ -1014,7 +1304,6 @@ impl Render for PluginView {
         let colors = self.colors();
         let body = div().flex_1().min_w_0().min_h_0().flex().child(self.list(cx)).child(self.conversation(cx));
         let overlay = self.overlay_card();
-        let (view, focus) = (cx.entity(), self.focus.clone());
         div()
             .track_focus(&self.focus)
             .relative()
@@ -1027,17 +1316,7 @@ impl Render for PluginView {
             .text_color(colors.ink)
             .on_key_down(cx.listener(Self::key_down))
             .child(body)
-            .child(self.foot_line())
-            .child(
-                gpui::canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, view.clone()), cx);
-                    },
-                )
-                .absolute()
-                .size_0(),
-            )
+            .child(self.foot_line(cx))
             .children(overlay)
     }
 }
@@ -1090,6 +1369,56 @@ mod tests {
         let pin = action_params(of("pin"), "chats", Some("c1"), Some("m2"));
         assert_eq!((pin.item.as_deref(), pin.message.as_deref()), (Some("c1"), Some("m2")), "of a message: both");
         assert_eq!((pin.action.as_str(), pin.view.as_str(), pin.compose), ("pin", "chats", None));
+    }
+
+    fn writing(item: Option<&str>, body: &str) -> Writing {
+        let to = ActionRunParams {
+            action: "reply".into(),
+            view: "chats".into(),
+            item: item.map(str::to_owned),
+            ..ActionRunParams::default()
+        };
+        Writing { to, title: "Reply".into(), ask: "Send?".into(), body: body.into() }
+    }
+
+    #[test]
+    fn an_answer_stays_with_its_item_and_something_new_with_any() {
+        let answer = writing(Some("c1"), "Thursday works");
+        assert!(answer.stays_with(Some("c1")));
+        assert!(!answer.stays_with(Some("c2")), "another conversation chosen: the answer goes");
+        assert!(!answer.stays_with(None), "none chosen (another view): the answer goes");
+        let new = writing(None, "Hello all");
+        assert!(new.stays_with(Some("c2")) && new.stays_with(None), "something new belongs to no item");
+    }
+
+    #[test]
+    fn what_was_sent_is_let_go_only_while_it_is_still_what_is_written() {
+        let answer = writing(Some("c1"), "Thursday works");
+        let sent = |item: &str, body: &str| ActionRunParams {
+            compose: Some(Compose { body: body.into(), ..Compose::default() }),
+            ..writing(Some(item), "").to
+        };
+        assert!(answer.is(&sent("c1", "Thursday works")));
+        assert!(!answer.is(&sent("c1", "Thursday")), "more written since it was sent");
+        assert!(!answer.is(&sent("c2", "Thursday works")), "written for another item");
+        assert!(!answer.is(&ActionRunParams { compose: None, ..answer.to.clone() }), "nothing written was sent");
+    }
+
+    #[test]
+    fn a_quote_goes_at_the_head_of_what_is_written_line_by_line() {
+        assert_eq!(
+            quoted_into("Can it be Thursday?\nThe tests are green.", "Yes."),
+            "> Can it be Thursday?\n> The tests are green.\n\nYes."
+        );
+        assert_eq!(quoted_into("one", ""), "> one\n\n", "nothing written yet");
+    }
+
+    #[test]
+    fn what_is_asked_before_sending_is_the_plugin_s_own_words() {
+        let manifest = manifest();
+        let action = |id: &str| manifest.actions.iter().find(|action| action.id == id).expect("in the manifest");
+        assert_eq!(send_question(action("reply")), "Send?");
+        assert_eq!(send_question(action("read")), "Mark read?", "no words of its own: its title asked");
     }
 
     #[test]
