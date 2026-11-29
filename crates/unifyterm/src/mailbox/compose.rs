@@ -169,15 +169,15 @@ impl MailView {
             body,
             ..Compose::default()
         };
-        self.zone = Zone::Compose;
-        self.mode = Mode::Insert;
+        self.nav.zone = Zone::Compose;
+        self.nav.mode = Mode::Insert;
     }
 
     /// A new mail, from the mailbox shown (or the first).
     pub(super) fn start_new(&mut self) {
         self.compose = Compose { kind: Kind::New, part: Part::To, ..Compose::default() };
-        self.zone = Zone::Compose;
-        self.mode = Mode::Insert;
+        self.nav.zone = Zone::Compose;
+        self.nav.mode = Mode::Insert;
     }
 
     /// `text` quoted (each line after "> ") at the head of the answer, which starts when there is none.
@@ -193,8 +193,8 @@ impl MailView {
         });
         self.compose.body = format!("{quoted}\n{}", self.compose.body);
         self.compose.part = Part::Body;
-        self.zone = Zone::Compose;
-        self.mode = Mode::Insert;
+        self.nav.zone = Zone::Compose;
+        self.nav.mode = Mode::Insert;
         self.note = Some(("quoted into the answer".into(), Tone::Fine));
     }
 
@@ -211,7 +211,7 @@ impl MailView {
         }
         let names = |list: &[Address]| list.iter().map(|a| a.shown().to_owned()).collect::<Vec<_>>().join(", ");
         let cc = if c.cc.is_empty() { String::new() } else { format!(", Cc {}", names(&c.cc)) };
-        self.overlay =
+        self.nav.overlay =
             Some(Overlay::Confirm { text: format!("Send to {}{cc}?", names(&c.to)), then: Pending::SendCompose });
     }
 
@@ -253,8 +253,8 @@ impl MailView {
                     Ok(()) => {
                         if this.compose.same_mail(&went) {
                             this.compose = Compose::default();
-                            if this.zone == Zone::Compose {
-                                this.mode = Mode::Normal;
+                            if this.nav.zone == Zone::Compose {
+                                this.nav.mode = Mode::Normal;
                             }
                         }
                         this.note = Some(("sent".into(), Tone::Fine));
@@ -306,8 +306,8 @@ impl MailView {
         let colors = self.colors();
         let theme = &self.settings.theme;
         let c = &self.compose;
-        let active = self.mode == Mode::Insert
-            && self.zone == Zone::Compose
+        let active = self.nav.mode == Mode::Insert
+            && self.nav.zone == Zone::Compose
             && self.form.is_none()
             && !self.typing_search()
             && c.part == part;
@@ -318,7 +318,7 @@ impl MailView {
             Part::Body => ("", &[], &c.body),
         };
         let composing = if active { self.composing.as_str() } else { "" };
-        let started = self.zone == Zone::Compose || c.thread.is_some() || c.kind == Kind::New;
+        let started = self.nav.zone == Zone::Compose || c.thread.is_some() || c.kind == Kind::New;
         let hint = match (part, started) {
             (Part::Body, true) if !active => "i writes · Ctrl+Enter sends",
             (Part::Body, false) if !active => "r answers · c writes a new mail",

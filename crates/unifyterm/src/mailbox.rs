@@ -140,18 +140,10 @@ pub(crate) struct MailView {
     /// The mail being written, and what an input method is still composing.
     compose: compose::Compose,
     composing: String,
-    /// Where keys go, and how they are taken.
-    zone: keys::Zone,
-    mode: keys::Mode,
-    /// The mailbox the keys of [1] are on: 0 is All, then the settings' order.
-    box_cursor: usize,
-    /// The mail of the conversation the keys of [3] are on.
-    mail_cursor: usize,
-    visual: Option<keys::Visual>,
-    overlay: Option<keys::Overlay>,
+    /// Where keys go, and how they are taken (the inbox's keys); of the side, the mailboxes: 0 is
+    /// All, then the settings' order.
+    nav: keys::Nav,
     undo: Option<keys::Undo>,
-    /// What the search has, while there is one.
-    searching: Option<String>,
     /// The people the mailboxes have written with, for To and Cc.
     contacts: Vec<unifyterm_mail::Contact>,
     /// What each mailbox's sync last said, by address.
@@ -241,14 +233,8 @@ impl MailView {
             quotes_open: HashSet::new(),
             compose: compose::Compose::default(),
             composing: String::new(),
-            zone: keys::Zone::List,
-            mode: keys::Mode::Normal,
-            box_cursor: 0,
-            mail_cursor: 0,
-            visual: None,
-            overlay: None,
+            nav: keys::Nav::default(),
             undo: None,
-            searching: None,
             contacts: Vec::new(),
             statuses: Vec::new(),
             note: None,
@@ -302,7 +288,7 @@ impl MailView {
 
     /// The edge of a zone: marked when the keys go there.
     fn zone_edge(&self, zone: keys::Zone) -> Hsla {
-        if self.zone == zone && self.form.is_none() && self.overlay.is_none() {
+        if self.nav.zone == zone && self.form.is_none() && self.nav.overlay.is_none() {
             self.colors().accent.opacity(0.5)
         } else {
             gpui::transparent_black()
@@ -365,7 +351,7 @@ impl MailView {
     /// The conversations of the mailbox shown, or those the search finds: one reading for the list
     /// whether it is read again or a conversation is chosen.
     fn read_threads(&self, store: &Store) -> Vec<Summary> {
-        match self.searching.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        match self.nav.searching.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
             Some(text) => store.search(text, LIST_MOST, self.showing.as_deref()).unwrap_or_default(),
             None => store.threads(LIST_MOST, Filter::Inbox, self.showing.as_deref()).unwrap_or_default(),
         }
@@ -385,19 +371,19 @@ impl MailView {
         }
         if self.chosen != Some(id) {
             self.quotes_open.clear();
-            self.visual = None;
+            self.nav.visual = None;
             // An answer belongs to its conversation: another shown, it goes (as before); a new mail stays.
             if self.compose.kind == compose::Kind::Reply {
                 self.compose = compose::Compose::default();
-                if self.zone == keys::Zone::Compose {
-                    self.mode = keys::Mode::Normal;
+                if self.nav.zone == keys::Zone::Compose {
+                    self.nav.mode = keys::Mode::Normal;
                 }
             }
         }
         self.form = None;
         self.chosen = Some(id);
         self.thread = store.thread(id).ok().flatten();
-        self.mail_cursor = self.thread.as_ref().map_or(0, |thread| thread.mails.len().saturating_sub(1));
+        self.nav.message_at = self.thread.as_ref().map_or(0, |thread| thread.mails.len().saturating_sub(1));
         self.threads = self.read_threads(store);
         // Chosen by keys too (j, k, Ctrl+d): the list follows, as the mouse's wheel would.
         if let Some(at) = self.listed().iter().position(|summary| summary.id == id) {
@@ -529,14 +515,14 @@ impl MailView {
         let search = self.typing_search();
         match (&mut self.form, search) {
             (Some(form), _) => form.typed_mut(),
-            (None, true) => self.searching.get_or_insert_default(),
+            (None, true) => self.nav.searching.get_or_insert_default(),
             (None, false) => self.compose.text_mut(),
         }
     }
 
     /// Whether typed text is taken now: only where text is typed.
     fn takes_text(&self) -> bool {
-        self.form.is_some() || (self.mode == keys::Mode::Insert && self.overlay.is_none())
+        self.form.is_some() || (self.nav.mode == keys::Mode::Insert && self.nav.overlay.is_none())
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -545,7 +531,7 @@ impl MailView {
         if keys.key == "v" && held && !keys.modifiers.alt && self.takes_text() {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 let text = if self.form.is_some()
-                    || self.mode == keys::Mode::Insert && self.compose.part != compose::Part::Body
+                    || self.nav.mode == keys::Mode::Insert && self.compose.part != compose::Part::Body
                 {
                     text.trim().to_owned()
                 } else {
@@ -615,7 +601,7 @@ impl EntityInputHandler for MailView {
         self.composing.clear();
         if self.takes_text() {
             self.typed_mut().push_str(text);
-            if self.searching.is_some() {
+            if self.nav.searching.is_some() {
                 self.refresh(Read::Always);
             }
         }
@@ -719,11 +705,11 @@ impl MailView {
                 div()
                     .flex_none()
                     .border_1()
-                    .border_color(self.zone_edge(keys::Zone::Mailboxes))
+                    .border_color(self.zone_edge(keys::Zone::Side))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            this.zone = keys::Zone::Mailboxes;
+                            this.nav.zone = keys::Zone::Side;
                             cx.notify();
                         }),
                     )
@@ -747,7 +733,7 @@ impl MailView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            this.zone = keys::Zone::List;
+                            this.nav.zone = keys::Zone::List;
                             cx.notify();
                         }),
                     )
@@ -767,7 +753,7 @@ impl MailView {
         let colors = self.colors();
         let on = press == Press::On;
         // Where the keys of [1] are: Enter shows that mailbox.
-        let cursor = self.zone == keys::Zone::Mailboxes && id == self.box_at() && self.form.is_none();
+        let cursor = self.nav.zone == keys::Zone::Side && id == self.box_at() && self.form.is_none();
         div()
             .id(("mailbox", id))
             .flex()
@@ -1081,7 +1067,7 @@ impl MailView {
             .flex_col()
             .gap_3()
             .border_1()
-            .border_color(if self.zone == keys::Zone::Conversation {
+            .border_color(if self.nav.zone == keys::Zone::Conversation {
                 colors.accent.opacity(0.5)
             } else {
                 gpui::transparent_black()
@@ -1089,7 +1075,7 @@ impl MailView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.zone = keys::Zone::Conversation;
+                    this.nav.zone = keys::Zone::Conversation;
                     cx.notify();
                 }),
             )
@@ -1098,12 +1084,12 @@ impl MailView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.zone != keys::Zone::Compose {
-                        this.zone = keys::Zone::Compose;
+                    if this.nav.zone != keys::Zone::Compose {
+                        this.nav.zone = keys::Zone::Compose;
                         if this.compose.to.is_empty() && this.compose.kind == compose::Kind::Reply {
                             this.start_reply(keys::Everyone::One);
                         }
-                        this.mode = keys::Mode::Insert;
+                        this.nav.mode = keys::Mode::Insert;
                         cx.notify();
                     }
                 }),
@@ -1129,7 +1115,7 @@ impl MailView {
             .py_2()
             .rounded(px(theme.panel_rounding() + 4.))
             .border_1()
-            .border_color(if self.zone == keys::Zone::Conversation && at == self.mail_cursor {
+            .border_color(if self.nav.zone == keys::Zone::Conversation && at == self.nav.message_at {
                 colors.accent
             } else if mail.outgoing {
                 colors.blue_edge
@@ -1271,7 +1257,7 @@ impl MailView {
     /// A mail's words: the part selected in VISUAL, when it is this mail, marked.
     fn words(&self, words: &str, at: usize) -> gpui::AnyElement {
         let text = SharedString::from(words.to_owned());
-        match self.visual.filter(|visual| self.mode == keys::Mode::Visual && visual.mail == at) {
+        match self.nav.visual.filter(|visual| self.nav.mode == keys::Mode::Visual && visual.message == at) {
             Some(visual) => {
                 let marked = gpui::HighlightStyle {
                     background_color: Some(crate::solid(self.settings.theme.ansi[3]).opacity(0.45)),

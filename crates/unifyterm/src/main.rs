@@ -16,6 +16,7 @@ mod corners;
 mod frame;
 mod graphics;
 mod helper;
+mod inbox;
 mod keys;
 mod lights;
 mod logging;

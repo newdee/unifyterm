@@ -1,7 +1,7 @@
-//! The mail by keys, as keepane's dashboard: four zones ([1] the mailboxes and filters, [2] the
-//! conversations, [3] the conversation, [4] the mail being written), taken with 1 to 4, Tab, h
-//! and l; each with keys of its own. NORMAL takes keys as commands; INSERT, only where text is
-//! typed (the mail being written, the search); VISUAL selects words of a mail to copy or quote.
+//! The mail by keys: the inbox's keys (`crate::inbox::keys`), with the mail's own. Four zones: [1]
+//! the mailboxes and filters, [2] the conversations, [3] the conversation, [4] the mail being
+//! written, taken with 1 to 4, Tab, h and l. NORMAL takes keys as commands; INSERT, only where text
+//! is typed (the mail being written, the search); VISUAL selects words of a mail to copy or quote.
 //! The line at the foot says the mode, the zone and its keys; `?` shows them all.
 
 use std::path::PathBuf;
@@ -11,51 +11,21 @@ use unifyterm_mail::{Draft, Plan};
 
 use super::compose::Part;
 use super::{MailView, Read, Shown, Tone};
+use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Side, Step};
+pub(super) use crate::inbox::keys::{Direction, Mode, Use, Zone};
 
-/// The zones, in the order 1 to 4.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Zone {
-    Mailboxes,
-    List,
-    Conversation,
-    Compose,
-}
+/// Where the mail's keys are: the inbox's; what a confirmation does is the mail's.
+pub(super) type Nav = inbox::Nav<Pending>;
+pub(super) type Overlay = inbox::Overlay<Pending>;
 
-impl Zone {
-    const ALL: [Self; 4] = [Self::Mailboxes, Self::List, Self::Conversation, Self::Compose];
-
-    fn number(self) -> usize {
-        Self::ALL.iter().position(|zone| *zone == self).unwrap_or(0) + 1
+/// A zone's name in the foot line: the mail's side is its mailboxes.
+fn zone_name(zone: Zone) -> &'static str {
+    match zone {
+        Zone::Side => "Mailboxes",
+        Zone::List => "Conversations",
+        Zone::Conversation => "Conversation",
+        Zone::Compose => "Writing",
     }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Mailboxes => "Mailboxes",
-            Self::List => "Conversations",
-            Self::Conversation => "Conversation",
-            Self::Compose => "Writing",
-        }
-    }
-
-    fn turned(self, by: isize) -> Self {
-        let at = self.number() - 1;
-        Self::ALL[(at.cast_signed() + by).rem_euclid(4).cast_unsigned()]
-    }
-}
-
-/// How keys are taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    Normal,
-    Insert,
-    Visual,
-}
-
-/// Which way Tab goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Direction {
-    Forward,
-    Back,
 }
 
 /// Whom an answer goes to.
@@ -63,32 +33,6 @@ pub(super) enum Direction {
 pub(super) enum Everyone {
     One,
     All,
-}
-
-/// Words of a mail selected in VISUAL: character positions in its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Visual {
-    pub(super) mail: usize,
-    pub(super) anchor: usize,
-    pub(super) caret: usize,
-}
-
-impl Visual {
-    /// The selection as a byte range of `text`.
-    pub(super) fn bytes(self, text: &str) -> std::ops::Range<usize> {
-        let (low, high) = (self.anchor.min(self.caret), self.anchor.max(self.caret));
-        let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte);
-        at(low)..at(high + 1)
-    }
-}
-
-/// What is over the mail.
-#[derive(Debug, Clone)]
-pub(super) enum Overlay {
-    Help,
-    Files { cursor: usize },
-    Preview { name: String, path: PathBuf, cursor: usize },
-    Confirm { text: String, then: Pending },
 }
 
 /// What a confirmation does on `y`.
@@ -104,14 +48,6 @@ pub(super) enum Pending {
 pub(super) enum Undo {
     Archived(i64),
     Dropped(Draft),
-}
-
-/// What is done with an attachment once it is on this machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Use {
-    Open,
-    Save,
-    Preview,
 }
 
 /// An overlay's share of the window, and the widest it is drawn: the keys, and the rest.
@@ -130,126 +66,116 @@ fn card_width(window: f32, widest: f32) -> f32 {
 
 /// How many files of the same name Downloads may have before saving gives up.
 const SAME_NAMES: usize = 1000;
-/// How many conversations Ctrl+d and Ctrl+u move by in the list (in a conversation: half a page).
-const PAGE: usize = 5;
 /// The longest a text attachment's preview reads.
 const PREVIEW_CHARS: usize = 6000;
 
-/// A printable key without Ctrl, Cmd or Alt: what it types (`J`, `?`, `>`).
-fn typed(keys: &Keystroke) -> Option<char> {
-    let held = keys.modifiers.control || keys.modifiers.platform || keys.modifiers.alt;
-    let text = keys.key_char.as_deref().filter(|_| !held)?;
-    let mut chars = text.chars();
-    let first = chars.next()?;
-    chars.next().is_none().then_some(first)
-}
-
 impl MailView {
-    /// A key in the mail view; whether it was the view's.
+    /// A key in the mail view; whether it was the view's. The inbox takes it; what it says is
+    /// done here.
     pub(super) fn take_key(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        if self.overlay.is_some() {
-            return self.overlay_key(keys, cx);
-        }
-        match self.mode {
-            Mode::Insert => self.insert_key(keys, window, cx),
-            Mode::Visual => self.visual_key(keys, cx),
-            Mode::Normal => self.normal_key(keys, window, cx),
+        let key = Key::of(keys);
+        let listed: Vec<i64> = self.listed().iter().map(|summary| summary.id).collect();
+        let texts: Vec<String> = self
+            .thread
+            .as_ref()
+            .map(|thread| thread.mails.iter().map(|mail| mail.text.clone()).collect())
+            .unwrap_or_default();
+        let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let files = self.current_mail().map_or(0, |mail| mail.attachments.len());
+        let chosen = self.chosen;
+        let facts = Facts { side: self.side(), listed: &listed, chosen: chosen.as_ref(), messages: &messages, files };
+        match inbox::take(&mut self.nav, &key, &facts) {
+            Outcome::NotMine => false,
+            Outcome::Done => true,
+            Outcome::Do(step) => self.run_step(step, window, cx),
         }
     }
 
-    fn normal_key(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        let ctrl = keys.modifiers.control || keys.modifiers.platform;
-        if ctrl && (keys.key == "d" || keys.key == "u") {
-            self.page(if keys.key == "d" { Direction::Forward } else { Direction::Back }, cx);
-            return true;
-        }
-        match (keys.key.as_str(), typed(keys)) {
-            ("tab", _) => self.zone = self.zone.turned(if keys.modifiers.shift { -1 } else { 1 }),
-            // Esc takes the search away first; with none, as q, back to the terminal.
-            ("escape", _) if self.searching.is_some() => {
-                self.searching = None;
-                self.refresh(Read::Always);
+    /// The mailboxes as the side: All first, which is not there with one mailbox.
+    pub(super) fn side(&self) -> Side {
+        Side { count: self.plans.len() + 1, first: usize::from(self.plans.len() == 1) }
+    }
+
+    /// Does what a key said; whether the key was the view's (a key of the mail's own may not be).
+    fn run_step(&mut self, step: Step<i64, Pending>, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        match step {
+            Step::Leave => cx.emit(super::MailEvent::Leave),
+            Step::Searched => self.refresh(Read::Always),
+            Step::Choose(id) => self.choose(id, cx),
+            Step::Open(id) => {
+                self.choose(id, cx);
+                self.nav.zone = Zone::Conversation;
+                self.nav.message_at = self.thread.as_ref().map_or(0, |thread| thread.mails.len().saturating_sub(1));
             }
-            ("escape", _) | (_, Some('q')) => cx.emit(super::MailEvent::Leave),
-            (_, Some(digit @ '1'..='4')) => {
-                self.zone = Zone::ALL[usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1')];
-            }
-            (_, Some('h')) => self.zone = if self.zone == Zone::Mailboxes { Zone::Mailboxes } else { Zone::List },
-            (_, Some('l')) => {
-                if matches!(self.zone, Zone::Mailboxes | Zone::List) {
-                    self.zone = Zone::Conversation;
+            // The conversation follows the mail the keys are on.
+            Step::Scrolled(at) => self.stream.scroll_to_item(at),
+            Step::HalfPage(way) => self.half_page(way),
+            Step::Filter(by) => self.turn_filter(by, cx),
+            Step::New => self.start_new(),
+            Step::Write => {
+                if self.compose.to.is_empty() && self.compose.kind == super::compose::Kind::Reply {
+                    self.start_reply(Everyone::One);
                 }
             }
-            (_, Some('?')) => self.overlay = Some(Overlay::Help),
-            (_, Some('/')) => {
-                self.searching = Some(String::new());
-                self.mode = Mode::Insert;
-                self.zone = Zone::List;
+            Step::Copy(text) => self.copy(&text, cx),
+            Step::Quote(text) => self.quote(&text),
+            Step::ToggleQuoted(at) => {
+                if let Some(id) = self.thread.as_ref().and_then(|thread| thread.mails.get(at)).map(|mail| mail.id)
+                    && !self.quotes_open.remove(&id)
+                {
+                    self.quotes_open.insert(id);
+                }
             }
-            (_, Some('c')) => self.start_new(),
-            (_, Some(f @ ('f' | 'F'))) => self.turn_filter(if f == 'f' { 1 } else { -1 }, cx),
-            _ => return self.zone_key(keys, window, cx),
+            Step::NoFiles => self.note = Some(("this mail has no files".into(), Tone::Fine)),
+            Step::File(index, then) => self.attachment(index, then, cx),
+            // The card's first child is its title, the files after it: at the first, the title shows too.
+            Step::FileAt(at) => self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 }),
+            Step::Confirmed(then) => match then {
+                Pending::SendCompose => self.send_compose(cx),
+                Pending::SendDraft => self.send_draft(cx),
+                Pending::Remove(name) => self.remove_mailbox(&name, cx),
+            },
+            Step::NotDone => self.note = Some(("not done".into(), Tone::Fine)),
+            Step::SideEnter(at) => {
+                // 0 is All; the others are the mailboxes in the settings' order.
+                let chosen =
+                    at.checked_sub(1).and_then(|at| self.plans.get(at)).map(|(mailbox, _)| mailbox.address.clone());
+                self.show_mailbox(chosen, cx);
+            }
+            Step::Source(zone, key) => return self.source_key(zone, &key, window, cx),
+            Step::Compose(key) => return self.compose_key(&key),
         }
         true
     }
 
-    fn zone_key(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        match self.zone {
-            Zone::Mailboxes => self.mailboxes_key(keys, window, cx),
-            Zone::List => self.list_key(keys, cx),
-            Zone::Conversation => self.conversation_key(keys, cx),
-            Zone::Compose => {
-                if keys.key == "enter" || typed(keys) == Some('i') {
-                    if self.compose.to.is_empty() && self.compose.kind == super::compose::Kind::Reply {
-                        self.start_reply(Everyone::One);
-                    }
-                    self.mode = Mode::Insert;
-                    return true;
-                }
-                false
-            }
+    /// A key of the mail's own in `zone`; whether it was one.
+    fn source_key(&mut self, zone: Zone, key: &Key, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        match zone {
+            Zone::Side => self.mailboxes_key(key, window, cx),
+            Zone::List => self.list_key(key, cx),
+            Zone::Conversation => self.conversation_key(key, cx),
+            Zone::Compose => false,
         }
     }
 
-    /// j k g G and the arrows: the new position in a list of `count`.
-    fn moved(keys: &Keystroke, at: usize, count: usize) -> Option<usize> {
-        let last = count.saturating_sub(1);
-        match (keys.key.as_str(), typed(keys)) {
-            ("down", _) | (_, Some('j')) => Some((at + 1).min(last)),
-            ("up", _) | (_, Some('k')) => Some(at.saturating_sub(1)),
-            ("home", _) | (_, Some('g')) => Some(0),
-            ("end", _) | (_, Some('G')) => Some(last),
-            _ => None,
-        }
-    }
-
-    fn mailboxes_key(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        let count = self.plans.len() + 1;
-        if let Some(at) = Self::moved(keys, self.box_at(), count) {
-            self.box_cursor = at;
-            return true;
-        }
+    fn mailboxes_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         // 0 is All; the others are the mailboxes in the settings' order.
         let chosen = self.box_at().checked_sub(1).and_then(|at| self.plans.get(at)).map(|(mailbox, _)| mailbox.clone());
-        match (keys.key.as_str(), typed(keys)) {
-            ("enter", _) => {
-                self.show_mailbox(chosen.map(|mailbox| mailbox.address), cx);
-                self.zone = Zone::List;
-            }
-            (_, Some('a')) => self.open_form(super::Purpose::Add, window, cx),
-            (_, Some('s')) => {
+        match key.typed {
+            Some('a') => self.open_form(super::Purpose::Add, window, cx),
+            Some('s') => {
                 if let Some(mailbox) = chosen {
                     self.open_form(super::Purpose::SignIn(mailbox.name), window, cx);
                 }
             }
-            (_, Some('m')) => {
+            Some('m') => {
                 if let Some(mailbox) = chosen {
                     self.open_form(super::Purpose::Change(mailbox.name), window, cx);
                 }
             }
-            (_, Some('x')) => {
+            Some('x') => {
                 if let Some(mailbox) = chosen {
-                    self.overlay = Some(Overlay::Confirm {
+                    self.nav.overlay = Some(Overlay::Confirm {
                         text: format!(
                             "Remove {}? Its settings, its kept password and the mail kept here go. The server keeps its mail.",
                             mailbox.name
@@ -263,36 +189,13 @@ impl MailView {
         true
     }
 
-    fn list_key(&mut self, keys: &Keystroke, cx: &mut Context<'_, Self>) -> bool {
+    fn list_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
         let listed: Vec<i64> = self.listed().iter().map(|summary| summary.id).collect();
-        // The conversation chosen, when the list shows it: a search or a filter may show others,
-        // and no key acts on a conversation that is not in sight.
-        let at = self.chosen.and_then(|id| listed.iter().position(|one| *one == id));
-        let current = at.and_then(|at| listed.get(at)).copied();
-        let next = match at {
-            Some(at) => Self::moved(keys, at, listed.len()),
-            // None in sight: the keys start at the first (G at the last).
-            None => Self::moved(keys, 0, listed.len()).map(|_| match (keys.key.as_str(), typed(keys)) {
-                ("end", _) | (_, Some('G')) => listed.len().saturating_sub(1),
-                _ => 0,
-            }),
-        };
-        if let Some(next) = next {
-            if let Some(id) = listed.get(next) {
-                self.choose(*id, cx);
-            }
-            return true;
-        }
-        match (keys.key.as_str(), typed(keys)) {
-            ("enter", _) => {
-                if let Some(id) = current.or_else(|| listed.first().copied()) {
-                    self.choose(id, cx);
-                    self.zone = Zone::Conversation;
-                    self.mail_cursor = self.thread.as_ref().map_or(0, |thread| thread.mails.len().saturating_sub(1));
-                }
-            }
-            (_, Some('u')) => self.undo(cx),
-            (_, Some(what @ ('e' | 'U' | 'r'))) => {
+        // The conversation chosen, when the list shows it: no key acts on one that is not in sight.
+        let current = self.chosen.filter(|id| listed.contains(id));
+        match key.typed {
+            Some('u') => self.undo(cx),
+            Some(what @ ('e' | 'U' | 'r')) => {
                 let Some(id) = current else {
                     self.note =
                         Some(("no conversation chosen in the list: j or Enter chooses one".into(), Tone::Wrong));
@@ -320,41 +223,12 @@ impl MailView {
         }
         true
     }
-    fn conversation_key(&mut self, keys: &Keystroke, cx: &mut Context<'_, Self>) -> bool {
+
+    fn conversation_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
         let Some(thread) = self.thread.clone() else { return false };
-        if let Some(at) = Self::moved(keys, self.mail_cursor, thread.mails.len()) {
-            self.mail_cursor = at;
-            // The conversation follows the mail the keys are on.
-            self.stream.scroll_to_item(at);
-            return true;
-        }
-        let Some(mail) = thread.mails.get(self.mail_cursor).cloned() else { return false };
-        match typed(keys) {
-            Some('o') => {
-                if !self.quotes_open.remove(&mail.id) {
-                    self.quotes_open.insert(mail.id);
-                }
-            }
-            Some('y') => self.copy(&mail.text, cx),
-            Some('v') => {
-                self.visual = Some(Visual { mail: self.mail_cursor, anchor: 0, caret: 0 });
-                self.mode = Mode::Visual;
-            }
-            Some('V') => {
-                let line = mail.text.lines().next().map_or(0, |line| line.chars().count());
-                self.visual = Some(Visual { mail: self.mail_cursor, anchor: 0, caret: line.saturating_sub(1) });
-                self.mode = Mode::Visual;
-            }
+        match key.typed {
             Some('r') => self.start_reply(Everyone::One),
             Some('R') => self.start_reply(Everyone::All),
-            Some('>') => self.quote(&mail.text),
-            Some('t') => {
-                if mail.attachments.is_empty() {
-                    self.note = Some(("this mail has no files".into(), Tone::Fine));
-                } else {
-                    self.overlay = Some(Overlay::Files { cursor: 0 });
-                }
-            }
             Some('S') if thread.draft.is_some() => self.ask_send_draft(),
             Some('E') if thread.draft.is_some() => self.edit_draft(cx),
             Some('D') => {
@@ -370,31 +244,15 @@ impl MailView {
         true
     }
 
-    fn insert_key(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        if self.typing_search() {
-            let search = self.searching.get_or_insert_default();
-            match keys.key.as_str() {
-                "escape" => {
-                    self.searching = None;
-                    self.mode = Mode::Normal;
-                }
-                "enter" => self.mode = Mode::Normal,
-                "backspace" => {
-                    search.pop();
-                }
-                _ => return false,
-            }
-            self.refresh(Read::Always);
-            return true;
-        }
-        let ctrl = keys.modifiers.control || keys.modifiers.platform;
+    /// A key while the mail is written; whether it was one.
+    fn compose_key(&mut self, key: &Key) -> bool {
         let part = self.compose.part;
-        match keys.key.as_str() {
+        match key.name.as_str() {
             "escape" => {
-                self.mode = Mode::Normal;
+                self.nav.mode = Mode::Normal;
                 self.composing.clear();
             }
-            "enter" if ctrl => self.ask_send(),
+            "enter" if key.ctrl => self.ask_send(),
             "enter" if matches!(part, Part::To | Part::Cc) => {
                 if !self.compose.take(&self.contacts) {
                     self.compose.next_part(Direction::Forward);
@@ -406,7 +264,7 @@ impl MailView {
                 if matches!(part, Part::To | Part::Cc) && !self.compose.typed.trim().is_empty() {
                     self.compose.take(&self.contacts);
                 }
-                self.compose.next_part(if keys.modifiers.shift { Direction::Back } else { Direction::Forward });
+                self.compose.next_part(if key.shift { Direction::Back } else { Direction::Forward });
             }
             "down" if matches!(part, Part::To | Part::Cc) => {
                 let count = self.compose.suggestions(&self.contacts).len();
@@ -418,102 +276,13 @@ impl MailView {
             "backspace" => self.compose.backspace(),
             _ => return false,
         }
-        let _ = window;
-        let _ = cx;
-        true
-    }
-
-    fn visual_key(&mut self, keys: &Keystroke, cx: &mut Context<'_, Self>) -> bool {
-        let Some(mut visual) = self.visual else {
-            self.mode = Mode::Normal;
-            return true;
-        };
-        let Some(text) =
-            self.thread.as_ref().and_then(|thread| thread.mails.get(visual.mail)).map(|mail| mail.text.clone())
-        else {
-            return false;
-        };
-        let chars: Vec<char> = text.chars().collect();
-        let last = chars.len().saturating_sub(1);
-        match (keys.key.as_str(), typed(keys)) {
-            ("escape", _) => {
-                self.visual = None;
-                self.mode = Mode::Normal;
-                return true;
-            }
-            ("left", _) | (_, Some('h')) => visual.caret = visual.caret.saturating_sub(1),
-            ("right", _) | (_, Some('l')) => visual.caret = (visual.caret + 1).min(last),
-            (_, Some('w')) => visual.caret = word_step(&chars, visual.caret, Direction::Forward),
-            (_, Some('b')) => visual.caret = word_step(&chars, visual.caret, Direction::Back),
-            ("down", _) | (_, Some('j')) => visual.caret = line_step(&chars, visual.caret, Direction::Forward),
-            ("up", _) | (_, Some('k')) => visual.caret = line_step(&chars, visual.caret, Direction::Back),
-            (_, Some(what @ ('y' | '>'))) => {
-                let selected = text[visual.bytes(&text)].to_owned();
-                self.visual = None;
-                self.mode = Mode::Normal;
-                if what == 'y' {
-                    self.copy(&selected, cx);
-                } else {
-                    self.quote(&selected);
-                }
-                return true;
-            }
-            _ => return false,
-        }
-        self.visual = Some(visual);
-        true
-    }
-
-    fn overlay_key(&mut self, keys: &Keystroke, cx: &mut Context<'_, Self>) -> bool {
-        let Some(overlay) = self.overlay.clone() else { return false };
-        match overlay {
-            Overlay::Confirm { then, .. } => {
-                self.overlay = None;
-                if typed(keys) == Some('y') {
-                    match then {
-                        Pending::SendCompose => self.send_compose(cx),
-                        Pending::SendDraft => self.send_draft(cx),
-                        Pending::Remove(name) => self.remove_mailbox(&name, cx),
-                    }
-                } else {
-                    self.note = Some(("not done".into(), Tone::Fine));
-                }
-            }
-            Overlay::Help => {
-                if keys.key == "escape" || typed(keys) == Some('?') {
-                    self.overlay = None;
-                }
-            }
-            Overlay::Preview { cursor, .. } => {
-                if keys.key == "escape" {
-                    self.overlay = Some(Overlay::Files { cursor });
-                }
-            }
-            Overlay::Files { cursor } => {
-                let count = self.current_mail().map_or(0, |mail| mail.attachments.len());
-                if let Some(at) = Self::moved(keys, cursor, count) {
-                    self.overlay = Some(Overlay::Files { cursor: at });
-                    // The card's first child is its title, the files after it: at the first, the title shows too.
-                    self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 });
-                } else {
-                    match (keys.key.as_str(), typed(keys)) {
-                        ("escape", _) => self.overlay = None,
-                        ("enter", _) => self.attachment(cursor, Use::Open, cx),
-                        (_, Some('s')) => self.attachment(cursor, Use::Save, cx),
-                        (_, Some('p')) => self.attachment(cursor, Use::Preview, cx),
-                        _ => return false,
-                    }
-                }
-            }
-        }
         true
     }
 
     /// The mailbox the keys of [1] are on: 0 is All, which is not there with one mailbox; never
     /// past the last (one may have been removed).
     pub(super) fn box_at(&self) -> usize {
-        let first = usize::from(self.plans.len() == 1);
-        self.box_cursor.clamp(first, self.plans.len().max(first))
+        self.nav.side_at(self.side())
     }
 
     /// Asks before an agent's draft is sent, as before anything is: by S and by its Send alike.
@@ -521,49 +290,28 @@ impl MailView {
         let Some(thread) = &self.thread else { return };
         let Some(draft) = &thread.draft else { return };
         let text = format!("Send {}'s draft to {}?", draft.author, thread.summary.with);
-        self.overlay = Some(Overlay::Confirm { text, then: Pending::SendDraft });
+        self.nav.overlay = Some(Overlay::Confirm { text, then: Pending::SendDraft });
     }
 
     /// Whether typing goes into the search: `/` was pressed, and Enter or Esc not yet.
     pub(super) fn typing_search(&self) -> bool {
-        self.mode == Mode::Insert && self.zone == Zone::List && self.searching.is_some()
+        self.nav.typing_search()
     }
 
     fn current_mail(&self) -> Option<&unifyterm_mail::Mail> {
-        self.thread.as_ref().and_then(|thread| thread.mails.get(self.mail_cursor))
+        self.thread.as_ref().and_then(|thread| thread.mails.get(self.nav.message_at))
     }
 
-    /// Ctrl+d and Ctrl+u: several conversations at once, or half a page of a conversation.
-    fn page(&mut self, way: Direction, cx: &mut Context<'_, Self>) {
-        let step = |at: usize, count: usize| match way {
-            Direction::Forward => (at + PAGE).min(count.saturating_sub(1)),
-            Direction::Back => at.saturating_sub(PAGE),
-        };
-        match self.zone {
-            // Half a page, as in vim: a mail longer than the window is read by this; the keys are
-            // then on the mail at the top.
-            Zone::Conversation => {
-                let at = self.stream.offset();
-                let view = f32::from(self.stream.bounds().size.height);
-                let most = f32::from(self.stream.max_offset().height);
-                let y = half_page(f32::from(at.y), view, most, way);
-                self.stream.set_offset(gpui::point(at.x, px(y)));
-                let count = self.thread.as_ref().map_or(0, |thread| thread.mails.len());
-                self.mail_cursor = self.stream.top_item().min(count.saturating_sub(1));
-            }
-            Zone::List => {
-                let listed: Vec<i64> = self.listed().iter().map(|summary| summary.id).collect();
-                // None in sight: from the first.
-                let next = match self.chosen.and_then(|id| listed.iter().position(|one| *one == id)) {
-                    Some(at) => step(at, listed.len()),
-                    None => 0,
-                };
-                if let Some(id) = listed.get(next) {
-                    self.choose(*id, cx);
-                }
-            }
-            Zone::Mailboxes | Zone::Compose => {}
-        }
+    /// Half a page of the conversation, as in vim: a mail longer than the window is read by this;
+    /// the keys are then on the mail at the top.
+    fn half_page(&mut self, way: Direction) {
+        let at = self.stream.offset();
+        let view = f32::from(self.stream.bounds().size.height);
+        let most = f32::from(self.stream.max_offset().height);
+        let y = inbox::half_page(f32::from(at.y), view, most, way);
+        self.stream.set_offset(gpui::point(at.x, px(y)));
+        let count = self.thread.as_ref().map_or(0, |thread| thread.mails.len());
+        self.nav.message_at = self.stream.top_item().min(count.saturating_sub(1));
     }
 
     fn turn_filter(&mut self, by: isize, cx: &mut Context<'_, Self>) {
@@ -612,7 +360,7 @@ impl MailView {
                     (Ok(path), Use::Save) => this.note = Some(save_to_downloads(&path, &name)),
                     (Ok(path), Use::Preview) => {
                         this.note = None;
-                        this.overlay = Some(Overlay::Preview { name, path, cursor: index });
+                        this.nav.overlay = Some(Overlay::Preview { name, path, cursor: index });
                     }
                 }
                 cx.notify();
@@ -620,30 +368,29 @@ impl MailView {
         })
         .detach();
     }
-
     /// The line at the foot: the mode, where the keys go, and the keys there.
     pub(super) fn foot_line(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let colors = self.colors();
         let theme = &self.settings.theme;
-        let mode = if self.form.is_some() { Mode::Insert } else { self.mode };
+        let mode = if self.form.is_some() { Mode::Insert } else { self.nav.mode };
         let (word, back) = match mode {
             Mode::Normal => ("NORMAL", crate::solid(theme.ansi[4])),
             Mode::Insert => ("INSERT", crate::solid(theme.ansi[2])),
             Mode::Visual => ("VISUAL", crate::solid(theme.ansi[3])),
         };
-        let place = match (&self.overlay, &self.searching, self.form.is_some()) {
+        let place = match (&self.nav.overlay, &self.nav.searching, self.form.is_some()) {
             (Some(Overlay::Help), _, _) => "all keys".to_owned(),
             (Some(Overlay::Files { .. }), _, _) => "files".to_owned(),
             (Some(Overlay::Preview { name, .. }), _, _) => name.clone(),
             (Some(Overlay::Confirm { .. }), _, _) => "confirm".to_owned(),
             (None, _, true) => "add a mailbox".to_owned(),
             (None, Some(_), false) if self.typing_search() => "search".to_owned(),
-            (None, _, false) => format!("[{}] {}", self.zone.number(), self.zone.name()),
+            (None, _, false) => format!("[{}] {}", self.nav.zone.number(), zone_name(self.nav.zone)),
         };
         let hints: Vec<(&str, &str)> = self.hints();
         // The search, while it is typed and while it keeps the list to what it found; typed here.
         let typing = self.typing_search();
-        let search = self.searching.as_ref().filter(|text| typing || !text.is_empty()).map(|text| {
+        let search = self.nav.searching.as_ref().filter(|text| typing || !text.is_empty()).map(|text| {
             let composing = if typing { self.composing.as_str() } else { "" };
             let shown = SharedString::from(format!("/ {text}{composing}"));
             let field = div().relative().min_w(px(120.)).text_color(colors.ink);
@@ -695,8 +442,8 @@ impl MailView {
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
-        if self.overlay.is_some() {
-            return match self.overlay {
+        if self.nav.overlay.is_some() {
+            return match self.nav.overlay {
                 Some(Overlay::Files { .. }) => {
                     vec![("j/k", "choose"), ("Enter", "open"), ("s", "save"), ("p", "preview"), ("Esc", "close")]
                 }
@@ -710,12 +457,12 @@ impl MailView {
         if self.typing_search() {
             return vec![("Enter", "done"), ("Esc", "clear")];
         }
-        match (self.mode, self.zone) {
+        match (self.nav.mode, self.nav.zone) {
             (Mode::Insert, _) => {
                 vec![("Tab", "next part"), ("↑/↓", "choose a person"), ("Ctrl+Enter", "send"), ("Esc", "NORMAL")]
             }
             (Mode::Visual, _) => vec![("h/l w/b j/k", "select"), ("y", "copy"), (">", "quote"), ("Esc", "out")],
-            (Mode::Normal, Zone::Mailboxes) => {
+            (Mode::Normal, Zone::Side) => {
                 vec![
                     ("j/k", "choose"),
                     ("Enter", "show"),
@@ -753,7 +500,7 @@ impl MailView {
 
     /// What is over the mail, when something is.
     pub(super) fn overlay_card(&self) -> Option<gpui::AnyElement> {
-        let overlay = self.overlay.as_ref()?;
+        let overlay = self.nav.overlay.as_ref()?;
         let colors = self.colors();
         let theme = &self.settings.theme;
         // A definite width (GPUI measures words that wrap on one line otherwise): the window's share, up to a
@@ -940,64 +687,9 @@ fn free_name(folder: &std::path::Path, name: &str) -> Option<PathBuf> {
         .find(|candidate| !candidate.exists())
 }
 
-/// Where a list scrolled to `y` (0 at the top, down to `-most`) is after half a page `view` high.
-fn half_page(y: f32, view: f32, most: f32, way: Direction) -> f32 {
-    let half = view / 2.;
-    let next = match way {
-        Direction::Forward => y - half,
-        Direction::Back => y + half,
-    };
-    next.clamp(-most.max(0.), 0.)
-}
-
-/// The start of the next word (or the one before), as `w` and `b` move.
-fn word_step(chars: &[char], at: usize, way: Direction) -> usize {
-    let word = |c: char| {
-        c.is_alphanumeric() && !('\u{3000}'..='\u{303f}').contains(&c) && !('\u{ff00}'..='\u{ffef}').contains(&c)
-    };
-    let last = chars.len().saturating_sub(1);
-    let mut i = at;
-    let start = chars.get(at).copied().is_some_and(word);
-    loop {
-        let next = match way {
-            Direction::Forward if i < last => i + 1,
-            Direction::Back if i > 0 => i - 1,
-            _ => return i,
-        };
-        i = next;
-        if chars.get(i).copied().is_some_and(word) != start {
-            return i;
-        }
-    }
-}
-
-/// The same column a line down (or up).
-fn line_step(chars: &[char], at: usize, way: Direction) -> usize {
-    let starts: Vec<usize> =
-        std::iter::once(0).chain(chars.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i + 1)).collect();
-    let line = starts.iter().rposition(|start| *start <= at).unwrap_or(0);
-    let column = at - starts[line];
-    let next = match way {
-        Direction::Forward if line + 1 < starts.len() => line + 1,
-        Direction::Back if line > 0 => line - 1,
-        _ => return at,
-    };
-    let end = starts.get(next + 1).map_or(chars.len(), |start| start - 1);
-    (starts[next] + column).min(end.saturating_sub(1).max(starts[next]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn half_a_page_down_and_up_stays_within_the_conversation() {
-        assert!((half_page(0., 600., 2000., Direction::Forward) + 300.).abs() < 0.01, "down half a page");
-        assert!((half_page(-300., 600., 2000., Direction::Back)).abs() < 0.01, "and up again");
-        assert!((half_page(-1900., 600., 2000., Direction::Forward) + 2000.).abs() < 0.01, "never past the end");
-        assert!((half_page(-100., 600., 2000., Direction::Back)).abs() < 0.01, "never above the top");
-        assert!((half_page(0., 600., 0., Direction::Forward)).abs() < 0.01, "nothing to scroll: stays");
-    }
 
     #[test]
     fn an_overlay_is_as_wide_as_the_window_allows_up_to_what_reads_well() {
@@ -1026,21 +718,5 @@ mod tests {
         );
         assert_eq!(free_name(&folder, ""), Some(folder.join("attachment")), "no name: still a file");
         std::fs::remove_dir_all(&folder).expect("cleaned");
-    }
-
-    #[test]
-    fn zones_turn_round_and_a_selection_is_bytes_of_its_text() {
-        assert_eq!(Zone::Compose.turned(1), Zone::Mailboxes);
-        assert_eq!(Zone::Mailboxes.turned(-1), Zone::Compose);
-        assert_eq!(Zone::List.number(), 2);
-        let text = "周四 10 点";
-        let visual = Visual { mail: 0, anchor: 3, caret: 0 };
-        assert_eq!(&text[visual.bytes(text)], "周四 1");
-        let chars: Vec<char> = "可以，周四\nok then".chars().collect();
-        assert_eq!(line_step(&chars, 1, Direction::Forward), 7, "a line down, the same column");
-        assert_eq!(line_step(&chars, 7, Direction::Back), 1);
-        let words: Vec<char> = "hello big world".chars().collect();
-        assert_eq!(word_step(&words, 0, Direction::Forward), 5);
-        assert_eq!(word_step(&words, 6, Direction::Back), 5);
     }
 }
