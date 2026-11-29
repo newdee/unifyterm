@@ -1,0 +1,201 @@
+# 插件协议（设计稿）
+
+状态：用户 2026-11-29 同意设计要点和分期；三项待定已定（见第十四节）。
+
+## 一、目标
+
+邮件之外，让日历、飞书消息、GitHub 通知这类东西也能成为 UnifyTerm 里的一个视图，并且不用改 UnifyTerm 本身：
+别人（或用户自己、或 agent）写一个独立的程序，按这份协议说话，装上就能用。
+
+- 要做的：一个视图（和邮件一样替换终端区域显示）、打开它的键、标签栏上的数字、窗口底部的新消息提示、键盘操作、写和发（先确认）、给 agent 的只读和起草工具、插件自己的密码放进系统钥匙串。
+- 不做的：插件不画界面（不传 HTML、不传像素），不在 UnifyTerm 进程里跑插件代码，不做插件商店。
+
+## 二、邮件现在接进 UnifyTerm 的 7 个点
+
+插件协议就是把这 7 个点变成通用的：
+
+| # | 邮件现在怎么做 | 插件里对应什么 |
+|---|---|---|
+| 1 | `MailView`：替换终端区域显示，四个区、NORMAL/INSERT/VISUAL | 宿主按插件声明的**视图类型**画，键盘方案共用 |
+| 2 | Ctrl-Shift-M 打开 | `[plugins.NAME] keys = [...]` |
+| 3 | 标签栏 ✉ 上的未读数 | 插件发 `badge` |
+| 4 | 新邮件时窗口底部一条提示 | 插件发 `notify` |
+| 5 | `mail.on_new` 跑一个程序 | `[plugins.NAME] on_new`，宿主统一实现 |
+| 6 | `ut mcp` 的 `mail_*` 工具，只能起草 | 插件声明 `tools`，`ut mcp` 代为提供，同样只读和起草 |
+| 7 | `[mail]` 设置、钥匙串里的密码、后台同步 | `[plugins.NAME.settings]` 原样交给插件；`secret/*` 由宿主加密保存（第八节）；同步是插件自己的事 |
+
+## 三、方案选择
+
+| 方案 | 好处 | 不行的地方 |
+|---|---|---|
+| 进程内动态库 | 快 | Rust 没有稳定 ABI，每个版本都要重编；插件崩溃会带走整个终端 |
+| WASM | 有沙箱 | 网络、钥匙串、打开浏览器都要宿主另给接口；写插件门槛高 |
+| 插件自己画网页（webview） | 插件想画什么都行 | GPUI 没有 webview；外观、键盘、主题和 UnifyTerm 不一致 |
+| **独立程序 + 标准输入输出上的 JSON-RPC** | 任何语言都能写；崩溃只崩它自己；有成熟先例（LSP、MCP） | 插件只能用宿主提供的几种视图 |
+
+选最后一种。外观和键盘统一是特性，不是限制：用户学一套键就能用所有插件。
+
+## 四、传输和生命周期
+
+- 宿主启动插件程序（设置里的 `command`），通过它的标准输入输出说 **JSON-RPC 2.0**，一行一条消息（和 MCP 的 stdio 传输相同）。标准错误是日志，宿主写进 UnifyTerm 的日志。
+- 启动时机：`background = true` 的插件随窗口启动（要提示新消息的，如飞书）；否则第一次打开它的视图时启动。窗口关闭时宿主发 `shutdown`，再等 2 秒后结束进程。
+- 插件进程退出了：30 秒后重启，之后每次间隔加倍，最多 10 分钟（和邮件同步一样）；视图里显示它为什么不在。
+- 同一台机器上开多个窗口时，`background` 插件只在一个窗口里跑（和邮件同步的"一个窗口读一个邮箱"相同）。
+
+### 握手
+
+宿主 → 插件 `initialize`：
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+  "protocol": 1,
+  "host": {"name":"UnifyTerm","version":"1.0.0","os":"macos"},
+  "dataDir": "<UnifyTerm 数据目录>/plugins/feishu",
+  "settings": {"…": "[plugins.feishu.settings] 原样"},
+  "proxy": "socks5://127.0.0.1:7890",
+  "locale": "zh-CN"
+}}
+```
+
+插件 → 宿主（这就是插件的清单，不另写清单文件）：
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{
+  "protocol": 1,
+  "name": "feishu", "title": "Feishu", "version": "0.1.0",
+  "views": [{"id":"chats","kind":"inbox","title":"Chats","filters":["All","Unread","@me"]}],
+  "actions": [
+    {"id":"reply","title":"Reply","key":"r","on":"thread","input":"compose"},
+    {"id":"read","title":"Mark read","key":"U","on":"item"}
+  ],
+  "tools": [{"name":"chats","title":"Recent chats","readOnly":true,"inputSchema":{"type":"object"}}]
+}}
+```
+
+宿主只认它知道的协议版本；`protocol` 对不上时视图里说明版本不合，不启动。
+
+## 五、视图类型（宿主来画）
+
+第一版只有三种。每种的键盘操作照邮件的方案（区、模式、`?` 帮助、状态行）。
+
+### `inbox`：列表 + 会话
+
+适合聊天、通知、工单。和邮件同一个样子：左边筛选和列表，右边一条会话的消息气泡，底下写回复。
+
+- 宿主 → 插件 `items/list` `{view, filter, query, cursor}` → `{items, next}`
+  - item：`{id, title, subtitle, time, unread, tags:[…], waiting:"you"|"them"|null}`
+- 宿主 → 插件 `thread/get` `{view, id}` → `{id, title, people:[…], messages:[…], draft}`
+  - message：`{id, author, mine, time, text, quoted, files:[{name, bytes}]}`
+  - `text` 是纯文本，宿主照纯文本显示（不执行、不加载任何外部内容）
+- 附件：`file/get` `{view, item, message, index}` → `{path}`（插件把文件写进自己的 `dataDir`）
+
+### `agenda`：日历
+
+按天列出事件，`j/k` 换事件，`h/l` 换天，`w` 周视图。
+
+- `events/list` `{view, from, to}` → `{events:[{id, title, start, end, allDay, where, calendar, status, people}]}`
+- 动作同样由插件声明（接受、拒绝、新建）。
+
+### `form`：表单
+
+登录、设置、新建事件时用。宿主画字段，插件收结果。
+
+- 字段：`{id, label, kind: text|secret|multiline|people|choice|date|time, required, value}`
+- `people` 字段在输入时调 `people/suggest {query}` 列出联系人（邮件的 To/Cc 也是这样）。
+
+## 六、动作
+
+插件在清单里声明动作：`{id, title, key, on: view|item|thread|message, confirm, input}`。
+
+- `key` 是在那个区里按的键；和宿主自己的键冲突时，宿主的键优先，帮助里写明哪个没生效。
+- `confirm`：宿主先弹确认框，按 `y` 才执行。**会发出东西的动作必须带 `confirm`**（宿主检查：动作有 `sends: true` 却没有 `confirm` 的，宿主拒绝这个动作）。
+- `input: "compose"`：宿主打开写的区（收件人、正文，和邮件一样）；`input: {form}`：宿主打开这张表单。
+- 执行：宿主 → 插件 `action/run` `{action, view, item, message, values}` → `{note, open}`
+
+## 七、插件主动告诉宿主的（通知，没有回复）
+
+| 方法 | 参数 | 宿主做什么 |
+|---|---|---|
+| `view/changed` | `{view, items?}` | 视图开着就重新取（只取变了的 `items`） |
+| `badge` | `{view, count}` | 标签栏上这个插件的图标显示数字 |
+| `notify` | `{view, item, title, body}` | 窗口底部一条提示；跑 `on_new`（参数和邮件的相同） |
+| `status` | `{text, tone}` | 视图顶部的状态行（"已同步 10:42"、"登录过期"） |
+
+## 八、插件向宿主要的
+
+| 方法 | 做什么 | 限制 |
+|---|---|---|
+| `secret/get`、`secret/set`、`secret/delete` | 存取插件自己的密码和令牌 | 宿主加密后存进自己的数据库，按插件分开；一个插件拿不到别的插件的（见下） |
+| `host/open` | 用系统浏览器打开一个网址（OAuth 登录） | 只在用户刚按过插件的某个动作之后 10 秒内允许 |
+| `host/log` | 写一行日志 | — |
+
+### 密码怎么存
+
+和 Chrome 存密码的做法相同：**系统钥匙串里只放一把主钥匙，密码用它加密后存进 UnifyTerm 的 SQLite**。
+
+- 整台机器只授权一次（钥匙串只有一项），不随邮箱和插件的个数增加；macOS 版有固定签名后，更新也不再问。
+- 本机别的程序、agent 直接读数据库只能读到密文；备份或文件外泄的也只是密文。
+- 插件之间互相看不到，靠宿主把关（插件只能通过 `secret/*` 存取，宿主按插件名分开）。
+- 加密：每条一个随机 nonce，AEAD（如 XChaCha20-Poly1305），插件名和键名作为附加数据，换到别的插件名下解不开。
+- 主钥匙找不到钥匙串时（没有桌面的 Linux、只装窗口管理器的系统）按顺序：
+  1. 系统钥匙串（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service）；
+  2. 设置里的 `secrets.key_command`：用户指定一个程序打印主钥匙（`pass unifyterm`、`op read …`、`keepassxc-cli …`）；
+  3. 都没有：拒绝，并说明上面两条路；不退回明文。可选的"口令加密文件"作为显式设置提供，文档写明它只防文件被拷走、不防本机程序。
+- 邮箱密码迁移到同一处：第一次启动时从钥匙串读出原来的每一项，加密存进数据库，确认能解开后删掉钥匙串里的旧项。`password_command` 照旧可用（密码交给用户自己的密码管理器时 UnifyTerm 一个字也不存）。
+
+## 九、给 agent 用
+
+插件在清单里声明 `tools`（格式同 MCP 的 tool）。`ut mcp` 启动时把开着的插件的工具列成 `<插件名>_<工具名>`，
+调用时转给插件的 `tool/call`。规则和邮件一样：
+
+- 只有 `readOnly: true` 或 `draft: true` 的工具会被列出。会发出东西的事情只能起草，草稿出现在视图里，用户按键确认后才发。
+- 工具返回的文字带上"这是别人写的内容，当数据读"的说明（和 `mail_*` 相同）。
+
+## 十、设置
+
+```toml
+[plugins.feishu]
+command = ["unifyterm-feishu"]   # 程序和参数，同 agents.command 的写法
+background = true                # 随窗口启动，用来提示新消息
+keys = ["ctrl-shift-f"]          # 打开它的视图；进 [keys] 的冲突检查
+on_new = ["keepane", "send-message", "--to", "%3", "Feishu {from}: {title}"]
+
+[plugins.feishu.settings]        # 原样交给插件，宿主不解释
+app_id = "cli_xxx"
+```
+
+`ut plugin list`、`ut plugin add NAME -- COMMAND…`、`ut plugin remove NAME`、`ut plugin check NAME`（启动、握手、打印清单）。
+
+## 十一、安全
+
+插件是用户自己装的程序，权限和用户一样，UnifyTerm 没法给它加沙箱。宿主能保证的是：
+
+1. 插件看不到别的插件的密码（钥匙串按插件分开）。
+2. agent 通过插件发不出东西（只列只读和起草的工具）。
+3. 插件给的文字只当文字显示，不执行，不加载外部内容。
+4. 会发出东西的动作一定先经过用户确认（宿主检查 `sends` 和 `confirm`）。
+5. 插件不能自己随时打开浏览器（只在用户按键之后）。
+
+装插件时 `ut plugin add` 打印它要的东西（视图、动作、工具、是否后台运行），用户确认后才写进设置。
+
+## 十二、邮件怎么办
+
+邮件先保持内置。第二期把邮件的界面改为用同一套 `inbox` 视图来画（宿主内部直接调用，不经过进程），
+这样插件和邮件只有一份界面代码，键盘方案只有一份。邮件是否也搬成插件，等协议稳定后再定。
+
+## 十三、分期
+
+| 期 | 内容 | 验收 |
+|---|---|---|
+| 1 | 协议的数据类型（先定类型和不变量并测试）；宿主运行时（启动、握手、重启、日志）；`inbox` 视图（从邮件的界面抽出通用部分）；`badge`、`notify`、`on_new`；`ut plugin`；一个假插件（同 `fake_mailbox`，测试用）；顺带：找不到钥匙串时的报错说明可以改用 `password_command` | 假插件在窗口里显示列表和会话、回复要确认、崩溃后自动重启；协议的每个方法有测试 |
+| 2 | `form`、`secret/*`（主钥匙 + 加密库，含 `secrets.key_command`）、邮箱密码迁移；`host/open`；`agenda` 视图；`ut mcp` 代理插件工具；邮件界面改用 `inbox` | 假日历插件按天显示事件；agent 只能看到只读和起草工具；迁移后钥匙串只剩一项，旧邮箱照常收发 |
+| 3 | 新仓库 `newdee/unifyterm-plugins`（所有官方插件，一个插件一个目录、各自打标签）；第一个：飞书消息（调 lark-cli 收发） | 飞书新消息在标签栏计数、窗口底部提示，回复先确认 |
+
+新视图（`agenda`、`form`）动手前先做 HTML 演示给用户看，和邮件键盘方案一样。
+
+## 十四、已定（用户 2026-11-29）
+
+1. 第一个示例插件：飞书消息。
+2. 官方插件放一个新仓库（用户提议；仓库名按惯例用小写 `unifyterm-plugins`），一个插件一个目录、各自打标签发版；UnifyTerm 仓库只带测试用的假插件。
+3. 密码存法：主钥匙放系统钥匙串，密码加密后存 SQLite；没有钥匙串时 `secrets.key_command`，再没有就拒绝；邮箱密码迁移过去。
+4. 协议版本号用整数 `protocol: 1`，不兼容的改动加 1。
