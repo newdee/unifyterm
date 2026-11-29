@@ -88,6 +88,7 @@
   - message：`{id, author, mine, time, text, quoted, files:[{name, bytes}]}`
   - `text` 是纯文本，宿主照纯文本显示（不执行、不加载任何外部内容）
 - 附件：`file/get` `{view, item, message, index}` → `{path}`（插件把文件写进自己的 `dataDir`）
+- 已读：`thread/get` 就是"用户打开看了这条"。标不标已读、何时标，由插件决定（聊天通常打开即读）；未读数变了，插件发 `badge` 和 `view/changed`。UnifyTerm 不另发"标已读"。
 
 ### `agenda`：日历
 
