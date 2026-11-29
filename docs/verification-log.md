@@ -1,5 +1,20 @@
 # 验收记录
 
+## 2026-11-30 · 插件第一期的顺带项：没有钥匙串时说明怎么办（未发版）
+
+- `crates/mail/src/secret.rs`：钥匙串根本用不了（`PlatformFailure`、`NoStorageAccess`，比如没有桌面的 Linux、钥匙串锁着）时，报错后面加一句："without one, give the mailbox a password_command: a program that prints the password (pass, op, keepassxc-cli)"。其他错误照旧。
+- 取、存、删三处原来各自拼报错，收成一个 `keychain()`。`password()` 里读钥匙串出错的说法拆成纯函数 `kept_error`，好测。
+- `oauth.rs` 的 7 处不动：存的是登录令牌，没有别的地方可以存，提示 `password_command` 是错的。
+
+验收（共 6 轮，第 4–6 轮连续干净）：
+
+1. 静态 + 测试（计数，干净 1）：clippy 0；mail、ut、unifyterm 372/0。
+2. 变异（计数，干净 2）：从不提示、总是提示、漏了"锁着"，3 个都被抓到。
+3. 静态一致性（有发现，不计数）：提示写的是 `mail.password_command`，但 `[mail.accounts.NAME]` 里设置名是 `password_command`，照着写会写错地方。改成"给这个邮箱设 `password_command`"。同时发现测试只测了 `keychain()`，没测 `password()` 是否用了它，拆出 `kept_error` 补测试。
+4. 静态 + 测试（计数，干净 1）：clippy 0；373/0；隐私 0。
+5. 变异（计数，干净 2）：5 个都被抓到，包括"`password()` 绕过 `keychain()`"和"没有条目时的原话丢了"。恢复后哈希一致。
+6. 原行为不变（计数，干净 3）：Windows 真实钥匙串，临时配置，一个不存在的邮箱，只读。`ut mail sync` 输出 "nobody: no password kept for …: run ut mail login"，和原来相同，没有多出提示。
+
 ## 2026-11-30 · 插件第一期·四（4d）：在插件的视图里写（未发版）
 
 - 写：插件带 `input: compose` 的动作（如 `r` 回复）在会话下面打开写的框。
