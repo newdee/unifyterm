@@ -105,7 +105,7 @@
 
 ## 六、动作
 
-插件在清单里声明动作：`{id, title, key, on: view|item|thread|message, confirm, input}`。
+插件在清单里声明动作：`{id, title, key, on: view|item|thread|message, views, sends, confirm, input}`（`views`：只在这几个视图里有，空则每个视图都有）。
 
 - `key` 是在那个区里按的键；和宿主自己的键冲突时，宿主的键优先，帮助里写明哪个没生效。
 - `confirm`：宿主先弹确认框，按 `y` 才执行。**会发出东西的动作必须带 `confirm`**（宿主检查：动作有 `sends: true` 却没有 `confirm` 的，宿主拒绝这个动作）。
@@ -120,6 +120,7 @@
 | `badge` | `{view, count}` | 标签栏上这个插件的图标显示数字 |
 | `notify` | `{view, item, title, body}` | 窗口底部一条提示；跑 `on_new`（参数和邮件的相同） |
 | `status` | `{text, tone}` | 视图顶部的状态行（"已同步 10:42"、"登录过期"） |
+| `host/log` | `{text}` | 写一行进 UnifyTerm 的日志 |
 
 ## 八、插件向宿主要的
 
@@ -127,7 +128,6 @@
 |---|---|---|
 | `secret/get`、`secret/set`、`secret/delete` | 存取插件自己的密码和令牌 | 宿主加密后存进自己的数据库，按插件分开；一个插件拿不到别的插件的（见下） |
 | `host/open` | 用系统浏览器打开一个网址（OAuth 登录） | 只在用户刚按过插件的某个动作之后 10 秒内允许 |
-| `host/log` | 写一行日志 | — |
 
 ### 密码怎么存
 

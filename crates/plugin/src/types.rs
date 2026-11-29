@@ -1,0 +1,319 @@
+//! The messages, as data. Field names on the wire are camelCase; a field a side does not know is
+//! passed over (a newer plugin may say more than this version reads).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
+
+/// A point in time: milliseconds since 1970, UTC.
+pub type Millis = i64;
+
+/// UnifyTerm's first message: who it is, and what the plugin has to work with.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeParams {
+    pub protocol: u32,
+    pub host: HostInfo,
+    /// The folder that is the plugin's own: what it keeps, the files it hands over.
+    pub data_dir: PathBuf,
+    /// `[plugins.NAME.settings]`, as the settings file has it.
+    #[serde(default)]
+    pub settings: serde_json::Value,
+    /// The proxy the settings name (`socks5://…`, `http://…`), if one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// The person's language, as `zh-CN`.
+    pub locale: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostInfo {
+    pub name: String,
+    pub version: String,
+    /// `windows`, `macos` or `linux`.
+    pub os: String,
+}
+
+/// `items/list`: a page of a view's list.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemsListParams {
+    pub view: String,
+    /// One of the view's filters; none: everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// What the person searches for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Where the page before ended (`next` of its answer); none: from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemsList {
+    pub items: Vec<Item>,
+    /// There is more: pass this as `cursor` for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// A row of a list: a chat, a notification, a ticket.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    pub time: Millis,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Whose turn it is, when the plugin knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Waiting {
+    /// The newest message is someone else's.
+    You,
+    /// The newest is the person's own.
+    Them,
+}
+
+/// `thread/get`: one item's messages.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGetParams {
+    pub view: String,
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub people: Vec<String>,
+    pub messages: Vec<Message>,
+    /// An answer the plugin (or an agent through it) has written and not sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub author: String,
+    /// The person's own message.
+    #[serde(default)]
+    pub mine: bool,
+    pub time: Millis,
+    /// Plain text: shown as it is, nothing in it is run or fetched.
+    pub text: String,
+    /// What it quotes, folded under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<String>,
+    #[serde(default)]
+    pub files: Vec<FileInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileInfo {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// `file/get`: a message's file, written by the plugin into its own folder.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileGetParams {
+    pub view: String,
+    pub item: String,
+    pub message: String,
+    pub index: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileGot {
+    pub path: PathBuf,
+}
+
+impl FileGot {
+    /// The file, if it is in the plugin's folder and there: UnifyTerm opens or copies only
+    /// files the plugin was given to write, not any path it names.
+    pub fn within(&self, data_dir: &Path) -> Result<PathBuf> {
+        let folder = data_dir.canonicalize().with_context(|| format!("the plugin's folder {}", data_dir.display()))?;
+        let file = self.path.canonicalize().with_context(|| format!("the file {}", self.path.display()))?;
+        if !file.starts_with(&folder) {
+            bail!("{} is not in the plugin's folder", self.path.display());
+        }
+        if !file.is_file() {
+            bail!("{} is not a file", self.path.display());
+        }
+        Ok(file)
+    }
+}
+
+/// `action/run`: an action the person chose (and confirmed, when it asks).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionRunParams {
+    pub action: String,
+    pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// What was written, for an action whose input is `compose`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<Compose>,
+}
+
+/// What the person wrote: the people it goes to, and the words.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Compose {
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub body: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionDone {
+    /// A line to show: what came of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// An item to show now (a chat just started).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<ItemRef>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemRef {
+    pub view: String,
+    pub item: String,
+}
+
+/// `badge`: the number by the plugin in the row of tabs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Badge {
+    pub view: String,
+    pub count: u32,
+}
+
+/// `notify`: something new, said at the window's foot (and to `on_new`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Notify {
+    pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// `view/changed`: what UnifyTerm shows of a view is old; read it again (only `items`, when given).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewChanged {
+    pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<String>>,
+}
+
+/// `status`: the line at the view's top ("synced 10:42", "signed out").
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub text: String,
+    #[serde(default)]
+    pub tone: Tone,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Fine,
+    Waiting,
+    Wrong,
+}
+
+/// `host/log`: a line for UnifyTerm's log.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Log {
+    pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_are_camel_case_and_what_is_absent_is_left_out() {
+        let params = InitializeParams {
+            protocol: crate::PROTOCOL,
+            host: HostInfo { name: "UnifyTerm".into(), version: "1.0.0".into(), os: "macos".into() },
+            data_dir: PathBuf::from("/data/plugins/feishu"),
+            settings: serde_json::json!({"app_id": "x"}),
+            proxy: None,
+            locale: "zh-CN".into(),
+        };
+        let json = serde_json::to_value(&params).expect("written");
+        assert_eq!(json["dataDir"], "/data/plugins/feishu", "camelCase on the wire");
+        assert!(json.get("proxy").is_none(), "no proxy: no field");
+        assert_eq!(serde_json::from_value::<InitializeParams>(json).expect("read back"), params);
+    }
+
+    #[test]
+    fn a_plugin_may_say_more_or_less_than_this_version_knows() {
+        // More: a field of a later version is passed over. Less: what has a default may be absent.
+        let item: Item = serde_json::from_str(r#"{"id":"c1","title":"Lin","time":5,"color":"red"}"#)
+            .expect("read with a field more");
+        assert_eq!((item.id.as_str(), item.unread, item.tags.len(), item.waiting), ("c1", false, 0, None));
+        let message: Message =
+            serde_json::from_str(r#"{"id":"m","author":"Lin","time":1,"text":"hi"}"#).expect("read with fields less");
+        assert!(!message.mine && message.files.is_empty() && message.quoted.is_none(), "defaults");
+        let status: Status = serde_json::from_str(r#"{"text":"synced"}"#).expect("no tone");
+        assert_eq!(status.tone, Tone::Fine);
+        assert_eq!(serde_json::to_string(&Waiting::You).expect("written"), r#""you""#);
+    }
+
+    #[test]
+    fn a_file_is_opened_only_from_the_plugin_s_own_folder() {
+        let root = tempfile::tempdir().expect("a folder");
+        let data = root.path().join("plugin");
+        std::fs::create_dir_all(&data).expect("its folder");
+        let inside = data.join("a.txt");
+        std::fs::write(&inside, b"x").expect("written");
+        let outside = root.path().join("secret.txt");
+        std::fs::write(&outside, b"x").expect("written");
+        assert!(FileGot { path: inside }.within(&data).is_ok(), "its own file");
+        assert!(FileGot { path: outside }.within(&data).is_err(), "a file elsewhere is refused");
+        let climbing = data.join("..").join("secret.txt");
+        assert!(FileGot { path: climbing }.within(&data).is_err(), "nor by .. out of the folder");
+        assert!(FileGot { path: data.join("none.txt") }.within(&data).is_err(), "nor one that is not there");
+        assert!(FileGot { path: data.clone() }.within(&data).is_err(), "nor the folder itself");
+    }
+}

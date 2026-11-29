@@ -1,5 +1,20 @@
 # 验收记录
 
+## 2026-11-29 · 插件第一期·一：协议的数据类型（未发版）
+
+用户同意 `docs/plan-plugins.md` 的设计和分期后："开始吧"。按"先写数据结构"：新 crate `unifyterm-plugin`，只有协议本身，没有界面和进程管理。
+
+- `types.rs`：第一期用到的消息（initialize、items/list、thread/get、file/get、action/run 的参数和回答；badge、notify、view/changed、status、host/log）。字段 camelCase；对方多给的字段跳过、少给的有默认值（新旧版本互通）。`FileGot::within`：只认插件自己文件夹里存在的文件（`..` 走出去、文件夹本身、不存在的都拒绝）。
+- `manifest.rs`：插件的清单和规则。整个不用：协议版本不对、名字不是小写字母数字和 `-`（≤32，它要当设置表名和密码分区）、两个视图同 id。只去掉那一项并说明：不认识的视图类型、会发出东西却不问的动作（`sends` 没有 `confirm`，空白的也算）、重复的动作 id、不是一个键的 key、指向不存在视图的动作、名字不合规或重复的工具。给 agent 的工具只有 `readOnly` 或 `draft` 的。
+- `wire.rs`：JSON-RPC 2.0 一行一条；`Call` 把方法名、参数、回答绑成一个类型；`decode` 认出请求、通知、回答，非法的行报错并带前 120 个字符；一行最多 8 MiB；CR LF 结尾也能读。
+- 设计稿同步：动作多了 `views` 字段；`host/log` 是通知不是请求。
+
+验收（连续三轮干净）：
+
+1. 变异：5 个都被测试抓到（会发出东西不问也放行、任何协议版本都收、文件夹外的文件也认、不限行长、所有工具都给 agent），文件按字节还原。
+2. 边界 + 静态：fmt、workspace clippy 0；临时探测：空行和空白行报错、1000 个三字节字符的长行能读、坏行的摘录在字符边界截断并带"…"、没有视图的清单可用；探测已删除、文件还原。测试 9 通过。
+3. 可复现：测试连跑 3 次结果一致（9 项）；同一请求在两次运行里各编码 3 次逐字节相同（键按字母序：`{"id":1,"jsonrpc":"2.0","method":"items/list","params":{"cursor":"c","filter":"Unread","view":"chats"}}`）。
+
 ## 2026-11-29 · 0.9.7：macOS 版用 Developer ID 签名
 
 发布：CI 全绿（159d2b5）；标签 `v0.9.7`；release 13m19s（02:34:55–02:48:14），18 个文件后发布。macOS 两个任务的日志："UnifyTerm.app: valid on disk"、"satisfies its Designated Requirement"、"no notarizing account: signed only"；aarch64 任务签名后运行 `UnifyTerm 0.9.7 (159d2b5)`、`ut 0.9.7 (159d2b5, 114 commands)`。在用户的 Mac 上（自己的 pane、临时目录，下载 61594306 字节、哈希 OK）：单独的 `unifyterm`、`ut` 和 `.app` 都是 Developer ID Application 签名、三级 Authority、带时间戳、Runtime Version 26.5.0、`codesign --verify --strict` 通过；designated requirement 是 `identifier "io.github.newdee.unifyterm" and anchor apple generic … and certificate leaf[subject.OU] = <Team ID>`（不再含构建哈希）；单独的程序在 Mac 上直接运行正常（没有 smep 那种 AMFI 杀进程）。两次验证因为下载慢被我提前关了 pane，留下 1 个临时目录，已找出删除。Release 正文写了改动；formula 3/3、Scoop 1/1、仓库清单哈希一致；线上 index 0.9.7，"not notarized" 一句在线。

@@ -1,0 +1,19 @@
+[package]
+name = "unifyterm-plugin"
+description = "UnifyTerm's plugin protocol: what a plugin program and UnifyTerm say to each other (JSON-RPC 2.0, one message a line, on the plugin's standard input and output)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

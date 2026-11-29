@@ -1,0 +1,282 @@
+//! The lines on the wire: JSON-RPC 2.0, one message a line (as MCP's stdio transport). UnifyTerm
+//! asks with [`request`], the plugin answers with [`response`] or [`error_response`]; each side
+//! reads a line with [`decode`]. A call's method, what it takes and what it gives are one type
+//! ([`Call`]), so a method is never sent with another's parameters.
+
+use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::manifest::Manifest;
+use crate::types::{
+    ActionDone, ActionRunParams, Badge, FileGetParams, FileGot, InitializeParams, ItemsList, ItemsListParams, Log,
+    Notify, Status, Thread, ThreadGetParams, ViewChanged,
+};
+
+/// The longest line read: a plugin that sends more is not believed (and memory not spent on it).
+pub const LINE_MOST: usize = 8 * 1024 * 1024;
+
+/// JSON-RPC's codes for a request the other side cannot take.
+pub const PARSE_ERROR: i64 = -32700;
+pub const METHOD_NOT_FOUND: i64 = -32601;
+pub const INVALID_PARAMS: i64 = -32602;
+
+/// A method UnifyTerm calls on a plugin: its name, what it takes, what it gives.
+pub trait Call {
+    const METHOD: &'static str;
+    type Params: Serialize + DeserializeOwned;
+    type Answer: Serialize + DeserializeOwned;
+}
+
+/// The handshake: UnifyTerm says who it is, the plugin what it offers.
+#[derive(Debug)]
+pub struct Initialize;
+impl Call for Initialize {
+    const METHOD: &'static str = "initialize";
+    type Params = InitializeParams;
+    type Answer = Manifest;
+}
+
+#[derive(Debug)]
+pub struct ListItems;
+impl Call for ListItems {
+    const METHOD: &'static str = "items/list";
+    type Params = ItemsListParams;
+    type Answer = ItemsList;
+}
+
+#[derive(Debug)]
+pub struct GetThread;
+impl Call for GetThread {
+    const METHOD: &'static str = "thread/get";
+    type Params = ThreadGetParams;
+    type Answer = Thread;
+}
+
+#[derive(Debug)]
+pub struct GetFile;
+impl Call for GetFile {
+    const METHOD: &'static str = "file/get";
+    type Params = FileGetParams;
+    type Answer = FileGot;
+}
+
+#[derive(Debug)]
+pub struct RunAction;
+impl Call for RunAction {
+    const METHOD: &'static str = "action/run";
+    type Params = ActionRunParams;
+    type Answer = ActionDone;
+}
+
+/// The window is closing: the plugin ends after answering.
+#[derive(Debug)]
+pub struct Shutdown;
+impl Call for Shutdown {
+    const METHOD: &'static str = "shutdown";
+    type Params = ();
+    type Answer = ();
+}
+
+/// An error a side answers with.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+/// A line read, as what it is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Incoming {
+    /// The other side asks; `id` goes back in the answer as it came.
+    Request { id: Value, method: String, params: Value },
+    /// The other side says something and wants no answer.
+    Notification { method: String, params: Value },
+    /// An answer to a request of ours (whose ids are numbers).
+    Response { id: u64, outcome: std::result::Result<Value, RpcError> },
+}
+
+/// What a plugin says without being asked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    Badge(Badge),
+    Notify(Notify),
+    ViewChanged(ViewChanged),
+    Status(Status),
+    Log(Log),
+    /// A notification this version does not know: passed over.
+    Unknown(String),
+}
+
+impl Notice {
+    /// The notice a notification is.
+    pub fn parse(method: &str, params: Value) -> Result<Self> {
+        let read = |what: &str| format!("the plugin's {what}");
+        Ok(match method {
+            "badge" => Self::Badge(serde_json::from_value(params).with_context(|| read("badge"))?),
+            "notify" => Self::Notify(serde_json::from_value(params).with_context(|| read("notify"))?),
+            "view/changed" => Self::ViewChanged(serde_json::from_value(params).with_context(|| read("view/changed"))?),
+            "status" => Self::Status(serde_json::from_value(params).with_context(|| read("status"))?),
+            "host/log" => Self::Log(serde_json::from_value(params).with_context(|| read("host/log"))?),
+            other => Self::Unknown(other.to_owned()),
+        })
+    }
+
+    /// The method and parameters of this notice, as a plugin sends it.
+    pub fn line(&self) -> Result<String> {
+        match self {
+            Self::Badge(badge) => notification("badge", badge),
+            Self::Notify(notify) => notification("notify", notify),
+            Self::ViewChanged(changed) => notification("view/changed", changed),
+            Self::Status(status) => notification("status", status),
+            Self::Log(log) => notification("host/log", log),
+            Self::Unknown(method) => bail!("no notification of the method {method:?} to send"),
+        }
+    }
+}
+
+/// The line asking `C` with `params`, numbered `id`.
+pub fn request<C: Call>(id: u64, params: &C::Params) -> Result<String> {
+    line(&serde_json::json!({"jsonrpc": "2.0", "id": id, "method": C::METHOD, "params": params}))
+}
+
+/// The line of a notification.
+pub fn notification(method: &str, params: &impl Serialize) -> Result<String> {
+    line(&serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params}))
+}
+
+/// The line answering the request `id` with `result`.
+pub fn response(id: &Value, result: &impl Serialize) -> Result<String> {
+    line(&serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+/// The line answering the request `id` with an error.
+pub fn error_response(id: &Value, code: i64, message: &str) -> Result<String> {
+    line(&serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
+}
+
+/// What a call's answer says, read as `C` gives it.
+pub fn answer<C: Call>(result: Value) -> Result<C::Answer> {
+    serde_json::from_value(result).with_context(|| format!("the plugin's answer to {}", C::METHOD))
+}
+
+/// One message, compact: JSON writes a line break inside a string as `\n`, so it is one line.
+fn line(message: &Value) -> Result<String> {
+    serde_json::to_string(message).context("a message to the plugin")
+}
+
+/// The message on a line (its line break taken off).
+pub fn decode(line: &str) -> Result<Incoming> {
+    if line.len() > LINE_MOST {
+        bail!("a line of {} bytes: more than the {LINE_MOST} read", line.len());
+    }
+    let mut message: serde_json::Map<String, Value> = serde_json::from_str(line.trim_end_matches(['\r', '\n']))
+        .with_context(|| format!("not a JSON message: {}", excerpt(line)))?;
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        bail!("not JSON-RPC 2.0: {}", excerpt(line));
+    }
+    let id = message.remove("id");
+    let method = message.remove("method");
+    let params = message.remove("params").unwrap_or(Value::Null);
+    match (id, method) {
+        (Some(id), Some(Value::String(method))) => Ok(Incoming::Request { id, method, params }),
+        (None, Some(Value::String(method))) => Ok(Incoming::Notification { method, params }),
+        (Some(id), None) => {
+            let id = id.as_u64().with_context(|| format!("an answer to no request of ours: {}", excerpt(line)))?;
+            let outcome = match (message.remove("result"), message.remove("error")) {
+                (Some(result), None) => Ok(result),
+                (None, Some(error)) => Err(serde_json::from_value(error).context("the answer's error")?),
+                _ => bail!("an answer with both a result and an error, or neither: {}", excerpt(line)),
+            };
+            Ok(Incoming::Response { id, outcome })
+        }
+        _ => bail!("neither a request, a notification nor an answer: {}", excerpt(line)),
+    }
+}
+
+/// The start of a line, for a message that says what was wrong with it.
+fn excerpt(line: &str) -> String {
+    const SHOWN: usize = 120;
+    let start: String = line.chars().take(SHOWN).collect();
+    if start.len() < line.len() { format!("{start}…") } else { start }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Tone;
+
+    #[test]
+    fn a_request_is_one_line_and_its_answer_reads_back_as_the_call_gives_it() {
+        let params = ThreadGetParams { view: "chats".into(), id: "two\nlines".into() };
+        let asked = request::<GetThread>(7, &params).expect("written");
+        assert!(!asked.contains('\n'), "one line, a line break in a string notwithstanding");
+        let Incoming::Request { id, method, params: read } = decode(&asked).expect("read") else { panic!("a request") };
+        assert_eq!((id.as_u64(), method.as_str()), (Some(7), "thread/get"));
+        assert_eq!(serde_json::from_value::<ThreadGetParams>(read).expect("its params"), params);
+
+        let thread = Thread { id: "c1".into(), title: "Lin".into(), ..Thread::default() };
+        let answered = response(&id, &thread).expect("written");
+        let Incoming::Response { id: 7, outcome: Ok(result) } = decode(&answered).expect("read") else {
+            panic!("an answer to 7: {answered}")
+        };
+        assert_eq!(answer::<GetThread>(result).expect("a thread"), thread);
+        let ended = decode(&response(&Value::from(8), &()).expect("written")).expect("read");
+        assert_eq!(ended, Incoming::Response { id: 8, outcome: Ok(Value::Null) }, "shutdown's answer is null");
+    }
+
+    #[test]
+    fn an_error_answer_and_the_notices_read_as_what_they_are() {
+        let refused = error_response(&Value::from(3), METHOD_NOT_FOUND, "no such method").expect("written");
+        let Incoming::Response { id: 3, outcome: Err(error) } = decode(&refused).expect("read") else {
+            panic!("an error answer")
+        };
+        assert_eq!(error.code, METHOD_NOT_FOUND);
+        let notices = [
+            Notice::Badge(Badge { view: "chats".into(), count: 3 }),
+            Notice::Notify(Notify {
+                view: "chats".into(),
+                item: Some("c1".into()),
+                title: "Lin".into(),
+                body: "hi".into(),
+            }),
+            Notice::ViewChanged(ViewChanged { view: "chats".into(), items: Some(vec!["c1".into()]) }),
+            Notice::Status(Status { text: "synced".into(), tone: Tone::Waiting }),
+            Notice::Log(Log { text: "started".into() }),
+        ];
+        for notice in notices {
+            let Incoming::Notification { method, params } = decode(&notice.line().expect("written")).expect("read")
+            else {
+                panic!("a notification")
+            };
+            assert_eq!(Notice::parse(&method, params).expect("parsed"), notice);
+        }
+        assert_eq!(
+            Notice::parse("later/thing", Value::Null).expect("passed over"),
+            Notice::Unknown("later/thing".into())
+        );
+        assert!(Notice::parse("badge", serde_json::json!({"view": "chats"})).is_err(), "a badge without its count");
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_message_is_an_error_and_says_so() {
+        for (line, says) in [
+            ("{not json", "not a JSON message"),
+            (r#"{"id":1,"result":null}"#, "not JSON-RPC 2.0"),
+            (r#"{"jsonrpc":"1.0","id":1,"result":null}"#, "not JSON-RPC 2.0"),
+            (r#"{"jsonrpc":"2.0","id":1}"#, "neither"),
+            (r#"{"jsonrpc":"2.0","id":1,"result":1,"error":{"code":1,"message":"x"}}"#, "both"),
+            (r#"{"jsonrpc":"2.0","id":"x","result":1}"#, "no request of ours"),
+            (r#"{"jsonrpc":"2.0"}"#, "neither"),
+            ("[1,2]", "not a JSON message"),
+        ] {
+            let error = format!("{:#}", decode(line).expect_err(line));
+            assert!(error.contains(says), "{line}: {error}");
+        }
+        let long =
+            format!(r#"{{"jsonrpc":"2.0","method":"host/log","params":{{"text":"{}"}}}}"#, "x".repeat(LINE_MOST));
+        assert!(format!("{:#}", decode(&long).expect_err("too long")).contains("more than"));
+        let crlf = format!("{}\r\n", notification("host/log", &Log { text: "x".into() }).expect("written"));
+        assert!(decode(&crlf).is_ok(), "a line ended by CR LF (a Windows program) reads");
+    }
+}
