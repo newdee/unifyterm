@@ -26,6 +26,21 @@ pub const CALL_WAIT: Duration = Duration::from_secs(10);
 /// How long a plugin has to end after `shutdown` before it is ended.
 pub const END_WAIT: Duration = Duration::from_secs(2);
 
+/// A call the plugin did not answer in time: it may be stuck, and is started again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoAnswer {
+    pub method: &'static str,
+    pub wait: Duration,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the plugin did not answer {} within {:?}", self.method, self.wait)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
 /// What came from the plugin's side, in the order it came.
 #[derive(Debug)]
 enum Event {
@@ -181,7 +196,7 @@ impl Client {
                     };
                 }
                 Ok(event) => self.keep(event),
-                Err(RecvTimeoutError::Timeout) => bail!("the plugin did not answer {} within {wait:?}", C::METHOD),
+                Err(RecvTimeoutError::Timeout) => return Err(NoAnswer { method: C::METHOD, wait }.into()),
                 Err(RecvTimeoutError::Disconnected) => {
                     self.ended = true;
                     bail!("the plugin ended before it answered {}", C::METHOD);

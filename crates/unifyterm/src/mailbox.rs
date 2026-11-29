@@ -607,6 +607,7 @@ impl MailView {
             .child(
                 div()
                     .flex_none()
+                    .w(px(self.widths.side()))
                     .border_1()
                     .border_color(self.zone_edge(keys::Zone::Side))
                     .on_mouse_down(
@@ -774,7 +775,7 @@ impl MailView {
         let filters: Vec<look::Filter> = Shown::ALL
             .into_iter()
             .map(|shown| look::Filter {
-                label: shown.label(),
+                label: shown.label().into(),
                 count: (shown != Shown::All)
                     .then(|| self.threads.iter().filter(|summary| shown.keeps(summary)).count()),
                 on: self.shown == shown,
@@ -803,14 +804,16 @@ impl MailView {
         } else {
             None
         };
-        let badge = (self.showing.is_none() && self.plans.len() > 1)
-            .then(|| (self.name_of(&summary.account), self.dot(&summary.account)));
+        let badges: Vec<(String, Hsla)> = (self.showing.is_none() && self.plans.len() > 1)
+            .then(|| (self.name_of(&summary.account), self.dot(&summary.account)))
+            .into_iter()
+            .collect();
         let row = look::Row {
             key: usize::try_from(id).unwrap_or_default(),
             title: summary.with.clone(),
             unread: summary.unread > 0,
             at_ms: summary.last_at_ms,
-            badge,
+            badges,
             line: summary.subject.clone(),
             tag,
             chosen,

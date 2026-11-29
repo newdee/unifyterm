@@ -22,6 +22,7 @@ mod lights;
 mod logging;
 mod mailbox;
 mod marks;
+mod plugin_view;
 mod plugins;
 mod powerline;
 mod prompt;
@@ -340,8 +341,20 @@ struct Workspace {
     lights: Lights,
     mail: Mail,
     plugins: plugins::Plugins,
+    /// A plugin's view, in place of the terminal while it shows.
+    plugin_view: Option<PluginShown>,
+    /// The view of a plugin taken out of the settings was closed: the terminal takes the keys
+    /// when the window is next drawn (nothing else that closes it has the window at hand).
+    keys_to_terminal: bool,
     /// The note at the window's foot, and when it was put up: a new mail, a plugin's new thing.
     note: Option<(Note, std::time::Instant)>,
+}
+
+/// A plugin's view, and whether it shows.
+struct PluginShown {
+    view: Entity<plugin_view::PluginView>,
+    shown: bool,
+    _events: Subscription,
 }
 
 /// What the note at the window's foot tells of.
@@ -603,6 +616,8 @@ impl Workspace {
                 _events: mail_events,
             },
             plugins,
+            plugin_view: None,
+            keys_to_terminal: false,
             note: None,
         };
         Self::watch_mail(cx);
@@ -695,6 +710,11 @@ impl Workspace {
     /// Shows the mail in place of the terminal, or the terminal again.
     fn toggle_mail(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.mail.shown = !self.mail.shown;
+        if self.mail.shown
+            && let Some(one) = &mut self.plugin_view
+        {
+            one.shown = false;
+        }
         if self.mail.shown {
             self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Mail { .. }));
             self.mail.view.update(cx, |view, cx| view.shown(window, cx));
@@ -740,6 +760,7 @@ impl Workspace {
                     if let Some(note) = came.note.clone() {
                         this.note = Some((Note::Plugin(note), std::time::Instant::now()));
                     }
+                    this.tell_plugin_view(&came.views_changed, cx);
                     if came.changed || came.note.is_some() {
                         cx.notify();
                     }
@@ -752,20 +773,73 @@ impl Workspace {
         .detach();
     }
 
-    /// A plugin's key, or its button: until its view comes, a note of how it is.
-    fn show_plugin(&mut self, name: &str, cx: &mut Context<'_, Self>) {
-        let Some(one) = self.plugins.one(name) else { return };
-        let note = plugins::Note {
-            name: one.name.clone(),
-            icon: one.icon.clone(),
-            accent: one.accent,
-            title: one.title.clone(),
-            body: one.status(std::time::Instant::now()),
-        };
-        self.note = Some((Note::Plugin(note), std::time::Instant::now()));
+    /// A plugin's key, or its button: its view in place of the terminal (started, when it is not
+    /// yet), or the terminal again when it shows already.
+    fn show_plugin(&mut self, name: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.plugin_view.as_ref().is_some_and(|one| one.shown && one.view.read(cx).name() == name) {
+            self.hide_plugin(window, cx);
+            return;
+        }
+        if self.plugins.one(name).is_none() {
+            return;
+        }
+        self.plugins.open(name);
+        if self.mail.shown {
+            self.mail.shown = false;
+        }
+        let same = self.plugin_view.as_ref().is_some_and(|one| one.view.read(cx).name() == name);
+        if !same {
+            let settings = Arc::clone(&self.settings);
+            let view = cx.new(|cx| plugin_view::PluginView::new(name, settings, cx));
+            let events =
+                cx.subscribe_in(&view, window, |this, _, event: &plugin_view::PluginEvent, window, cx| match event {
+                    plugin_view::PluginEvent::Leave => this.hide_plugin(window, cx),
+                });
+            self.plugin_view = Some(PluginShown { view, shown: true, _events: events });
+        }
+        if let Some(one) = &mut self.plugin_view {
+            one.shown = true;
+        }
+        self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Plugin(told) if told.name == name));
+        self.tell_plugin_view(&[], cx);
+        if let Some(one) = &self.plugin_view {
+            window.focus(&one.view.read(cx).focus);
+        }
         cx.notify();
     }
 
+    /// The terminal again in place of the plugin's view.
+    fn hide_plugin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(one) = &mut self.plugin_view {
+            one.shown = false;
+        }
+        if let Some(tab) = self.tabs.get(self.active) {
+            window.focus(&tab.view.read(cx).focus);
+        }
+        cx.notify();
+    }
+
+    /// Tells the plugin's view how its plugin is now, and which views changed.
+    fn tell_plugin_view(&mut self, changed: &[(String, String)], cx: &mut Context<'_, Self>) {
+        let Some(one) = &self.plugin_view else { return };
+        let view = one.view.clone();
+        let name = view.read(cx).name().to_owned();
+        let Some(shown) = self.plugins.one(&name).cloned() else {
+            // Taken out of the settings: its view goes, the terminal again.
+            self.keys_to_terminal = self.plugin_view.take().is_some_and(|one| one.shown);
+            cx.notify();
+            return;
+        };
+        let (asks, folder) = (self.plugins.asker(&name), self.plugins.folder(&name));
+        view.update(cx, |view, cx| {
+            view.use_plugin(&shown, asks, folder, cx);
+            for (plugin, changed) in changed {
+                if *plugin == name {
+                    view.view_changed(changed, cx);
+                }
+            }
+        });
+    }
     #[expect(clippy::trivially_copy_pass_by_ref, reason = "GPUI hands a subscriber the event by reference")]
     fn mail_event(
         &mut self,
@@ -925,6 +999,10 @@ impl Workspace {
         self.settings = Arc::new(Settings { config, theme, backdrop, prompt });
         let for_mail = Arc::clone(&self.settings);
         self.mail.view.update(cx, |view, cx| view.use_settings(for_mail, cx));
+        if let Some(one) = &self.plugin_view {
+            let settings = Arc::clone(&self.settings);
+            one.view.update(cx, |view, cx| view.use_settings(settings, cx));
+        }
         for tab in &self.tabs {
             let settings = Arc::clone(&self.settings);
             tab.view.update(cx, |view, cx| view.use_settings(settings, cx));
@@ -1503,7 +1581,7 @@ impl Workspace {
                     .when(one.faint(), |button| button.opacity(0.6))
                     .hover(move |button| button.bg(well))
                     .tooltip(move |_, cx| cx.new(|_| Tip { text: tip.clone(), panel, edge, ink }).into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_plugin(&name, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_plugin(&name, window, cx)))
                     .child(SharedString::from(one.icon.clone()))
                     .when(unread > 0, |button| {
                         button.child(
@@ -1775,6 +1853,12 @@ impl Render for Workspace {
                         .opacity(theme.wallpaper_opacity),
                 )
         });
+        if std::mem::take(&mut self.keys_to_terminal)
+            && let Some(tab) = self.tabs.get(self.active)
+        {
+            window.focus(&tab.view.read(cx).focus);
+        }
+        let plugin_shown = self.plugin_view.as_ref().filter(|one| one.shown).map(|one| one.view.clone());
         div()
             .size_full()
             .relative()
@@ -1791,7 +1875,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleTabBar, _, cx| this.toggle_tab_bar(cx)))
             .on_action(cx.listener(|this, _: &ToggleMail, window, cx| this.toggle_mail(window, cx)))
             .on_action(cx.listener(|this, _: &AddMail, window, cx| this.add_mail(window, cx)))
-            .on_action(cx.listener(|this, asked: &ShowPlugin, _, cx| this.show_plugin(&asked.name, cx)))
+            .on_action(cx.listener(|this, asked: &ShowPlugin, window, cx| this.show_plugin(&asked.name, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.pointer_moved(event.position, window, cx);
             }))
@@ -1801,10 +1885,11 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.mail.shown, |area| {
+                    .children(plugin_shown.clone().map(|view| div().flex_1().min_w_0().h_full().child(view)))
+                    .when(self.mail.shown && plugin_shown.is_none(), |area| {
                         area.child(div().flex_1().min_w_0().h_full().child(self.mail.view.clone()))
                     })
-                    .when(!self.mail.shown, |area| {
+                    .when(!self.mail.shown && plugin_shown.is_none(), |area| {
                         area.children(
                             self.tabs
                                 .get(self.active)

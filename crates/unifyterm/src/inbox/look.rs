@@ -19,6 +19,8 @@ const LIST_WIDEST: f32 = 340.;
 const BUBBLE_SHARE: f32 = 0.8;
 const BUBBLE_WIDEST: f32 = 880.;
 const BUBBLE_NARROWEST: f32 = 200.;
+/// The list's border on the right, between it and the conversation.
+const LIST_BORDER: f32 = 1.;
 /// The widest a panel in place of the conversation (the form that adds a mailbox) is drawn.
 const FORM_WIDEST: f32 = 640.;
 /// The conversation's padding on each side, and a circle with the gap after it.
@@ -63,6 +65,13 @@ impl Widths {
         let room = (window - list - 2. * STREAM_PADDING - CIRCLE_ROOM).max(BUBBLE_INSIDE * 2.);
         let bubble = (room * BUBBLE_SHARE).clamp(room.min(BUBBLE_NARROWEST), BUBBLE_WIDEST);
         Self { window, list, bubble }
+    }
+
+    /// The side's width: the list's, less the list's border on the right. Given as a number: one
+    /// relative to the list (`w_full`) would be taken while the frame is measured, before the list
+    /// has its width, and kept: narrow in one frame, wide in the next.
+    pub(crate) fn side(self) -> f32 {
+        self.list - LIST_BORDER
     }
 
     /// A panel's width in place of the conversation: the room beside the list (`beside`: its
@@ -209,19 +218,20 @@ pub(crate) fn button(
 /// it is the one in use.
 #[derive(Debug, Clone)]
 pub(crate) struct Filter {
-    pub(crate) label: &'static str,
+    pub(crate) label: SharedString,
     pub(crate) count: Option<usize>,
     pub(crate) on: bool,
 }
 
-/// The filters in a row, each doing `click` with its place when pressed.
+/// The filters in a row as wide as the list (a width of its own would follow how the frame was
+/// measured: narrow in one, wide in the next), each doing `click` with its place when pressed.
 pub(crate) fn filters(
     theme: &Theme,
     filters: &[Filter],
     click: impl Fn(usize) -> Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
 ) -> gpui::Div {
     let colors = Colors::of(theme);
-    div().flex_none().flex().gap(px(2.)).px_2().py(px(5.)).border_b_1().border_color(colors.rule).children(
+    div().flex_none().w_full().flex().gap(px(2.)).px_2().py(px(5.)).border_b_1().border_color(colors.rule).children(
         filters.iter().enumerate().map(|(at, filter)| {
             let on = filter.on;
             div()
@@ -238,7 +248,7 @@ pub(crate) fn filters(
                 .when(on, |pill| pill.font_weight(FontWeight::SEMIBOLD))
                 .cursor_pointer()
                 .on_click(click(at))
-                .child(filter.label)
+                .child(filter.label.clone())
                 .children(filter.count.map(|count| {
                     div().text_size(px(10.)).text_color(colors.accent).child(SharedString::from(count.to_string()))
                 }))
@@ -246,8 +256,9 @@ pub(crate) fn filters(
     )
 }
 
-/// A row of the list: who or what, a word in a color before the second line (the mailbox of a
-/// mail, when all are shown), the second line, a line under it in a color (waiting, a draft).
+/// A row of the list: who or what, words in a color before the second line (the mailbox of a
+/// mail when all are shown, a plugin's tags), the second line, a line under it in a color
+/// (waiting, a draft).
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
     /// What tells it from the others, for the element's id.
@@ -255,7 +266,7 @@ pub(crate) struct Row {
     pub(crate) title: String,
     pub(crate) unread: bool,
     pub(crate) at_ms: i64,
-    pub(crate) badge: Option<(String, Hsla)>,
+    pub(crate) badges: Vec<(String, Hsla)>,
     pub(crate) line: String,
     pub(crate) tag: Option<(String, Hsla)>,
     /// It is the one shown in the conversation.
@@ -270,7 +281,7 @@ pub(crate) fn row(
 ) -> gpui::Stateful<gpui::Div> {
     let colors = Colors::of(theme);
     let chosen = row.chosen;
-    let badge = row.badge.as_ref().map(|(text, color)| {
+    let badges = row.badges.iter().map(|(text, color)| {
         div()
             .flex_none()
             .px(px(5.))
@@ -306,7 +317,7 @@ pub(crate) fn row(
                         .gap_1()
                         .text_size(px(12.))
                         .text_color(colors.muted)
-                        .children(badge)
+                        .children(badges)
                         .child(div().min_w_0().truncate().child(SharedString::from(row.line.clone()))),
                 )
                 .children(row.tag.as_ref().map(|(text, color)| {
@@ -463,10 +474,13 @@ fn words(theme: &Theme, words: &str, selected: Option<std::ops::Range<usize>>) -
     }
 }
 
+/// A group of keys in the help: its title, and each key with what it does.
+pub(crate) type Group = (SharedString, Vec<(SharedString, SharedString)>);
+
 /// What a card over the inbox shows.
 pub(crate) enum Card<'a> {
     /// The keys, in groups: a title, and each key with what it does.
-    Help(&'a [(&'static str, &'static [(&'static str, &'static str)])]),
+    Help(&'a [Group]),
     Confirm(&'a str),
     /// The files of a message (name, size in bytes), the one the keys are on, and a word on them.
     Files {
@@ -546,7 +560,7 @@ pub(crate) fn card(theme: &Theme, window: f32, shown: &Card<'_>, scroll: &gpui::
 }
 
 /// The keys, in groups side by side.
-fn help(theme: &Theme, groups: &[(&'static str, &[(&'static str, &'static str)])]) -> gpui::Div {
+fn help(theme: &Theme, groups: &[Group]) -> gpui::Div {
     let colors = Colors::of(theme);
     let cyan = solid(theme.ansi[6]);
     div().flex().flex_wrap().gap_x_8().gap_y_3().text_size(px(12.5)).children(groups.iter().map(|(title, keys)| {
@@ -554,13 +568,13 @@ fn help(theme: &Theme, groups: &[(&'static str, &[(&'static str, &'static str)])
             .flex()
             .flex_col()
             .w(px(HELP_GROUP))
-            .child(div().text_color(colors.accent).font_weight(FontWeight::SEMIBOLD).child(*title))
+            .child(div().text_color(colors.accent).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
             .children(keys.iter().map(|(key, what)| {
                 div()
                     .flex()
                     .gap(px(HELP_GAP))
-                    .child(div().w(px(HELP_KEY)).flex_none().text_color(cyan).child(*key))
-                    .child(div().w(px(HELP_GROUP - HELP_KEY - HELP_GAP)).text_color(colors.ink).child(*what))
+                    .child(div().w(px(HELP_KEY)).flex_none().text_color(cyan).child(key.clone()))
+                    .child(div().w(px(HELP_GROUP - HELP_KEY - HELP_GAP)).text_color(colors.ink).child(what.clone()))
             }))
     }))
 }
@@ -597,7 +611,7 @@ pub(crate) fn foot_line(
     mode: Mode,
     place: String,
     search: Option<gpui::Div>,
-    hints: &[(&'static str, &'static str)],
+    hints: &[(SharedString, SharedString)],
 ) -> gpui::Div {
     let colors = Colors::of(theme);
     let (word, back) = match mode {
@@ -632,8 +646,8 @@ pub(crate) fn foot_line(
             div()
                 .flex()
                 .gap_1()
-                .child(div().text_color(solid(theme.ansi[6])).font_weight(FontWeight::SEMIBOLD).child(*key))
-                .child(div().text_color(colors.muted).child(*what))
+                .child(div().text_color(solid(theme.ansi[6])).font_weight(FontWeight::SEMIBOLD).child(key.clone()))
+                .child(div().text_color(colors.muted).child(what.clone()))
         })))
 }
 

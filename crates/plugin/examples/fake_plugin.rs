@@ -95,6 +95,7 @@ fn manifest(asked: &Asked) -> Value {
         json!({"id": "reply", "title": "Reply", "key": "r", "on": "thread", "sends": true,
                "confirm": "Send this reply?", "input": "compose"}),
         json!({"id": "read", "title": "Mark read", "key": "U", "on": "item"}),
+        json!({"id": "jump", "title": "Go to the mention", "key": "J", "on": "item", "views": ["chats"]}),
     ];
     if asked.is(Wrong::Sloppy) {
         actions.push(json!({"id": "send-now", "title": "Send now", "on": "thread", "sends": true}));
@@ -102,7 +103,8 @@ fn manifest(asked: &Asked) -> Value {
     json!({
         "protocol": asked.protocol.unwrap_or(u64::from(unifyterm_plugin::PROTOCOL)),
         "name": "fake", "title": "Fake chats", "version": "0.1.0", "icon": "F", "accent": "cyan",
-        "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true}],
+        "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true},
+                  {"id": "mentions", "kind": "inbox", "title": "@"}],
         "actions": actions,
         "tools": [{"name": "chats", "title": "Recent chats", "readOnly": true},
                   {"name": "send", "title": "Send a message"}]
@@ -117,6 +119,9 @@ fn answer(method: &str, params: &Value, asked: &Asked, data_dir: &Mutex<String>)
             }
             Ok(manifest(asked))
         }
+        "items/list" if params.get("view").and_then(Value::as_str) == Some("mentions") => Ok(json!({"items": [
+            {"id": "m1", "title": "Mention", "subtitle": "@you the build is green", "time": OPS_SAID}
+        ]})),
         "items/list" => Ok(json!({"items": [
             {"id": "c1", "title": "Lin", "subtitle": "Can the release move to Thursday?", "time": LIN_ASKED, "unread": true,
              "tags": [{"text": "release", "color": "red"}], "waiting": "you"},
@@ -145,6 +150,7 @@ fn answer(method: &str, params: &Value, asked: &Asked, data_dir: &Mutex<String>)
         "action/run" => match params.get("action").and_then(Value::as_str) {
             Some("reply") => Ok(json!({"note": "sent (not really: a pretend plugin)"})),
             Some("read") => Ok(json!({"note": "read"})),
+            Some("jump") => Ok(json!({"note": "there", "open": {"view": "mentions", "item": "m1"}})),
             other => Err((wire::INVALID_PARAMS, format!("no action {other:?}"))),
         },
         "shutdown" => Ok(Value::Null),

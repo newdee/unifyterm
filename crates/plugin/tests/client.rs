@@ -151,7 +151,9 @@ fn a_plugin_that_does_not_answer_in_time_or_ends_is_an_error_not_a_hang() {
         &ItemsListParams { view: "chats".into(), ..ItemsListParams::default() },
         Duration::from_millis(200),
     );
-    assert!(format!("{:#}", late.expect_err("too late")).contains("did not answer"));
+    let late = late.expect_err("too late");
+    assert!(late.downcast_ref::<unifyterm_plugin::client::NoAnswer>().is_some(), "told as no answer: {late:#}");
+    assert!(format!("{late:#}").contains("did not answer"));
     drop(slow);
     // Initialize and one answer; it ends before the third.
     let (mut short, _) =

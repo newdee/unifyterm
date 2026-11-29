@@ -4,19 +4,24 @@
 //! thread, for the window to show (a count in the tab row, a line at its foot) and to run
 //! `on_new` for.
 
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::client::Client;
+use crate::client::{Client, NoAnswer};
 use crate::manifest::Manifest;
-use crate::types::InitializeParams;
-use crate::wire::Notice;
+use crate::types::{
+    ActionDone, ActionRunParams, FileGetParams, FileGot, InitializeParams, ItemsList, ItemsListParams, Thread,
+    ThreadGetParams,
+};
+use crate::wire::{GetFile, GetThread, ListItems, Notice, RunAction};
 
 /// The first wait after a plugin ends, and the longest.
 pub const RESTART_FIRST: Duration = Duration::from_secs(30);
 pub const RESTART_MOST: Duration = Duration::from_mins(10);
-/// How long a wait for what a plugin says lasts before the stop is looked at again.
-const LISTEN: Duration = Duration::from_millis(200);
+/// How long a wait for what a plugin says lasts before the stop, and what the window asks, are
+/// looked at again.
+const LISTEN: Duration = Duration::from_millis(50);
 
 /// A plugin to keep running.
 #[derive(Debug, Clone)]
@@ -27,6 +32,8 @@ pub struct Spec {
     pub params: InitializeParams,
     /// The waits before it is started again.
     pub restart: Restart,
+    /// How long it may take to answer what the window asks ([`crate::client::CALL_WAIT`]).
+    pub answer_within: Duration,
 }
 
 /// The waits before a plugin that ended is started again.
@@ -85,6 +92,31 @@ pub enum Event {
     Down { why: String, again_in: Option<Duration> },
 }
 
+/// What the window asks of a plugin.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    List(ItemsListParams),
+    Thread(ThreadGetParams),
+    File(FileGetParams),
+    Action(ActionRunParams),
+}
+
+/// The plugin's answer to an [`Ask`] of the same kind.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    List(ItemsList),
+    Thread(Thread),
+    File(FileGot),
+    Action(ActionDone),
+}
+
+/// An [`Ask`], and where its answer goes: the answer, or why there is none.
+#[derive(Debug)]
+pub struct Request {
+    pub ask: Ask,
+    pub reply: Sender<Result<Answer, String>>,
+}
+
 /// Ends the running of a plugin, and any wait before its next start, at once.
 #[derive(Debug, Default)]
 pub struct Stop {
@@ -112,9 +144,11 @@ impl Stop {
     }
 }
 
-/// Keeps the plugin of `spec` running until `stop`, telling `tell` what happens. Blocks: the
+/// Keeps the plugin of `spec` running until `stop`, telling `tell` what happens and answering
+/// what comes on `asks`, one at a time. A plugin that does not answer in time is taken as stuck: it
+/// is ended and started again. While none runs, an ask is answered at once with why. Blocks: the
 /// window gives it a thread of its own.
-pub fn run(spec: &Spec, stop: &Stop, tell: &mut dyn FnMut(Event)) {
+pub fn run(spec: &Spec, stop: &Stop, asks: &Receiver<Request>, tell: &mut dyn FnMut(Event)) {
     let mut backoff = Backoff::new(spec.restart);
     while !stop.stopped() {
         let why = match Client::start(&spec.command, &spec.params) {
@@ -122,7 +156,7 @@ pub fn run(spec: &Spec, stop: &Stop, tell: &mut dyn FnMut(Event)) {
                 tell(Event::Up { manifest: client.manifest.clone(), left_out });
                 // How long it was up, from its hello on: a slow start is no good run.
                 let up = Instant::now();
-                let ran = listen(client, stop, tell);
+                let ran = listen(client, spec.answer_within, stop, asks, tell);
                 backoff.ran(up.elapsed());
                 match ran {
                     Ran::Stopped => {
@@ -130,28 +164,81 @@ pub fn run(spec: &Spec, stop: &Stop, tell: &mut dyn FnMut(Event)) {
                         return;
                     }
                     Ran::Ended => "it ended".to_owned(),
+                    Ran::Stuck(why) => why,
                 }
             }
             Err(error) => format!("{error:#}"),
         };
         let wait = backoff.ended();
-        tell(Event::Down { why, again_in: Some(wait) });
-        if stop.wait(wait) {
+        tell(Event::Down { why: why.clone(), again_in: Some(wait) });
+        if wait_down(stop, wait, asks, &why) {
             tell(Event::Down { why: "stopped".into(), again_in: None });
             return;
         }
     }
 }
 
+/// Waits `wait` before the next start, answering what is asked meanwhile with why none runs;
+/// whether it was stopped.
+fn wait_down(stop: &Stop, wait: Duration, asks: &Receiver<Request>, why: &str) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        while let Ok(request) = asks.try_recv() {
+            let _ = request.reply.send(Err(format!("not running: {why}")));
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        if stop.wait(left.min(LISTEN * 4)) {
+            return true;
+        }
+    }
+}
+
+/// Asks the running plugin `ask`, waiting at most `within`.
+fn ask(client: &mut Client, ask: Ask, within: Duration) -> anyhow::Result<Answer> {
+    Ok(match ask {
+        Ask::List(params) => Answer::List(client.call_waiting::<ListItems>(&params, within)?),
+        Ask::Thread(params) => Answer::Thread(client.call_waiting::<GetThread>(&params, within)?),
+        Ask::File(params) => Answer::File(client.call_waiting::<GetFile>(&params, within)?),
+        Ask::Action(params) => Answer::Action(client.call_waiting::<RunAction>(&params, within)?),
+    })
+}
+
 /// How a run of a plugin came to its end.
 enum Ran {
     Stopped,
     Ended,
+    /// It did not answer in time: why.
+    Stuck(String),
 }
 
 /// Passes on what the running plugin says until it ends or is stopped (then it is asked to end).
-fn listen(mut client: Client, stop: &Stop, tell: &mut dyn FnMut(Event)) -> Ran {
+fn listen(
+    mut client: Client,
+    within: Duration,
+    stop: &Stop,
+    asks: &Receiver<Request>,
+    tell: &mut dyn FnMut(Event),
+) -> Ran {
     loop {
+        while let Ok(request) = asks.try_recv() {
+            match ask(&mut client, request.ask, within) {
+                Ok(answer) => {
+                    let _ = request.reply.send(Ok(answer));
+                }
+                Err(error) => {
+                    let said = format!("{error:#}");
+                    let _ = request.reply.send(Err(said.clone()));
+                    // Stuck, or no longer reading: what it was asked waits in vain; it is ended.
+                    if error.downcast_ref::<NoAnswer>().is_some() {
+                        drop(client);
+                        return Ran::Stuck(said);
+                    }
+                }
+            }
+        }
         for notice in client.notices(LISTEN) {
             match notice {
                 Notice::Log(log) => tell(Event::Log(log.text)),

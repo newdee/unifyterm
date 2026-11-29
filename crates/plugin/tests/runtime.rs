@@ -7,16 +7,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{fake, hello};
-use unifyterm_plugin::runtime::{self, Event, Restart, Spec, Stop};
+use unifyterm_plugin::runtime::{self, Answer, Ask, Event, Request, Restart, Spec, Stop};
+use unifyterm_plugin::types::ItemsListParams;
 use unifyterm_plugin::wire::Notice;
 
 /// Short waits, for the tests; the first longer than a run of a plugin that ends at once takes
 /// (one wait for what it says, 200 ms), or every run would count as a good one.
 const QUICK: Restart = Restart { first: Duration::from_millis(500), most: Duration::from_secs(2) };
+/// A short wait for an answer, for the tests of one that does not come.
+const ANSWER_WITHIN: Duration = Duration::from_millis(300);
 
 /// A plugin kept running on a thread; what it was told, as it comes.
 struct Running {
     stop: Arc<Stop>,
+    asks: std::sync::mpsc::Sender<Request>,
     events: Arc<Mutex<Vec<Event>>>,
     thread: std::thread::JoinHandle<()>,
     _data: tempfile::TempDir,
@@ -24,16 +28,26 @@ struct Running {
 
 fn running(command: Vec<String>) -> Running {
     let data = tempfile::tempdir().expect("a folder");
-    let spec = Spec { command, params: hello(data.path().to_owned()), restart: QUICK };
+    let spec = Spec { command, params: hello(data.path().to_owned()), restart: QUICK, answer_within: ANSWER_WITHIN };
     let (stop, events) = (Arc::new(Stop::default()), Arc::new(Mutex::new(Vec::new())));
     let (stopping, told) = (Arc::clone(&stop), Arc::clone(&events));
+    let (asks, asked) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
-        runtime::run(&spec, &stopping, &mut |event| told.lock().unwrap_or_else(PoisonError::into_inner).push(event));
+        runtime::run(&spec, &stopping, &asked, &mut |event| {
+            told.lock().unwrap_or_else(PoisonError::into_inner).push(event);
+        });
     });
-    Running { stop, events, thread, _data: data }
+    Running { stop, asks, events, thread, _data: data }
 }
 
 impl Running {
+    /// Asks `ask` and waits (at most 5 s) for the answer.
+    fn ask(&self, ask: Ask) -> Result<Answer, String> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.asks.send(Request { ask, reply }).expect("the plugin's thread");
+        answer.recv_timeout(Duration::from_secs(5)).map_err(|_| "no answer at all".to_owned())?
+    }
+
     /// Waits (at most 10 s) until what was told so far passes `seen`.
     fn until(&self, seen: impl Fn(&[Event]) -> bool) -> Vec<Event> {
         let until = Instant::now() + Duration::from_secs(10);
@@ -119,11 +133,62 @@ fn no_program_is_said_and_tried_again_and_one_stopped_before_it_starts_is_never_
     let _ = plugin.stop();
     assert!(matches!(&seen[0], Event::Down { why, again_in: Some(_) } if why.contains("no program")), "{seen:?}");
     let data = tempfile::tempdir().expect("a folder");
-    let spec = Spec { command: fake(&[]), params: hello(data.path().to_owned()), restart: QUICK };
+    let spec = Spec {
+        command: fake(&[]),
+        params: hello(data.path().to_owned()),
+        restart: QUICK,
+        answer_within: ANSWER_WITHIN,
+    };
     let stop = Stop::default();
     stop.stop();
     let mut told = Vec::new();
     let started = Instant::now();
-    runtime::run(&spec, &stop, &mut |event| told.push(event));
+    let (_asks, asked) = std::sync::mpsc::channel();
+    runtime::run(&spec, &stop, &asked, &mut |event| told.push(event));
     assert!(told.is_empty() && started.elapsed() < Duration::from_millis(100), "{told:?}: not started at all");
+}
+
+fn list() -> Ask {
+    Ask::List(ItemsListParams { view: "chats".into(), ..ItemsListParams::default() })
+}
+
+#[test]
+fn what_the_window_asks_a_running_plugin_is_answered() {
+    let plugin = running(fake(&[]));
+    plugin.until(|events| ups(events) == 1);
+    match plugin.ask(list()) {
+        Ok(Answer::List(page)) => assert_eq!(page.items.len(), 3),
+        other => panic!("{other:?}"),
+    }
+    let _ = plugin.stop();
+}
+
+#[test]
+fn what_is_asked_while_none_runs_is_answered_at_once_with_why() {
+    let plugin = running(vec!["unifyterm-no-such-plugin".to_owned()]);
+    plugin.until(|events| !events.is_empty());
+    let started = Instant::now();
+    let answer = plugin.ask(list());
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(
+        answer.as_ref().is_err_and(|why| why.starts_with("not running") && why.contains("not found")),
+        "{answer:?}"
+    );
+    let _ = plugin.stop();
+}
+
+#[test]
+fn a_plugin_that_does_not_answer_is_ended_and_started_again() {
+    // It answers the hello, then reads nothing more.
+    let plugin = running(fake(&["--deaf"]));
+    plugin.until(|events| ups(events) == 1);
+    let answer = plugin.ask(list());
+    assert!(answer.as_ref().is_err_and(|why| why.contains("did not answer")), "{answer:?}");
+    let seen = plugin.until(|events| ups(events) >= 2);
+    let (_, all) = plugin.stop();
+    assert!(ups(&seen) >= 2, "started again: {all:?}");
+    assert!(
+        all.iter()
+            .any(|event| matches!(event, Event::Down { why, again_in: Some(_) } if why.contains("did not answer")))
+    );
 }

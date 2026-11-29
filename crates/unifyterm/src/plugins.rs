@@ -12,11 +12,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use unifyterm_config::Plugin;
-use unifyterm_plugin::runtime::{self, Event, Restart, Spec, Stop};
+use unifyterm_plugin::manifest::Manifest;
+use unifyterm_plugin::runtime::{self, Event, Request, Restart, Spec, Stop};
 use unifyterm_plugin::types::Color;
 use unifyterm_plugin::types::{InitializeParams, Notify};
 use unifyterm_plugin::wire::Notice;
 
+/// How long a lock held is asked for again before the plugin is taken to run elsewhere: one let go
+/// a moment ago (the plugin started again) may still be held by a program just being started.
+const LOCK_GRACE: Duration = Duration::from_secs(1);
 /// How often a window that does not hold a plugin's lock asks for it again.
 const LOCK_AGAIN: Duration = Duration::from_secs(30);
 /// How long the window waits, as it closes, for its plugins to end: each is asked to end, given
@@ -50,6 +54,8 @@ pub(crate) struct Shown {
     pub(crate) accent: Option<Color>,
     pub(crate) keys: Vec<String>,
     pub(crate) state: State,
+    /// What it offers, once it has said hello.
+    pub(crate) manifest: Option<Manifest>,
     /// What it last said of itself (`status`).
     status: Option<String>,
     /// The unread count of each of its views.
@@ -67,6 +73,7 @@ impl Shown {
             accent: None,
             keys: plugin.keys.clone(),
             state: if plugin.background { State::Starting } else { State::WithItsView },
+            manifest: None,
             status: None,
             counts: BTreeMap::new(),
             on_new: plugin.on_new.clone(),
@@ -134,6 +141,8 @@ pub(crate) struct Came {
     pub(crate) changed: bool,
     /// The newest new thing, for the note.
     pub(crate) note: Option<Note>,
+    /// The views whose items changed: the plugin, the view.
+    pub(crate) views_changed: Vec<(String, String)>,
 }
 
 /// What a plugin's thread tells the window.
@@ -142,10 +151,11 @@ enum Told {
     Elsewhere,
 }
 
-/// A plugin's thread: how it is stopped, and how the window knows it has ended.
+/// A plugin's thread: how it is stopped, how it is asked, and how the window knows it has ended.
 struct Running {
     name: String,
     stop: Arc<Stop>,
+    asks: Sender<Request>,
     ended: Receiver<()>,
 }
 
@@ -201,21 +211,55 @@ impl Plugins {
     /// The plugin `name` as its button first shows it; started, when it starts with the window.
     fn begin(&mut self, name: &str, plugin: &Plugin) -> Shown {
         let mut one = Shown::new(name, plugin);
-        if !plugin.background {
-            return one;
+        if plugin.background {
+            self.launch(name, plugin, &mut one);
         }
+        one
+    }
+
+    /// Starts the plugin `name` on a thread of its own (it waits there for the machine's lock).
+    fn launch(&mut self, name: &str, plugin: &Plugin, one: &mut Shown) {
         let Some(data) = self.data.clone() else {
             one.state = State::Down { why: "no data directory".into(), again_at: Instant::now() };
-            return one;
+            return;
         };
         let params =
             InitializeParams::from_host(&self.version, unifyterm_plugin::folder(&data, name), plugin.settings_json());
-        let spec = Spec { command: plugin.command.clone(), params, restart: Restart::default() };
+        let spec = Spec {
+            command: plugin.command.clone(),
+            params,
+            restart: Restart::default(),
+            answer_within: unifyterm_plugin::client::CALL_WAIT,
+        };
         match keep(name.to_owned(), spec, data, self.send.clone()) {
-            Ok(running) => self.running.push(running),
+            Ok(running) => {
+                self.running.push(running);
+                one.state = State::Starting;
+            }
             Err(error) => log::warn!("plugins.{name}: no thread to run it: {error}"),
         }
-        one
+    }
+
+    /// Its view is opened: the plugin `name` starts, when it does not run yet.
+    pub(crate) fn open(&mut self, name: &str) {
+        if self.running.iter().any(|one| one.name == name) {
+            return;
+        }
+        let Some(plugin) = self.settings.get(name).cloned() else { return };
+        let Some(at) = self.shown.iter().position(|one| one.name == name) else { return };
+        let mut one = self.shown[at].clone();
+        self.launch(name, &plugin, &mut one);
+        self.shown[at] = one;
+    }
+
+    /// Where what is asked of the plugin `name` goes, while it is started (its view asks there).
+    pub(crate) fn asker(&self, name: &str) -> Option<Sender<Request>> {
+        self.running.iter().find(|one| one.name == name).map(|one| one.asks.clone())
+    }
+
+    /// The folder of the plugin `name`, where the files it hands over are.
+    pub(crate) fn folder(&self, name: &str) -> Option<PathBuf> {
+        self.data.as_deref().map(|data| unifyterm_plugin::folder(data, name))
     }
     /// The plugins as their buttons show them, in the settings' order (by name).
     pub(crate) fn shown(&self) -> &[Shown] {
@@ -239,7 +283,9 @@ impl Plugins {
                     for why in left_out {
                         log::warn!("plugins.{name}: left out: {why}");
                     }
-                    (one.icon, one.title, one.accent) = (manifest.icon, manifest.title, manifest.accent);
+                    (one.icon, one.title, one.accent) =
+                        (manifest.icon.clone(), manifest.title.clone(), manifest.accent);
+                    one.manifest = Some(manifest);
                     one.counts.clear();
                     one.state = State::Up;
                     came.changed = true;
@@ -269,7 +315,8 @@ impl Plugins {
                         came.changed |= one.status.as_deref() != Some(status.text.as_str());
                         one.status = Some(status.text);
                     }
-                    Notice::ViewChanged(_) | Notice::Log(_) | Notice::Unknown(_) => {}
+                    Notice::ViewChanged(changed) => came.views_changed.push((name.clone(), changed.view)),
+                    Notice::Log(_) | Notice::Unknown(_) => {}
                 },
             }
         }
@@ -331,19 +378,24 @@ fn run_on_new(name: &str, on_new: &[String], notify: &Notify) {
 fn keep(name: String, spec: Spec, data: PathBuf, send: Sender<(String, Told)>) -> std::io::Result<Running> {
     let stop = Arc::new(Stop::default());
     let (done, ended) = mpsc::channel();
+    let (asks, asked) = mpsc::channel::<Request>();
     let stopping = Arc::clone(&stop);
     let label = name.clone();
     std::thread::Builder::new().name(format!("plugin {name}")).spawn(move || {
         while !stopping.stopped() {
-            match unifyterm_process::Lock::take(&data, &format!("plugin-{name}")) {
+            match unifyterm_process::Lock::take_within(&data, &format!("plugin-{name}"), LOCK_GRACE) {
                 Ok(Some(_held)) => {
-                    runtime::run(&spec, &stopping, &mut |event| {
+                    runtime::run(&spec, &stopping, &asked, &mut |event| {
                         let _ = send.send((name.clone(), Told::Event(event)));
                     });
                     break;
                 }
                 Ok(None) => {
                     let _ = send.send((name.clone(), Told::Elsewhere));
+                    // Another window runs it: what this one asks is answered so.
+                    while let Ok(request) = asked.try_recv() {
+                        let _ = request.reply.send(Err("it runs in another UnifyTerm window".to_owned()));
+                    }
                 }
                 Err(error) => log::warn!("plugins.{name}: the machine's lock: {error}"),
             }
@@ -353,7 +405,7 @@ fn keep(name: String, spec: Spec, data: PathBuf, send: Sender<(String, Told)>) -
         }
         let _ = done.send(());
     })?;
-    Ok(Running { name: label, stop, ended })
+    Ok(Running { name: label, stop, asks, ended })
 }
 
 #[cfg(test)]

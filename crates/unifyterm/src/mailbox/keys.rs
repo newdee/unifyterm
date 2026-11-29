@@ -4,8 +4,6 @@
 //! is typed (the mail being written, the search); VISUAL selects words of a mail to copy or quote.
 //! The line at the foot says the mode, the zone and its keys; `?` shows them all.
 
-use std::path::PathBuf;
-
 use gpui::{ClipboardItem, Context, Keystroke, SharedString, Window, div, prelude::*, px};
 use unifyterm_mail::{Draft, Plan};
 
@@ -98,8 +96,6 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
     ),
     ("Files", &[("j k", "choose"), ("Enter", "open"), ("s", "save to Downloads"), ("p", "preview")]),
 ];
-/// How many files of the same name Downloads may have before saving gives up.
-const SAME_NAMES: usize = 1000;
 
 impl MailView {
     /// A key in the mail view; whether it was the view's. The inbox takes it; what it says is
@@ -389,7 +385,12 @@ impl MailView {
                         cx.open_with_system(&path);
                         this.note = Some((format!("opened {name}"), Tone::Fine));
                     }
-                    (Ok(path), Use::Save) => this.note = Some(save_to_downloads(&path, &name)),
+                    (Ok(path), Use::Save) => {
+                        this.note = Some(match crate::inbox::files::save_to_downloads(&path, &name) {
+                            Ok(said) => (said, Tone::Fine),
+                            Err(said) => (said, Tone::Wrong),
+                        });
+                    }
                     (Ok(path), Use::Preview) => {
                         this.note = None;
                         this.nav.overlay = Some(Overlay::Preview { name, path, cursor: index });
@@ -413,7 +414,8 @@ impl MailView {
             (None, Some(_), false) if self.typing_search() => "search".to_owned(),
             (None, _, false) => format!("[{}] {}", self.nav.zone.number(), zone_name(self.nav.zone)),
         };
-        let hints: Vec<(&str, &str)> = self.hints();
+        let hints: Vec<(SharedString, SharedString)> =
+            self.hints().into_iter().map(|(key, what)| (key.into(), what.into())).collect();
         // The search, while it is typed and while it keeps the list to what it found; typed here.
         let typing = self.typing_search();
         let search = self.nav.searching.as_ref().filter(|text| typing || !text.is_empty()).map(|text| {
@@ -506,60 +508,18 @@ impl MailView {
                     .collect()
             })
             .unwrap_or_default();
+        let help: Vec<look::Group> = HELP
+            .iter()
+            .map(|(title, keys)| {
+                ((*title).into(), keys.iter().map(|(key, what)| ((*key).into(), (*what).into())).collect())
+            })
+            .collect();
         let shown = match overlay {
-            Overlay::Help => look::Card::Help(&HELP),
+            Overlay::Help => look::Card::Help(&help),
             Overlay::Confirm { text, .. } => look::Card::Confirm(text),
             Overlay::Files { cursor } => look::Card::Files { files: &files, cursor: *cursor, said: FILES_SAID },
             Overlay::Preview { name, path, .. } => look::Card::Preview { name, path },
         };
         Some(look::card(&self.settings.theme, self.widths.window, &shown, &self.overlay_scroll))
-    }
-}
-
-/// Copies a fetched attachment into the Downloads folder, under a name not taken there.
-fn save_to_downloads(path: &std::path::Path, name: &str) -> (String, Tone) {
-    let Some(folder) = dirs::download_dir() else {
-        return ("this system names no Downloads folder".into(), Tone::Wrong);
-    };
-    match free_name(&folder, name).map(|target| std::fs::copy(path, &target).map(|_| target)) {
-        Some(Ok(target)) => (format!("saved to {}", target.display()), Tone::Fine),
-        Some(Err(error)) => (format!("not saved: {error}"), Tone::Wrong),
-        None => ("not saved: too many files of that name".into(), Tone::Wrong),
-    }
-}
-
-/// A file in `folder` for the attachment `name` that is not there yet: the name made safe (the
-/// sender chose it: it may name another folder), then "name (1).ext" and on.
-fn free_name(folder: &std::path::Path, name: &str) -> Option<PathBuf> {
-    let name = unifyterm_mail::safe_name(name);
-    let (stem, extension) =
-        name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, ext)| (stem, format!(".{ext}")));
-    (0..SAME_NAMES)
-        .map(|n| folder.join(if n == 0 { name.clone() } else { format!("{stem} ({n}){extension}") }))
-        .find(|candidate| !candidate.exists())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_saved_stays_in_downloads_under_a_name_not_taken() {
-        let folder = std::env::temp_dir().join(format!("unifyterm-free-name-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("a temp folder");
-        for evil in ["../out.txt", "/etc/out.txt", "C:\\out.txt", "..\\..\\out.txt"] {
-            let target = free_name(&folder, evil).expect("a name");
-            assert_eq!(target.parent(), Some(folder.as_path()), "{evil} stays in the folder");
-        }
-        let first = free_name(&folder, "notes.txt").expect("a name");
-        assert_eq!(first, folder.join("notes.txt"));
-        std::fs::write(&first, b"x").expect("written");
-        assert_eq!(
-            free_name(&folder, "notes.txt"),
-            Some(folder.join("notes (1).txt")),
-            "a name taken is not written over"
-        );
-        assert_eq!(free_name(&folder, ""), Some(folder.join("attachment")), "no name: still a file");
-        std::fs::remove_dir_all(&folder).expect("cleaned");
     }
 }
