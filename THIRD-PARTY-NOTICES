@@ -11667,15 +11667,15 @@ SOFTWARE.
 ====================================================================
 MIT License (MIT)
 Used by:
-  unifyterm-assist 0.9.7
-  unifyterm-config 0.9.7
-  unifyterm-history 0.9.7
-  unifyterm-mail 0.9.7
-  unifyterm-plugin 0.9.7
-  unifyterm-process 0.9.7
-  unifyterm-programs 0.9.7
-  unifyterm 0.9.7
-  ut 0.9.7
+  unifyterm-assist 0.10.0
+  unifyterm-config 0.10.0
+  unifyterm-history 0.10.0
+  unifyterm-mail 0.10.0
+  unifyterm-plugin 0.10.0
+  unifyterm-process 0.10.0
+  unifyterm-programs 0.10.0
+  unifyterm 0.10.0
+  ut 0.10.0
   base64-simd 0.8.0  https://github.com/Nugine/simd
   blade-graphics 0.7.1  https://github.com/kvark/blade
   blade-macros 0.3.0  https://github.com/kvark/blade
