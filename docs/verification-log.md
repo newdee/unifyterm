@@ -2,6 +2,8 @@
 
 ## 2026-11-29 · 0.9.7：macOS 版用 Developer ID 签名
 
+发布：CI 全绿（159d2b5）；标签 `v0.9.7`；release 13m19s（02:34:55–02:48:14），18 个文件后发布。macOS 两个任务的日志："UnifyTerm.app: valid on disk"、"satisfies its Designated Requirement"、"no notarizing account: signed only"；aarch64 任务签名后运行 `UnifyTerm 0.9.7 (159d2b5)`、`ut 0.9.7 (159d2b5, 114 commands)`。在用户的 Mac 上（自己的 pane、临时目录，下载 61594306 字节、哈希 OK）：单独的 `unifyterm`、`ut` 和 `.app` 都是 Developer ID Application 签名、三级 Authority、带时间戳、Runtime Version 26.5.0、`codesign --verify --strict` 通过；designated requirement 是 `identifier "io.github.newdee.unifyterm" and anchor apple generic … and certificate leaf[subject.OU] = <Team ID>`（不再含构建哈希）；单独的程序在 Mac 上直接运行正常（没有 smep 那种 AMFI 杀进程）。两次验证因为下载慢被我提前关了 pane，留下 1 个临时目录，已找出删除。Release 正文写了改动；formula 3/3、Scoop 1/1、仓库清单哈希一致；线上 index 0.9.7，"not notarized" 一句在线。
+
 用户："为啥每次启动时候，mac上都要输入密码，两次，询问unifyterm使用钥匙串"。
 
 定性：结构缺陷（发布方式）。在用户的 Mac 上只读查到：装的 unifyterm 三处都是 `Signature=adhoc`、`TeamIdentifier=not set`，标识 `unifyterm-11f2be2ac56c6886` 带构建哈希；钥匙串里 `unifyterm-mail` 2 项（两个邮箱的授权码）、OAuth 0 项。钥匙串的"始终允许"记的是程序的签名，ad-hoc 签名每次构建都变，所以每次更新后两个邮箱各问一次。用户选了 Apple Developer ID，并指出 magpie 已有证书：本机 `~/.certs` 有 magpie 用的 p12（核对：base64 解码与 p12 一致，密码能打开，指纹与证书说明一致，有效期到 2031-08-30）。签名者会公开显示为公司名，和"公开内容不含公司名"的规则冲突，已问过用户，用户定"用，照 magpie 做"；证书只进 Secrets，仓库文件里不写公司名。
