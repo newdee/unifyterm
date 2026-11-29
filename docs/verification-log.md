@@ -5,6 +5,8 @@
 用户看过插件视图的 12 张截图后说"发吧"。内容是从 v0.9.7 起的 19 个提交：插件协议和 `ut plugin`、窗口里的插件按钮和提示、插件视图和在里面写、`ut` 自己的命令清单、窗口启动的程序统一查找和结束、没有钥匙串时的提示。每项的验收记录在下面各节。
 
 发版前：版本号 0.9.7 → 0.10.0（`Cargo.toml`、网页 5 处）；许可证清单重新生成并 `-Check` 通过；docs/site/scripts 检查 0 失败；网页和 `Cargo.toml` 里没有 0.9.7。发布说明按用户能感知的变化写，对照提交说明和 README 核对过（改正一处：登录 shell 的 `PATH` 只在 macOS 和 Linux 上用）。
+
+发布：CI 三个系统全绿（f730566）；标签 `v0.10.0`；release 14.4 min（03:00:04–03:14:28），18 个文件后发布；Release 正文写了改动；tap 更新到 0.10.0；Scoop bucket 第一次推送被 GitHub 服务端拒绝（"fatal error in commit_refs_rules"，测试已通过、清单已提交，错在 GitHub 一侧），重跑失败的任务后成功，bucket 里是 0.10.0；线上网页 0.10.0 三处、没有 0.9.7。
 ## 2026-11-30 · 插件第一期的顺带项：没有钥匙串时说明怎么办（未发版）
 
 - `crates/mail/src/secret.rs`：钥匙串根本用不了（`PlatformFailure`、`NoStorageAccess`，比如没有桌面的 Linux、钥匙串锁着）时，报错后面加一句："without one, give the mailbox a password_command: a program that prints the password (pass, op, keepassxc-cli)"。其他错误照旧。
