@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 /// The longest a plugin's name may be: it names a settings table and a part of the secrets.
 const NAME_MOST: usize = 32;
+/// The most characters of a plugin's icon in the row of tabs ("飞", "📅", "GH").
+const ICON_MOST: usize = 2;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +20,12 @@ pub struct Manifest {
     /// As shown: "Feishu".
     pub title: String,
     pub version: String,
+    /// Its mark in the row of tabs: one or two characters. None (or too long): the title's first.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Its color, one of the theme's: the mark and what is chosen in its views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<crate::types::Color>,
     #[serde(default)]
     pub views: Vec<View>,
     #[serde(default)]
@@ -32,9 +40,12 @@ pub struct View {
     pub id: String,
     pub kind: ViewKind,
     pub title: String,
-    /// The filters, in order ("All", "Unread", "@me"); the first is shown first.
+    /// The filters, in order ("All", "Unread", "@me"); the first is shown first. None: no row of filters.
     #[serde(default)]
     pub filters: Vec<String>,
+    /// Each row begins with a circle holding its title's first character (people, chats).
+    #[serde(default)]
+    pub initials: bool,
 }
 
 /// How UnifyTerm draws a view. A kind this version does not know is read, and the view left out.
@@ -114,6 +125,13 @@ impl Manifest {
             bail!("the name {:?} is not small letters, digits and -, at most {NAME_MOST}", self.name);
         }
         let mut said = Vec::new();
+        let icon_size = self.icon.chars().count();
+        if icon_size == 0 || icon_size > ICON_MOST || self.icon.chars().any(char::is_control) {
+            if !self.icon.is_empty() {
+                said.push(format!("icon {:?}: not one or two characters; the title's first is used", self.icon));
+            }
+            self.icon = self.title.chars().find(|c| !c.is_whitespace()).map_or_else(|| "?".into(), String::from);
+        }
         for (at, view) in self.views.iter().enumerate() {
             if self.views[..at].iter().any(|before| before.id == view.id) {
                 bail!("two views are named {:?}", view.id);
@@ -195,8 +213,8 @@ mod tests {
 
     fn feishu() -> serde_json::Value {
         serde_json::json!({
-            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.1.0",
-            "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"]}],
+            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.1.0", "icon": "飞", "accent": "blue",
+            "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true}],
             "actions": [
                 {"id": "reply", "title": "Reply", "key": "r", "on": "thread", "sends": true,
                  "confirm": "Send this reply?", "input": "compose"},
@@ -222,6 +240,25 @@ mod tests {
         assert_eq!(manifest.actions[0].input, Some(Input::Compose));
         let given: Vec<&str> = manifest.agents_tools().map(|tool| tool.name.as_str()).collect();
         assert_eq!(given, ["chats", "draft_reply"], "agents read and draft; sending is the person's");
+        assert_eq!((manifest.icon.as_str(), manifest.accent), ("飞", Some(crate::types::Color::Blue)));
+        assert!(manifest.views[0].initials);
+    }
+
+    #[test]
+    fn an_icon_is_one_or_two_characters_or_the_title_s_first() {
+        let icon = |given: serde_json::Value, title: &str| {
+            let mut json = feishu();
+            json["icon"] = given;
+            json["title"] = title.into();
+            let (manifest, said) = checked(json).expect("used");
+            (manifest.icon, said.len())
+        };
+        assert_eq!(icon("GH".into(), "GitHub"), ("GH".into(), 0));
+        assert_eq!(icon("📅".into(), "Calendar"), ("📅".into(), 0));
+        assert_eq!(icon("".into(), "Feishu"), ("F".into(), 0), "none given: the title's first, nothing to say");
+        assert_eq!(icon("Feishu".into(), "Feishu"), ("F".into(), 1), "too long: said");
+        assert_eq!(icon("\u{1b}[".into(), " 飞书"), ("飞".into(), 1), "a control character is no icon");
+        assert_eq!(icon("".into(), " "), ("?".into(), 0), "a title of nothing: a question mark");
     }
 
     #[test]

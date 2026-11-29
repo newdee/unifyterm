@@ -73,10 +73,56 @@ pub struct Item {
     #[serde(default)]
     pub unread: bool,
     #[serde(default)]
-    pub tags: Vec<String>,
+    pub tags: Vec<Tag>,
     /// Whose turn it is, when the plugin knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<Waiting>,
+}
+
+/// A word on a row ("urgent", a group's name), in one of the theme's colors when given.
+/// A plain string is a tag without a color.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(from = "TagForm")]
+pub struct Tag {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+}
+
+/// The two ways a tag may be written.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TagForm {
+    Text(String),
+    Full {
+        text: String,
+        #[serde(default)]
+        color: Option<Color>,
+    },
+}
+
+impl From<TagForm> for Tag {
+    fn from(form: TagForm) -> Self {
+        match form {
+            TagForm::Text(text) => Self { text, color: None },
+            TagForm::Full { text, color } => Self { text, color },
+        }
+    }
+}
+
+/// One of the theme's colors, by name: UnifyTerm draws it as the theme in use has it, so a
+/// plugin looks right in every theme, dark or light. A name this version does not know is no color.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +344,19 @@ mod tests {
         let status: Status = serde_json::from_str(r#"{"text":"synced"}"#).expect("no tone");
         assert_eq!(status.tone, Tone::Fine);
         assert_eq!(serde_json::to_string(&Waiting::You).expect("written"), r#""you""#);
+    }
+
+    #[test]
+    fn a_tag_is_a_word_or_a_word_in_a_color_of_the_theme() {
+        let item: Item = serde_json::from_str(
+            r#"{"id":"c","title":"t","time":0,"tags":["work",{"text":"urgent","color":"red"},{"text":"x","color":"chartreuse"}]}"#,
+        )
+        .expect("read");
+        assert_eq!(item.tags[0], Tag { text: "work".into(), color: None }, "a plain string");
+        assert_eq!(item.tags[1].color, Some(Color::Red));
+        assert_eq!(item.tags[2].color, Some(Color::Unknown), "a color it does not know is read, and drawn as none");
+        let written = serde_json::to_value(&item.tags[1]).expect("written");
+        assert_eq!(written, serde_json::json!({"text": "urgent", "color": "red"}));
     }
 
     #[test]
