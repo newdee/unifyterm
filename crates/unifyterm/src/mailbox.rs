@@ -30,37 +30,15 @@ use unifyterm_mail::{Filter, Plan, Status, Stopper, Store, Summary, Thread, mess
 use form::Form;
 pub(crate) use form::Purpose;
 
+pub(super) use crate::inbox::look::Weight;
+use crate::inbox::look::{self, Colors, Widths};
 use crate::terminal::{Backdrop, Settings};
-use crate::theme::{Rgb, Theme};
 use crate::{seen_through, solid};
 
-/// The list of conversations: this share of the window, within these widths.
-const LIST_SHARE: f32 = 0.26;
-const LIST_NARROWEST: f32 = 240.;
-const LIST_WIDEST: f32 = 340.;
-/// A bubble grows to this share of the room beside a person's circle, and no wider than
-/// `BUBBLE_WIDEST` (lines longer than that are hard to read); never narrower than `BUBBLE_NARROWEST`
-/// unless the room itself is.
-const BUBBLE_SHARE: f32 = 0.8;
-const BUBBLE_WIDEST: f32 = 880.;
-const BUBBLE_NARROWEST: f32 = 200.;
-/// The widest the form that adds a mailbox is drawn.
-const FORM_WIDEST: f32 = 640.;
-/// The conversation's padding on each side, and a circle with the gap after it.
-const STREAM_PADDING: f32 = 20.;
-const CIRCLE_ROOM: f32 = 28. + 8.;
-/// What a bubble takes from its width around its words: its padding and border.
-const BUBBLE_INSIDE: f32 = 2. * 12. + 2.;
-/// A guess of a half-width character's width in a bubble's 13.5 px text, on the wide side of
-/// every system's fonts: a line guessed to wrap is given the bubble's width, which is always safe;
-/// one guessed not to, and wrapping after all, would be measured short.
-const CELL_GUESS: f32 = 8.;
 /// The most people To and Cc list from.
 const CONTACTS_MOST: usize = 500;
 /// The most conversations the list shows.
 const LIST_MOST: usize = 200;
-/// The colors a person's circle, or a mailbox's dot, may have: red, green, yellow, blue, magenta, cyan of the theme.
-const CIRCLES: [usize; 6] = [1, 2, 3, 4, 5, 6];
 /// The colors of the mailboxes' dots, in order: cyan, red, green, yellow, magenta, blue.
 const DOTS: [usize; 6] = [6, 1, 2, 3, 5, 4];
 /// How long a sync waits before it asks again for the lock another holds.
@@ -165,39 +143,6 @@ pub(crate) struct MailView {
     widths: Widths,
 }
 
-/// The widths that follow the window: the list, and the widest a bubble grows. Text that wraps
-/// is given a definite width (GPUI measures text in a row on one line otherwise): this one.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Widths {
-    window: f32,
-    list: f32,
-    bubble: f32,
-}
-
-impl Widths {
-    fn of(window: f32) -> Self {
-        let list = (window * LIST_SHARE).clamp(LIST_NARROWEST, LIST_WIDEST);
-        let room = (window - list - 2. * STREAM_PADDING - CIRCLE_ROOM).max(BUBBLE_INSIDE * 2.);
-        let bubble = (room * BUBBLE_SHARE).clamp(room.min(BUBBLE_NARROWEST), BUBBLE_WIDEST);
-        Self { window, list, bubble }
-    }
-
-    /// The form's width: the room beside the list (`beside`: its width, 0 when it is not
-    /// there), less the padding, no wider than reads well.
-    fn form(self, beside: f32) -> f32 {
-        (self.window - beside - 2. * STREAM_PADDING).clamp(0., FORM_WIDEST)
-    }
-
-    /// Whether `text` wraps in a bubble this wide: by the guess, which errs on the side of wrapping.
-    fn wraps(self, text: &str) -> bool {
-        let inside = self.bubble - BUBBLE_INSIDE;
-        text.lines().any(|line| {
-            let cells = unicode_width::UnicodeWidthStr::width(line);
-            f32::from(u16::try_from(cells).unwrap_or(u16::MAX)) * CELL_GUESS > inside
-        })
-    }
-}
-
 /// Whether a note is good news.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tone {
@@ -245,7 +190,7 @@ impl MailView {
             input_bounds: None,
             form: None,
             menu: None,
-            widths: Widths::of(LIST_WIDEST / LIST_SHARE),
+            widths: Widths::initial(),
         };
         view.refresh(Read::Always);
         view
@@ -640,51 +585,9 @@ impl EntityInputHandler for MailView {
     }
 }
 
-/// A time as the view shows it: the time of day for today, else the day too.
-fn when(ms: i64) -> String {
-    use chrono::{Datelike as _, Local, TimeZone as _};
-    let Some(at) = Local.timestamp_millis_opt(ms).single() else { return String::new() };
-    let now = Local::now();
-    if at.date_naive() == now.date_naive() {
-        at.format("%H:%M").to_string()
-    } else if at.year() == now.year() {
-        at.format("%m-%d %H:%M").to_string()
-    } else {
-        at.format("%Y-%m-%d").to_string()
-    }
-}
-
-/// A person's circle color: the same person, the same color.
-fn circle(theme: &Theme, who: &str) -> Rgb {
-    let sum = who.bytes().fold(0usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(usize::from(byte)));
-    theme.ansi[CIRCLES[sum % CIRCLES.len()]]
-}
-
-/// The first letter of a name, for its circle.
-fn initial(who: &str) -> SharedString {
-    who.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default().into()
-}
-
 impl MailView {
     fn colors(&self) -> Colors {
-        let theme = &self.settings.theme;
-        Colors {
-            ink: solid(theme.foreground),
-            muted: solid(theme.muted()),
-            rule: solid(theme.rule()),
-            edge: solid(theme.edge()),
-            panel: solid(theme.panel()),
-            well: solid(theme.well()),
-            accent: solid(theme.accent()),
-            back: solid(theme.background),
-            blue: solid(theme.background.toward(theme.ansi[4], 0.22)),
-            blue_edge: solid(theme.rule().toward(theme.ansi[4], 0.45)),
-            draft: solid(theme.ansi[5]),
-            draft_back: solid(theme.background.toward(theme.ansi[5], 0.1)),
-            wrong: solid(theme.ansi[1]),
-            waiting: solid(theme.ansi[3]),
-            fine: solid(theme.ansi[2]),
-        }
+        Colors::of(&self.settings.theme)
     }
 
     /// The list: the mailboxes, what their syncs say, the filters, and the conversations.
@@ -855,7 +758,7 @@ impl MailView {
             let (text, failed) = match (plan, self.statuses.iter().find(|(address, _)| address == &mailbox.address)) {
                 (Err(why), _) => (why.clone(), true),
                 (Ok(_), Some((_, status))) if status.failed => (status.text.clone(), true),
-                (Ok(_), Some((_, status))) => (format!("{} {}", status.text, when(status.at_ms)), false),
+                (Ok(_), Some((_, status))) => (format!("{} {}", status.text, look::when(status.at_ms)), false),
                 (Ok(_), None) => ("waiting to sync".to_owned(), false),
             };
             let shown = if self.plans.len() > 1 { format!("{}: {text}", mailbox.name) } else { text };
@@ -868,43 +771,26 @@ impl MailView {
 
     /// All, Unread, To answer, Sent: each with how many it has.
     fn filters(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
-        let colors = self.colors();
-        let theme = &self.settings.theme;
-        div().flex_none().flex().gap(px(2.)).px_2().py(px(5.)).border_b_1().border_color(colors.rule).children(
-            Shown::ALL.into_iter().enumerate().map(|(at, shown)| {
-                let on = self.shown == shown;
-                let count = self.threads.iter().filter(|summary| shown.keeps(summary)).count();
-                div()
-                    .id(("shown", at))
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .gap(px(3.))
-                    .py(px(3.))
-                    .rounded(px(theme.button_rounding()))
-                    .when(on, |pill| pill.bg(colors.well))
-                    .text_size(px(11.5))
-                    .text_color(if on { colors.ink } else { colors.muted })
-                    .when(on, |pill| pill.font_weight(FontWeight::SEMIBOLD))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(shown, cx)))
-                    .child(shown.label())
-                    .when(shown != Shown::All, |pill| {
-                        pill.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(colors.accent)
-                                .child(SharedString::from(count.to_string())),
-                        )
-                    })
-            }),
-        )
+        let filters: Vec<look::Filter> = Shown::ALL
+            .into_iter()
+            .map(|shown| look::Filter {
+                label: shown.label(),
+                count: (shown != Shown::All)
+                    .then(|| self.threads.iter().filter(|summary| shown.keeps(summary)).count()),
+                on: self.shown == shown,
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        look::filters(&self.settings.theme, &filters, move |at| {
+            let view = view.clone();
+            Box::new(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| this.show(Shown::ALL[at], cx));
+            })
+        })
     }
-
     /// One conversation in the list: who, when, the subject, its mailbox (when all show), and a
     /// draft or an answer waiting.
     fn row(&self, summary: &Summary, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
-        let theme = &self.settings.theme;
         let colors = self.colors();
         let id = summary.id;
         let chosen = self.chosen == Some(id) && self.form.is_none();
@@ -917,92 +803,27 @@ impl MailView {
         } else {
             None
         };
-        let from = (self.showing.is_none() && self.plans.len() > 1).then(|| {
-            let dot = self.dot(&summary.account);
-            div()
-                .flex_none()
-                .px(px(5.))
-                .rounded(px(3.))
-                .text_size(px(10.5))
-                .text_color(dot)
-                .bg(dot.opacity(0.16))
-                .child(SharedString::from(self.name_of(&summary.account)))
-        });
-        div()
-            .id(("thread", usize::try_from(id).unwrap_or_default()))
-            .flex()
-            .gap_3()
-            .px_2()
-            .py_2()
-            .rounded(px(theme.rounding))
-            .when(chosen, |row| row.bg(solid(theme.selection)))
-            .when(!chosen, |row| row.hover(move |row| row.bg(colors.well)))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| {
+        let badge = (self.showing.is_none() && self.plans.len() > 1)
+            .then(|| (self.name_of(&summary.account), self.dot(&summary.account)));
+        let row = look::Row {
+            key: usize::try_from(id).unwrap_or_default(),
+            title: summary.with.clone(),
+            unread: summary.unread > 0,
+            at_ms: summary.last_at_ms,
+            badge,
+            line: summary.subject.clone(),
+            tag,
+            chosen,
+        };
+        look::row(
+            &self.settings.theme,
+            &row,
+            cx.listener(move |this, _, window, cx| {
                 window.focus(&this.focus);
                 this.choose(id, cx);
-            }))
-            .child(self.circle_of(&summary.with, 32.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(self.row_head(summary))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(px(12.))
-                            .text_color(colors.muted)
-                            .children(from)
-                            .child(div().min_w_0().truncate().child(SharedString::from(summary.subject.clone()))),
-                    )
-                    .children(tag.map(|(text, color)| {
-                        div().text_size(px(11.)).text_color(color).child(SharedString::from(text))
-                    })),
-            )
+            }),
+        )
     }
-
-    /// A row's first line: who, a dot when unread, when.
-    fn row_head(&self, summary: &Summary) -> gpui::Div {
-        let colors = self.colors();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(if summary.unread > 0 { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
-                    .child(SharedString::from(summary.with.clone())),
-            )
-            .when(summary.unread > 0, |line| line.child(div().size(px(7.)).rounded_full().bg(colors.accent)))
-            .child(
-                div().text_size(px(11.)).text_color(colors.muted).child(SharedString::from(when(summary.last_at_ms))),
-            )
-    }
-
-    fn circle_of(&self, who: &str, size: f32) -> gpui::Div {
-        let color = circle(&self.settings.theme, who);
-        div()
-            .flex_none()
-            .size(px(size))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(solid(self.settings.theme.background.toward(color, 0.28)))
-            .text_color(solid(color))
-            .text_size(px(size * 0.42))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(initial(who))
-    }
-
     /// The chosen conversation: its head, its mails as bubbles, its draft, the answer line.
     fn conversation(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let colors = self.colors();
@@ -1100,93 +921,45 @@ impl MailView {
 
     /// One mail as a bubble: theirs on the left, yours on the right.
     fn bubble(&self, mail: &unifyterm_mail::Mail, at: usize, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
-        let colors = self.colors();
-        let theme = &self.settings.theme;
         let (own, quoted) = message::fold_quote(&mail.text);
         let open = self.quotes_open.contains(&mail.id);
         let id = mail.id;
         let words = if open { mail.text.clone() } else { own };
-        let widest = self.widths.bubble;
-        let wraps = self.widths.wraps(&words);
-        let mut bubble = div()
-            .max_w(px(widest))
-            .when(wraps, |bubble| bubble.w(px(widest)))
-            .px_3()
-            .py_2()
-            .rounded(px(theme.panel_rounding() + 4.))
-            .border_1()
-            .border_color(if self.nav.zone == keys::Zone::Conversation && at == self.nav.message_at {
-                colors.accent
-            } else if mail.outgoing {
-                colors.blue_edge
-            } else {
-                colors.rule
-            })
-            .bg(if mail.outgoing { colors.blue } else { colors.panel })
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .text_size(px(11.5))
-                    .text_color(colors.muted)
-                    .when(mail.outgoing, gpui::Styled::justify_end)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(colors.ink).child(SharedString::from(
-                        if mail.outgoing { "You".to_owned() } else { mail.from.shown().to_owned() },
-                    )))
-                    .child(SharedString::from(when(mail.at_ms))),
-            )
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    // Words that wrap are given the width they wrap at: measured and drawn alike.
-                    .when(wraps, |text| text.w(px(widest - BUBBLE_INSIDE)))
-                    .child(self.words(&words, at)),
-            );
-        if quoted > 0 {
-            let label =
-                if open { "hide the quoted mail".to_owned() } else { format!("show the {quoted} quoted lines") };
-            bubble = bubble.child(
-                div()
-                    .id(("quote", usize::try_from(id).unwrap_or_default()))
-                    .text_size(px(11.5))
-                    .text_color(colors.muted)
-                    .underline()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.quotes_open.remove(&id) {
-                            this.quotes_open.insert(id);
-                        }
-                        cx.notify();
-                    }))
-                    .child(SharedString::from(label)),
-            );
-        }
-        if !mail.attachments.is_empty() {
-            bubble = bubble.child(div().flex().flex_wrap().gap_1().children(mail.attachments.iter().map(|file| {
-                div()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(theme.button_rounding()))
-                    .border_1()
-                    .border_color(colors.rule)
-                    .bg(colors.back)
-                    .text_size(px(11.5))
-                    .child(SharedString::from(format!("📎 {} · {} KB", file.name, file.bytes.div_ceil(1024))))
-            })));
-        }
-        let who = if mail.outgoing { "you" } else { mail.from.shown() };
-        div()
-            .flex()
-            .gap_2()
-            .when(mail.outgoing, gpui::Styled::flex_row_reverse)
-            .child(self.circle_of(who, 28.))
-            .child(bubble)
-            .into_any_element()
+        let marks = look::Marks {
+            cursor: self.nav.zone == keys::Zone::Conversation && at == self.nav.message_at,
+            selected: self
+                .nav
+                .visual
+                .filter(|visual| self.nav.mode == keys::Mode::Visual && visual.message == at)
+                .map(|visual| visual.bytes(&words)),
+        };
+        let message = look::Bubble {
+            key: usize::try_from(id).unwrap_or_default(),
+            mine: mail.outgoing,
+            author: mail.from.shown().to_owned(),
+            at_ms: mail.at_ms,
+            words,
+            quoted,
+            open,
+            files: mail
+                .attachments
+                .iter()
+                .map(|file| (file.name.clone(), u64::try_from(file.bytes).unwrap_or(u64::MAX)))
+                .collect(),
+        };
+        look::bubble(
+            &self.settings.theme,
+            self.widths,
+            &message,
+            &marks,
+            cx.listener(move |this, _, _, cx| {
+                if !this.quotes_open.remove(&id) {
+                    this.quotes_open.insert(id);
+                }
+                cx.notify();
+            }),
+        )
     }
-
     /// The draft waiting in the conversation: a dashed box, with Drop, Edit and Send.
     fn draft_box(&self, draft: &unifyterm_mail::Draft, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
         let colors = self.colors();
@@ -1254,20 +1027,6 @@ impl MailView {
             .into_any_element()
     }
 
-    /// A mail's words: the part selected in VISUAL, when it is this mail, marked.
-    fn words(&self, words: &str, at: usize) -> gpui::AnyElement {
-        let text = SharedString::from(words.to_owned());
-        match self.nav.visual.filter(|visual| self.nav.mode == keys::Mode::Visual && visual.message == at) {
-            Some(visual) => {
-                let marked = gpui::HighlightStyle {
-                    background_color: Some(crate::solid(self.settings.theme.ansi[3]).opacity(0.45)),
-                    ..gpui::HighlightStyle::default()
-                };
-                gpui::StyledText::new(text).with_highlights(vec![(visual.bytes(words), marked)]).into_any_element()
-            }
-            None => text.into_any_element(),
-        }
-    }
     /// The menu of a mailbox: sign in again, change it, remove it (asked twice).
     fn menu(&self, cx: &mut Context<'_, Self>) -> Option<gpui::AnyElement> {
         let menu = self.menu.clone()?;
@@ -1388,60 +1147,14 @@ impl MailView {
         weight: Weight,
         click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
-        let strong = weight == Weight::Strong;
-        let colors = self.colors();
-        let theme = &self.settings.theme;
-        div()
-            .id(id)
-            .flex_none()
-            .px_3()
-            .py_1()
-            .rounded(px(theme.button_rounding()))
-            .border_1()
-            .border_color(if strong { colors.accent } else { colors.rule })
-            .bg(if strong { colors.accent } else { colors.panel })
-            .text_color(if strong { colors.back } else { colors.ink })
-            .text_size(px(12.))
-            .font_weight(if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-            .cursor_pointer()
-            .hover(move |button| button.border_color(colors.edge))
-            .on_click(click)
-            .child(label)
+        look::button(&self.settings.theme, id, label, weight, click)
     }
 }
-
 /// Whether a pill is pressed: the mailbox it names is the one shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Press {
     On,
     Off,
-}
-
-/// A button that is the main thing to press, or one of the others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Weight {
-    Strong,
-    Plain,
-}
-
-/// The view's colors, from the theme.
-#[derive(Clone, Copy)]
-struct Colors {
-    ink: Hsla,
-    muted: Hsla,
-    rule: Hsla,
-    edge: Hsla,
-    panel: Hsla,
-    well: Hsla,
-    accent: Hsla,
-    back: Hsla,
-    blue: Hsla,
-    blue_edge: Hsla,
-    draft: Hsla,
-    draft_back: Hsla,
-    wrong: Hsla,
-    waiting: Hsla,
-    fine: Hsla,
 }
 
 impl Render for MailView {
@@ -1529,44 +1242,4 @@ pub(crate) fn start_sync(plan: Plan, on_new: Vec<String>) -> Arc<Stopper> {
         log::warn!("mail: the sync could not start: {error}");
     }
     stopper
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_widths_follow_the_window_within_their_bounds() {
-        let full = Widths::of(1920.);
-        assert!((full.list - LIST_WIDEST).abs() < 0.5, "a wide window: the widest list, {}", full.list);
-        assert!((full.bubble - BUBBLE_WIDEST).abs() < 0.5, "and bubbles as wide as is readable, {}", full.bubble);
-        let usual = Widths::of(1100.);
-        assert!(usual.list > LIST_NARROWEST && usual.list < LIST_WIDEST);
-        assert!(usual.bubble > 560., "more than the old fixed width when there is room: {}", usual.bubble);
-        let narrow = Widths::of(640.);
-        assert!((narrow.list - LIST_NARROWEST).abs() < 0.5);
-        let room = 640. - narrow.list - 2. * STREAM_PADDING - CIRCLE_ROOM;
-        assert!(narrow.bubble <= room, "a bubble never wider than its room: {} of {room}", narrow.bubble);
-        let tiny = Widths::of(300.);
-        assert!(tiny.bubble >= BUBBLE_INSIDE, "something to draw in: {}", tiny.bubble);
-        // The form beside the list, or alone: full screen it stops at the widest that reads well.
-        assert!((full.form(full.list) - FORM_WIDEST).abs() < 0.5);
-        let small = Widths::of(800.);
-        let beside = small.form(small.list);
-        assert!((beside - (800. - small.list - 2. * STREAM_PADDING)).abs() < 0.5, "the room beside the list: {beside}");
-        assert!(small.form(0.) > beside, "no list: more room");
-        assert!((usual.form(usual.list) - FORM_WIDEST).abs() < 0.5, "no wider than reads well");
-        assert!(tiny.form(tiny.list) >= 0., "never less than nothing");
-    }
-
-    #[test]
-    fn a_line_is_guessed_to_wrap_by_the_bubbles_width_and_errs_on_wrapping() {
-        let usual = Widths::of(1100.);
-        assert!(!usual.wraps("好，周四 10 点。"), "a short line fits");
-        assert!(usual.wraps(&"可以接受，公告里写一句就行。".repeat(6)), "a long one wraps");
-        let narrow = Widths::of(640.);
-        let line = "0.8 的发布原来定在周五。市场那边希望周四上午就能发公告。";
-        assert!(narrow.wraps(line) && !Widths::of(1920.).wraps(line), "the same line wraps when the window is narrow");
-        assert_eq!(usual.wraps("short\nshort"), usual.wraps("short"), "each line on its own");
-    }
 }

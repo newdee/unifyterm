@@ -6,13 +6,14 @@
 
 use std::path::PathBuf;
 
-use gpui::{ClipboardItem, Context, FontWeight, Keystroke, SharedString, Window, div, img, prelude::*, px};
+use gpui::{ClipboardItem, Context, Keystroke, SharedString, Window, div, prelude::*, px};
 use unifyterm_mail::{Draft, Plan};
 
 use super::compose::Part;
 use super::{MailView, Read, Shown, Tone};
 use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Side, Step};
 pub(super) use crate::inbox::keys::{Direction, Mode, Use, Zone};
+use crate::inbox::look;
 
 /// Where the mail's keys are: the inbox's; what a confirmation does is the mail's.
 pub(super) type Nav = inbox::Nav<Pending>;
@@ -50,24 +51,55 @@ pub(super) enum Undo {
     Dropped(Draft),
 }
 
-/// An overlay's share of the window, and the widest it is drawn: the keys, and the rest.
-const CARD_SHARE: f32 = 0.92;
-const HELP_WIDEST: f32 = 1100.;
-const CARD_WIDEST: f32 = 720.;
-/// A group of keys in the help: its width, a key's column and the gap after it.
-const HELP_GROUP: f32 = 320.;
-const HELP_KEY: f32 = 130.;
-const HELP_GAP: f32 = 12.;
+/// What the files' card says under them.
+const FILES_SAID: &str = "Enter opens with the system's program · s saves to Downloads · p shows it here. Fetched from the server the first time, kept after.";
 
-/// An overlay's width in a window `window` wide.
-fn card_width(window: f32, widest: f32) -> f32 {
-    (window * CARD_SHARE).min(widest).max(0.)
-}
-
+/// All the mail's keys, as `?` shows them.
+const HELP: [(&str, &[(&str, &str)]); 7] = [
+    (
+        "Everywhere (NORMAL)",
+        &[
+            ("1 2 3 4, Tab, h l", "zones"),
+            ("j k, g G", "move"),
+            ("f F", "filter"),
+            ("/", "search"),
+            ("c", "new mail"),
+            ("q, Esc", "the terminal"),
+            ("?", "these keys"),
+        ],
+    ),
+    ("[1] Mailboxes", &[("Enter", "show it"), ("a", "add"), ("s", "sign in again"), ("m", "change"), ("x", "remove")]),
+    ("[2] Conversations", &[("Enter", "open"), ("e", "archive (u undoes)"), ("U", "unread again"), ("r", "answer")]),
+    (
+        "[3] Conversation",
+        &[
+            ("j k", "mail by mail"),
+            ("o", "quoted mail"),
+            ("y", "copy the mail"),
+            ("v V", "select words, lines"),
+            ("r R", "answer, answer all"),
+            (">", "quote into the answer"),
+            ("t", "files"),
+            ("S E D", "draft: send, edit, drop"),
+        ],
+    ),
+    ("VISUAL", &[("h l, w b, j k", "select"), ("y", "copy"), (">", "quote"), ("Esc", "out")]),
+    (
+        "[4] Writing (INSERT)",
+        &[
+            ("i", "write"),
+            ("Tab", "To, Cc, words"),
+            ("typing in To, Cc", "the people listed"),
+            ("↑ ↓, Enter", "choose one"),
+            ("Backspace", "the last person, when nothing is typed"),
+            ("Ctrl+Enter", "send (asks first)"),
+            ("Esc", "NORMAL, the words kept"),
+        ],
+    ),
+    ("Files", &[("j k", "choose"), ("Enter", "open"), ("s", "save to Downloads"), ("p", "preview")]),
+];
 /// How many files of the same name Downloads may have before saving gives up.
 const SAME_NAMES: usize = 1000;
-/// The longest a text attachment's preview reads.
-const PREVIEW_CHARS: usize = 6000;
 
 impl MailView {
     /// A key in the mail view; whether it was the view's. The inbox takes it; what it says is
@@ -371,13 +403,7 @@ impl MailView {
     /// The line at the foot: the mode, where the keys go, and the keys there.
     pub(super) fn foot_line(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let colors = self.colors();
-        let theme = &self.settings.theme;
         let mode = if self.form.is_some() { Mode::Insert } else { self.nav.mode };
-        let (word, back) = match mode {
-            Mode::Normal => ("NORMAL", crate::solid(theme.ansi[4])),
-            Mode::Insert => ("INSERT", crate::solid(theme.ansi[2])),
-            Mode::Visual => ("VISUAL", crate::solid(theme.ansi[3])),
-        };
         let place = match (&self.nav.overlay, &self.nav.searching, self.form.is_some()) {
             (Some(Overlay::Help), _, _) => "all keys".to_owned(),
             (Some(Overlay::Files { .. }), _, _) => "files".to_owned(),
@@ -409,38 +435,8 @@ impl MailView {
                 .size_full(),
             )
         });
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py(px(3.))
-            .border_t_1()
-            .border_color(colors.rule)
-            .bg(crate::seen_through(theme.bar(), theme.opacity))
-            .text_size(px(12.))
-            .child(
-                div()
-                    .px_2()
-                    .rounded(px(3.))
-                    .bg(back)
-                    .text_color(colors.back)
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(11.))
-                    .child(word),
-            )
-            .child(div().text_color(colors.muted).child(SharedString::from(place)))
-            .children(search)
-            .child(div().flex().gap_3().overflow_hidden().children(hints.into_iter().map(|(key, what)| {
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(div().text_color(crate::solid(theme.ansi[6])).font_weight(FontWeight::SEMIBOLD).child(key))
-                    .child(div().text_color(colors.muted).child(what))
-            })))
+        look::foot_line(&self.settings.theme, mode, place, search, &hints)
     }
-
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
         if self.nav.overlay.is_some() {
             return match self.nav.overlay {
@@ -501,166 +497,22 @@ impl MailView {
     /// What is over the mail, when something is.
     pub(super) fn overlay_card(&self) -> Option<gpui::AnyElement> {
         let overlay = self.nav.overlay.as_ref()?;
-        let colors = self.colors();
-        let theme = &self.settings.theme;
-        // A definite width (GPUI measures words that wrap on one line otherwise): the window's share, up to a
-        // width that reads well; the keys take more.
-        let widest = if matches!(overlay, Overlay::Help) { HELP_WIDEST } else { CARD_WIDEST };
-        let card = div()
-            .id("overlay-card")
-            .w(px(card_width(self.widths.window, widest)))
-            .max_h(gpui::relative(0.88))
-            .overflow_y_scroll()
-            .track_scroll(&self.overlay_scroll)
-            .p_4()
-            .rounded(px(theme.panel_rounding() + 2.))
-            .border_1()
-            .border_color(colors.edge)
-            .bg(colors.panel)
-            .flex()
-            .flex_col()
-            .gap_2();
-        let card = match overlay {
-            Overlay::Help => card.child(div().font_weight(FontWeight::SEMIBOLD).child("All keys")).child(self.help()),
-            Overlay::Confirm { text, .. } => card
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Sure?"))
-                .child(div().child(SharedString::from(text.clone())))
-                .child(div().text_size(px(12.)).text_color(colors.muted).child("y: yes · any other key: no")),
-            Overlay::Files { cursor } => {
-                let files = self.current_mail().map(|mail| mail.attachments.clone()).unwrap_or_default();
-                card.child(div().font_weight(FontWeight::SEMIBOLD).child("Files"))
-                    .children(files.into_iter().enumerate().map(|(at, file)| {
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap_6()
-                            .px_2()
-                            .py(px(3.))
-                            .rounded(px(theme.button_rounding()))
-                            .when(at == *cursor, |row| row.bg(crate::solid(theme.selection)))
-                            .child(SharedString::from(file.name))
-                            .child(div().text_color(colors.muted).child(SharedString::from(format!(
-                                "{} KB",
-                                file.bytes.div_ceil(1024)
-                            ))))
-                    }))
-                    .child(div().text_size(px(12.)).text_color(colors.muted).child(
-                        "Enter opens with the system's program · s saves to Downloads · p shows it here. Fetched from the server the first time, kept after.",
-                    ))
-            }
-            Overlay::Preview { name, path, .. } => card
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name.clone())))
-                .child(preview(path, colors.ink)),
+        let files: Vec<(String, u64)> = self
+            .current_mail()
+            .map(|mail| {
+                mail.attachments
+                    .iter()
+                    .map(|file| (file.name.clone(), u64::try_from(file.bytes).unwrap_or(u64::MAX)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shown = match overlay {
+            Overlay::Help => look::Card::Help(&HELP),
+            Overlay::Confirm { text, .. } => look::Card::Confirm(text),
+            Overlay::Files { cursor } => look::Card::Files { files: &files, cursor: *cursor, said: FILES_SAID },
+            Overlay::Preview { name, path, .. } => look::Card::Preview { name, path },
         };
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(gpui::black().opacity(0.45))
-                .child(card)
-                .into_any_element(),
-        )
-    }
-
-    fn help(&self) -> gpui::Div {
-        let colors = self.colors();
-        let cyan = crate::solid(self.settings.theme.ansi[6]);
-        let groups: [(&str, &[(&str, &str)]); 7] = [
-            (
-                "Everywhere (NORMAL)",
-                &[
-                    ("1 2 3 4, Tab, h l", "zones"),
-                    ("j k, g G", "move"),
-                    ("f F", "filter"),
-                    ("/", "search"),
-                    ("c", "new mail"),
-                    ("q, Esc", "the terminal"),
-                    ("?", "these keys"),
-                ],
-            ),
-            (
-                "[1] Mailboxes",
-                &[("Enter", "show it"), ("a", "add"), ("s", "sign in again"), ("m", "change"), ("x", "remove")],
-            ),
-            (
-                "[2] Conversations",
-                &[("Enter", "open"), ("e", "archive (u undoes)"), ("U", "unread again"), ("r", "answer")],
-            ),
-            (
-                "[3] Conversation",
-                &[
-                    ("j k", "mail by mail"),
-                    ("o", "quoted mail"),
-                    ("y", "copy the mail"),
-                    ("v V", "select words, lines"),
-                    ("r R", "answer, answer all"),
-                    (">", "quote into the answer"),
-                    ("t", "files"),
-                    ("S E D", "draft: send, edit, drop"),
-                ],
-            ),
-            ("VISUAL", &[("h l, w b, j k", "select"), ("y", "copy"), (">", "quote"), ("Esc", "out")]),
-            (
-                "[4] Writing (INSERT)",
-                &[
-                    ("i", "write"),
-                    ("Tab", "To, Cc, words"),
-                    ("typing in To, Cc", "the people listed"),
-                    ("↑ ↓, Enter", "choose one"),
-                    ("Backspace", "the last person, when nothing is typed"),
-                    ("Ctrl+Enter", "send (asks first)"),
-                    ("Esc", "NORMAL, the words kept"),
-                ],
-            ),
-            ("Files", &[("j k", "choose"), ("Enter", "open"), ("s", "save to Downloads"), ("p", "preview")]),
-        ];
-        div().flex().flex_wrap().gap_x_8().gap_y_3().text_size(px(12.5)).children(groups.into_iter().map(
-            |(title, keys)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(HELP_GROUP))
-                    .child(div().text_color(colors.accent).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .children(keys.iter().map(|(key, what)| {
-                        div()
-                            .flex()
-                            .gap(px(HELP_GAP))
-                            .child(div().w(px(HELP_KEY)).flex_none().text_color(cyan).child(*key))
-                            .child(div().w(px(HELP_GROUP - HELP_KEY - HELP_GAP)).text_color(colors.ink).child(*what))
-                    }))
-            },
-        ))
-    }
-}
-
-/// A file shown in the window: a picture as it is, text as text, anything else said.
-fn preview(path: &std::path::Path, ink: gpui::Hsla) -> gpui::AnyElement {
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg") {
-        return img(path.to_path_buf()).max_w(px(760.)).max_h(px(460.)).into_any_element();
-    }
-    match std::fs::read(path) {
-        Ok(bytes) if !bytes.contains(&0) => {
-            let text: String = String::from_utf8_lossy(&bytes).chars().take(PREVIEW_CHARS).collect();
-            div()
-                .id("preview-text")
-                .max_h(px(460.))
-                .overflow_y_scroll()
-                .text_size(px(12.5))
-                .text_color(ink)
-                .child(SharedString::from(text))
-                .into_any_element()
-        }
-        Ok(_) => {
-            div().child("This file cannot be shown here: Enter opens it with the system's program.").into_any_element()
-        }
-        Err(error) => div().child(SharedString::from(format!("{error}"))).into_any_element(),
+        Some(look::card(&self.settings.theme, self.widths.window, &shown, &self.overlay_scroll))
     }
 }
 
@@ -690,15 +542,6 @@ fn free_name(folder: &std::path::Path, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_overlay_is_as_wide_as_the_window_allows_up_to_what_reads_well() {
-        assert!((card_width(2560., CARD_WIDEST) - CARD_WIDEST).abs() < 0.01);
-        assert!((card_width(2560., HELP_WIDEST) - HELP_WIDEST).abs() < 0.01, "the keys take more");
-        assert!((card_width(600., CARD_WIDEST) - 600. * CARD_SHARE).abs() < 0.01, "a narrow window: its share");
-        assert!(card_width(0., CARD_WIDEST) >= 0.);
-        const { assert!(HELP_GROUP - HELP_KEY - HELP_GAP > 0., "room for what a key does") };
-    }
 
     #[test]
     fn a_file_saved_stays_in_downloads_under_a_name_not_taken() {
