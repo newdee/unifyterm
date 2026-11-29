@@ -64,7 +64,7 @@ irm https://raw.githubusercontent.com/newdee/unifyterm/main/install.ps1 | iex
 
 On Linux the window needs Vulkan and xkbcommon (on Debian and Ubuntu: `mesa-vulkan-drivers libxkbcommon-x11-0`). Updating: `brew upgrade unifyterm`, `scoop update unifyterm`, or the same one line again.
 
-The builds are not signed yet. Windows SmartScreen may ask once ("More info", then "Run anyway"); macOS asks once (right-click the app, then "Open").
+The macOS builds are signed with a Developer ID, so the system keychain's "Always Allow" for the mail's passwords lasts from one update to the next. They are not notarized yet: a `.dmg` downloaded in a browser is still checked once (right-click the app, then "Open"); `install.sh` and Homebrew are not. The Windows builds are not signed yet: SmartScreen may ask once ("More info", then "Run anyway").
 
 Uninstalling keeps your settings, history and log (see [Where things are](#where-things-are)).
 
@@ -415,7 +415,7 @@ The history is one SQLite file, `history.db`; a copy works on every system. `upd
 - The white-text rule for light themes covers white and bright white on the theme's background. A program that writes another color the theme has made light is left as it wrote it.
 - A wallpaper is blended toward its own edges where the window shows them, over about half a pixel of the picture: 2 rows of the window for a picture of 400 by 200 made 3 times larger, and more the smaller the picture is. A picture of the window's size or larger shows none of it.
 - Mail: read while a window is open or `ut mail sync` runs; the inbox and the sent folder only. The browser sign-in (Outlook) was tried against a pretend sign-in service; against Microsoft, only as far as getting a code. Attachments are named, not saved or opened. The answer line takes text at its end (Backspace, no cursor within it). It was tried against a pretend IMAP and SMTP server on this machine, through SOCKS5 and HTTP proxies too, not yet against each real service; the window was looked at on Windows only.
-- The builds are not signed.
+- The Windows builds are not signed, and the macOS builds are not notarized.
 
 ## License
 

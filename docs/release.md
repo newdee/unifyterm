@@ -34,7 +34,7 @@
 ## 3. 签名（可选，需要证书）
 
 - Windows：用代码签名证书给 `unifyterm.exe`、`ut.exe` 和 MSI 签名（`signtool sign /fd sha256 /tr <时间戳服务器> /td sha256 …`）。没有签名时 SmartScreen 会警告一次。
-- macOS：用 Developer ID 签名 `.app`（`codesign --deep --options runtime`），再用 `xcrun notarytool submit` 公证，`xcrun stapler staple`。没有签名时 Gatekeeper 会拦一次。
+- macOS：release.yml 已用 Developer ID 签名（仓库 Secrets `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD`、`APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID`）：单独的 `unifyterm`、`ut` 各自签名（不用 `--deep`：在包里签的程序单独拿出来会验签失败、被系统杀掉，smep 踩过），`.app` 由 `make-app.sh` 签。公证要 `APPLE_ID` 和 `APPLE_PASSWORD`（App 专用密码）两个 Secret，设了就 `notarytool submit` dmg 再 `stapler staple`；没设只签名。没有公证时，浏览器下载的 dmg 第一次打开 Gatekeeper 会拦一次。
 
 ## 4. winget
 
