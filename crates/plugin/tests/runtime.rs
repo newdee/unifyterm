@@ -1,0 +1,129 @@
+//! A plugin kept running for the window ([`runtime::run`]) against the pretend plugin: started,
+//! listened to, started again when it ends, stopped.
+
+mod common;
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use common::{fake, hello};
+use unifyterm_plugin::runtime::{self, Event, Restart, Spec, Stop};
+use unifyterm_plugin::wire::Notice;
+
+/// Short waits, for the tests; the first longer than a run of a plugin that ends at once takes
+/// (one wait for what it says, 200 ms), or every run would count as a good one.
+const QUICK: Restart = Restart { first: Duration::from_millis(500), most: Duration::from_secs(2) };
+
+/// A plugin kept running on a thread; what it was told, as it comes.
+struct Running {
+    stop: Arc<Stop>,
+    events: Arc<Mutex<Vec<Event>>>,
+    thread: std::thread::JoinHandle<()>,
+    _data: tempfile::TempDir,
+}
+
+fn running(command: Vec<String>) -> Running {
+    let data = tempfile::tempdir().expect("a folder");
+    let spec = Spec { command, params: hello(data.path().to_owned()), restart: QUICK };
+    let (stop, events) = (Arc::new(Stop::default()), Arc::new(Mutex::new(Vec::new())));
+    let (stopping, told) = (Arc::clone(&stop), Arc::clone(&events));
+    let thread = std::thread::spawn(move || {
+        runtime::run(&spec, &stopping, &mut |event| told.lock().unwrap_or_else(PoisonError::into_inner).push(event));
+    });
+    Running { stop, events, thread, _data: data }
+}
+
+impl Running {
+    /// Waits (at most 10 s) until what was told so far passes `seen`.
+    fn until(&self, seen: impl Fn(&[Event]) -> bool) -> Vec<Event> {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = self.events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if seen(&events) || Instant::now() > until {
+                return events;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Stops it; how long that took, and all that was told.
+    fn stop(self) -> (Duration, Vec<Event>) {
+        let started = Instant::now();
+        self.stop.stop();
+        self.thread.join().expect("the plugin's thread");
+        let took = started.elapsed();
+        (took, self.events.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    }
+}
+
+fn ups(events: &[Event]) -> usize {
+    events.iter().filter(|event| matches!(event, Event::Up { .. })).count()
+}
+
+#[test]
+fn a_plugin_is_started_listened_to_and_stopped() {
+    let plugin = running(fake(&["--notify-every", "50", "--stderr"]));
+    let seen = plugin.until(|events| events.iter().any(|event| matches!(event, Event::Notice(Notice::Badge(_)))));
+    assert!(matches!(&seen[0], Event::Up { manifest, .. } if manifest.name == "fake"), "first it is up: {:?}", seen[0]);
+    assert!(seen.iter().any(|event| matches!(event, Event::Notice(Notice::Notify(notify)) if notify.title == "Lin")));
+    assert!(seen.iter().any(|event| matches!(event, Event::Log(line) if line.contains("fake_plugin: started"))));
+    assert!(seen.iter().any(|event| matches!(event, Event::Log(line) if line == "fake_plugin: a line for the log")));
+    assert!(
+        !seen.iter().any(|event| matches!(event, Event::Notice(Notice::Log(_)))),
+        "its host/log is a line for the log"
+    );
+    let (took, all) = plugin.stop();
+    assert!(took < Duration::from_secs(3), "asked to end, it ended: {took:?}");
+    assert_eq!(all.last(), Some(&Event::Down { why: "stopped".into(), again_in: None }), "and it is not started again");
+    assert_eq!(ups(&all), 1);
+}
+
+#[test]
+fn a_plugin_that_ends_is_started_again_each_time_after_twice_the_wait() {
+    // It answers the hello and ends.
+    let plugin = running(fake(&["--crash-after", "1"]));
+    let seen = plugin.until(|events| ups(events) >= 3);
+    let (_, all) = plugin.stop();
+    assert!(ups(&seen) >= 3, "started again: {seen:?}");
+    let waits: Vec<Duration> = all
+        .iter()
+        .filter_map(|event| if let Event::Down { again_in: Some(wait), .. } = event { Some(*wait) } else { None })
+        .collect();
+    assert_eq!(waits[..2], [Duration::from_millis(500), Duration::from_millis(1000)], "{all:?}");
+    assert!(all.iter().any(|event| matches!(event, Event::Down { why, .. } if why == "it ended")));
+}
+
+#[test]
+fn a_plugin_that_does_not_start_is_tried_again_and_a_stop_ends_the_wait() {
+    let plugin = running(vec!["unifyterm-no-such-plugin".to_owned()]);
+    let seen = plugin.until(|events| events.len() >= 3);
+    assert!(ups(&seen) == 0 && seen.len() >= 3, "tried again and again: {seen:?}");
+    assert!(matches!(&seen[0], Event::Down { why, again_in: Some(_) } if why.contains("not found")), "{:?}", seen[0]);
+    let (took, all) = plugin.stop();
+    assert!(took < Duration::from_millis(400), "in the middle of a wait (500 ms or more), stopped at once: {took:?}");
+    assert_eq!(all.last(), Some(&Event::Down { why: "stopped".into(), again_in: None }));
+}
+
+#[test]
+fn a_plugin_of_another_protocol_is_said_why_it_is_down() {
+    let plugin = running(fake(&["--protocol", "2"]));
+    let seen = plugin.until(|events| !events.is_empty());
+    let _ = plugin.stop();
+    assert!(matches!(&seen[0], Event::Down { why, .. } if why.contains("protocol 2")), "{seen:?}");
+}
+
+#[test]
+fn no_program_is_said_and_tried_again_and_one_stopped_before_it_starts_is_never_started() {
+    let plugin = running(Vec::new());
+    let seen = plugin.until(|events| !events.is_empty());
+    let _ = plugin.stop();
+    assert!(matches!(&seen[0], Event::Down { why, again_in: Some(_) } if why.contains("no program")), "{seen:?}");
+    let data = tempfile::tempdir().expect("a folder");
+    let spec = Spec { command: fake(&[]), params: hello(data.path().to_owned()), restart: QUICK };
+    let stop = Stop::default();
+    stop.stop();
+    let mut told = Vec::new();
+    let started = Instant::now();
+    runtime::run(&spec, &stop, &mut |event| told.push(event));
+    assert!(told.is_empty() && started.elapsed() < Duration::from_millis(100), "{told:?}: not started at all");
+}

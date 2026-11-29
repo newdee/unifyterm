@@ -9,7 +9,7 @@
 //! --slow MS          wait this long before each answer
 //! --crash-after N    end, unasked, after N answers
 //! --notify-every MS  tell of a new message (and the unread count) this often
-//! --stderr           write a line on standard error first
+//! --stderr           write a line on standard error first, and one for the log (`host/log`)
 //! --sloppy           offer an action that sends and asks nothing first
 //! --long             write a line longer than a message may be before each answer
 //! --deaf             read nothing more after the hello (and end a minute later)
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use unifyterm_plugin::types::{Badge, Notify};
+use unifyterm_plugin::types::{Badge, Log, Notify};
 use unifyterm_plugin::wire::{self, Incoming, Notice};
 
 /// How long `--deaf` reads nothing before it ends.
@@ -158,6 +158,9 @@ fn main() {
     let data_dir = Mutex::new(String::new());
     if asked.is(Wrong::Stderr) {
         eprintln!("fake_plugin: started");
+        if let Ok(line) = Notice::Log(Log { text: "fake_plugin: a line for the log".into() }).line() {
+            send(&out, &line);
+        }
     }
     if let Some(every) = asked.notify_every {
         let out = Arc::clone(&out);

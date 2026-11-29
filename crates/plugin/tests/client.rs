@@ -1,34 +1,15 @@
 //! UnifyTerm's side against the pretend plugin (`examples/fake_plugin.rs`, built with the tests):
 //! what it answers, and each way it can go wrong.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use unifyterm_plugin::client::{Client, END_WAIT};
-use unifyterm_plugin::types::{
-    ActionRunParams, Compose, FileGetParams, HostInfo, InitializeParams, ItemsListParams, ThreadGetParams,
-};
+use unifyterm_plugin::types::{ActionRunParams, Compose, FileGetParams, ItemsListParams, ThreadGetParams};
 use unifyterm_plugin::wire::{GetFile, GetThread, ListItems, Notice, RunAction};
 
-/// The pretend plugin, next to this test's own program (`target/<profile>/examples`).
-fn fake(args: &[&str]) -> Vec<String> {
-    let deps = std::env::current_exe().expect("the test's program");
-    let examples = deps.parent().and_then(std::path::Path::parent).expect("target/<profile>").join("examples");
-    let program = examples.join(format!("fake_plugin{}", std::env::consts::EXE_SUFFIX));
-    assert!(program.is_file(), "{} is built with the tests", program.display());
-    std::iter::once(program.display().to_string()).chain(args.iter().map(|&arg| arg.to_owned())).collect()
-}
+mod common;
 
-fn hello(data_dir: PathBuf) -> InitializeParams {
-    InitializeParams {
-        protocol: unifyterm_plugin::PROTOCOL,
-        host: HostInfo { name: "UnifyTerm".into(), version: "test".into(), os: std::env::consts::OS.into() },
-        data_dir,
-        settings: serde_json::json!({}),
-        proxy: None,
-        locale: "en".into(),
-    }
-}
+use common::{fake, hello};
 
 #[test]
 fn a_plugin_is_greeted_asked_and_ended() {

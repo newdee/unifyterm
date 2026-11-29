@@ -8,6 +8,7 @@
 
 pub mod client;
 pub mod manifest;
+pub mod runtime;
 pub mod types;
 pub mod wire;
 
