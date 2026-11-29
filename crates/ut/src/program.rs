@@ -10,9 +10,9 @@ use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use unifyterm_programs::{MOST_BYTES, Program, Read, bare, directory_in, load, read, show};
+use unifyterm_programs::{MOST_BYTES, Program, Read, bare, carried, directory_in, load, read, show};
 
-const USAGE: &str = "usage: ut program                      the programs whose commands UnifyTerm knows
+pub(crate) const USAGE: &str = "usage: ut program                      the programs whose commands UnifyTerm knows
        ut program add FILE|-           check a description and keep it (- reads standard input)
        ut program check FILE|-         check it only: for who writes one
        ut program show NAME [WORD...]  a program's commands, or one command: its options, arguments, commands
@@ -98,11 +98,13 @@ fn list(directory: &Path, out: &mut dyn Write) -> Result<i32> {
     for line in &refused {
         let _ = writeln!(io::stderr(), "ut program: not read: {line}");
     }
-    if programs.is_empty() {
-        writeln!(out, "no program's commands are known yet: 'ut program add FILE' adds a description")?;
-    }
     for program in &programs {
         writeln!(out, "{}", line_about(program))?;
+    }
+    // ut's own commands are always there (UnifyTerm carries them): say so when they are all.
+    let carried: Vec<String> = carried().into_iter().map(|program| program.key).collect();
+    if programs.iter().all(|program| carried.contains(&program.key)) {
+        writeln!(out, "no other program's commands are known yet: 'ut program add FILE' adds a description")?;
     }
     Ok(if refused.is_empty() { 0 } else { TROUBLE })
 }
@@ -138,8 +140,12 @@ fn run(args: &[String], data: &Path, input: &mut dyn io::Read, out: &mut dyn Wri
             Ok(0)
         }
         ["remove", name] => {
-            let files = files_of(&directory, &bare(name));
+            let key = bare(name);
+            let files = files_of(&directory, &key);
             if files.is_empty() {
+                if carried().iter().any(|program| program.key == key) {
+                    bail!("UnifyTerm carries the commands of '{name}' itself: there is no file of them to remove");
+                }
                 bail!("no description of '{name}'");
             }
             for file in files {
@@ -195,7 +201,9 @@ mod tests {
         let data = tempfile::tempdir().expect("a folder");
         let (code, out) = ran(&[], data.path(), "");
         assert_eq!(code.expect("runs"), 0);
-        assert!(out.starts_with("no program's commands are known yet"), "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with(&format!("ut {}: ", env!("CARGO_PKG_VERSION"))), "ut's own first: {out}");
+        assert!(lines[1].starts_with("no other program's commands are known yet"), "{out}");
 
         let (code, out) = ran(&["add", "-"], data.path(), PANES);
         assert_eq!(code.expect("runs"), 0);
@@ -207,8 +215,9 @@ mod tests {
         let kept = data.path().join("programs").join("panes.json");
         assert_eq!(std::fs::read_to_string(&kept).expect("kept"), PANES, "kept as it was given");
 
-        assert_eq!(ran(&[], data.path(), "").1, "panes 1.2.0: 1 commands, 1 options\n");
-        assert_eq!(ran(&["list"], data.path(), "").1, "panes 1.2.0: 1 commands, 1 options\n");
+        assert_eq!(others(&ran(&[], data.path(), "").1), "panes 1.2.0: 1 commands, 1 options\n");
+        assert_eq!(others(&ran(&["list"], data.path(), "").1), "panes 1.2.0: 1 commands, 1 options\n");
+        assert!(!ran(&[], data.path(), "").1.contains("no other program"), "panes is another");
         let (code, out) = ran(&["show", "Panes.exe", "split-window"], data.path(), "");
         assert_eq!(code.expect("runs"), 0);
         assert_eq!(out, "panes split-window: Split a pane.\noptions:\n  -h: Side by side.\n");
@@ -237,7 +246,32 @@ mod tests {
         assert_eq!(code.expect("runs"), 0);
         assert!(!folder.join("a-copy.json").exists(), "the other file that described it is gone");
         assert!(!folder.join("panes.json.new").exists(), "nothing unfinished is left");
-        assert_eq!(ran(&[], data.path(), "").1, "panes 1.3.0: 1 commands, 1 options\n");
+        assert_eq!(others(&ran(&[], data.path(), "").1), "panes 1.3.0: 1 commands, 1 options\n");
+    }
+
+    #[test]
+    fn ut_s_own_commands_cannot_be_removed_but_a_file_left_of_them_can() {
+        let data = tempfile::tempdir().expect("a folder");
+        let said = format!("{:#}", ran(&["remove", "ut"], data.path(), "").0.expect_err("nothing to remove"));
+        assert!(said.contains("UnifyTerm carries the commands of 'ut' itself"), "{said}");
+        let folder = data.path().join("programs");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::write(folder.join("ut.json"), PANES.replace("\"panes\"", "\"ut\"")).expect("an old file");
+        let (code, out) = ran(&["remove", "ut"], data.path(), "");
+        assert_eq!((code.expect("removes the file"), out.as_str()), (0, "removed ut\n"));
+        assert!(!folder.join("ut.json").exists(), "the file left of them is gone");
+    }
+
+    /// The list less its first line, ut's own commands (whose counts grow with ut).
+    fn others(list: &str) -> String {
+        let mut lines = list.lines();
+        let first = lines.next().unwrap_or_default();
+        assert!(first.starts_with("ut "), "ut's own commands first: {list}");
+        lines.fold(String::new(), |mut rest, line| {
+            rest.push_str(line);
+            rest.push('\n');
+            rest
+        })
     }
 
     #[test]

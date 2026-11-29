@@ -8305,6 +8305,7 @@ dependencies = [
  "pulldown-cmark",
  "same-file",
  "sed",
+ "serde",
  "serde_json",
  "tempfile",
  "terminal_size",

@@ -128,6 +128,8 @@ unicode-width = "0.2"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 anyhow = "1"
 # ut mcp: JSON-RPC messages.
+# ut's own commands written as OpenCLI (cli.rs): structs, so the text is the same in every build.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # ut view VIDEO: q and Ctrl-C while it plays (already in the tree through uu_more).
 crossterm = "0.29"

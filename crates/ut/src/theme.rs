@@ -17,7 +17,7 @@ use unifyterm_config::{Config, File, ThemeConfig, key, parse_color};
 
 use crate::USAGE_ERROR;
 
-const USAGE: &str = "usage: ut theme                       the themes there are; * marks the one in use
+pub(crate) const USAGE: &str = "usage: ut theme                       the themes there are; * marks the one in use
        ut theme NAME                  use the theme NAME
        ut theme show NAME             print a theme's file
        ut theme new NAME [--from NAME]  begin a theme of your own, from the one in use or the one named

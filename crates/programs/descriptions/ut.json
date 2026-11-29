@@ -1,0 +1,943 @@
+{
+  "opencli": "0.1",
+  "info": {
+    "title": "ut",
+    "summary": "UnifyTerm's own commands"
+  },
+  "command": {
+    "name": "ut",
+    "description": "UnifyTerm's commands",
+    "options": [
+      {
+        "name": "--list",
+        "description": "print every command's name"
+      },
+      {
+        "name": "--links",
+        "description": "make DIRECTORY hold one link a command",
+        "arguments": [
+          {
+            "name": "DIRECTORY",
+            "arity": {
+              "minimum": 1,
+              "maximum": 1
+            }
+          }
+        ]
+      },
+      {
+        "name": "--skip",
+        "description": "with --links: not these",
+        "arguments": [
+          {
+            "name": "COMMAND,COMMAND",
+            "arity": {
+              "minimum": 1,
+              "maximum": 1
+            }
+          }
+        ]
+      },
+      {
+        "name": "--opencli",
+        "description": "print this description of ut's own commands (OpenCLI)"
+      },
+      {
+        "name": "--version",
+        "aliases": [
+          "-V"
+        ],
+        "description": "the version"
+      }
+    ],
+    "commands": [
+      {
+        "name": "history",
+        "description": "UnifyTerm's command history",
+        "commands": [
+          {
+            "name": "recent",
+            "description": "the commands run last",
+            "options": [
+              {
+                "name": "-n",
+                "description": "how many",
+                "arguments": [
+                  {
+                    "name": "N",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "--cwd",
+                "description": "those run in this directory first",
+                "arguments": [
+                  {
+                    "name": "DIR",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "--long",
+                "description": "with when each ran, where, and how it ended"
+              }
+            ]
+          },
+          {
+            "name": "search",
+            "description": "the commands with TEXT in them",
+            "options": [
+              {
+                "name": "-n",
+                "description": "how many",
+                "arguments": [
+                  {
+                    "name": "N",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "--cwd",
+                "description": "those run in this directory first",
+                "arguments": [
+                  {
+                    "name": "DIR",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "--long",
+                "description": "with when each ran, where, and how it ended"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "TEXT",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "forget",
+            "description": "take the commands with TEXT out",
+            "arguments": [
+              {
+                "name": "TEXT",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "view",
+        "description": "a picture or a video in the terminal",
+        "options": [
+          {
+            "name": "--mode",
+            "description": "how it is drawn",
+            "arguments": [
+              {
+                "name": "MODE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                },
+                "acceptedValues": [
+                  "kitty",
+                  "iterm",
+                  "sixel",
+                  "half",
+                  "braille",
+                  "ascii"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "--width",
+            "description": "how many columns wide",
+            "arguments": [
+              {
+                "name": "COLUMNS",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "--verbose",
+            "description": "say which mode was chosen and why"
+          }
+        ],
+        "arguments": [
+          {
+            "name": "FILE",
+            "arity": {
+              "minimum": 1,
+              "maximum": 1
+            }
+          }
+        ]
+      },
+      {
+        "name": "md",
+        "description": "markdown as styled text",
+        "options": [
+          {
+            "name": "--width",
+            "description": "how many columns wide",
+            "arguments": [
+              {
+                "name": "COLUMNS",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "--color",
+            "description": "colors and styles",
+            "arguments": [
+              {
+                "name": "WHEN",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                },
+                "acceptedValues": [
+                  "always",
+                  "never",
+                  "auto"
+                ]
+              }
+            ]
+          }
+        ],
+        "arguments": [
+          {
+            "name": "FILE",
+            "arity": {
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        ]
+      },
+      {
+        "name": "setting",
+        "aliases": [
+          "settings"
+        ],
+        "description": "UnifyTerm's settings, to see and change",
+        "options": [
+          {
+            "name": "--config",
+            "description": "another settings file",
+            "arguments": [
+              {
+                "name": "FILE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          }
+        ],
+        "commands": [
+          {
+            "name": "list",
+            "description": "every setting and its value"
+          },
+          {
+            "name": "get",
+            "description": "one value",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "set",
+            "description": "change one",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              },
+              {
+                "name": "VALUE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "reset",
+            "description": "back to the default",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "path",
+            "description": "the settings file"
+          }
+        ]
+      },
+      {
+        "name": "shell",
+        "description": "these commands in every shell, not only in UnifyTerm's tabs",
+        "commands": [
+          {
+            "name": "enable",
+            "description": "UnifyTerm's commands in every new shell"
+          },
+          {
+            "name": "disable",
+            "description": "take out what enable put in"
+          },
+          {
+            "name": "status",
+            "description": "whether they are enabled, and where"
+          }
+        ]
+      },
+      {
+        "name": "program",
+        "aliases": [
+          "programs"
+        ],
+        "description": "the programs whose commands UnifyTerm knows",
+        "commands": [
+          {
+            "name": "add",
+            "description": "check a description and keep it",
+            "arguments": [
+              {
+                "name": "FILE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "check",
+            "description": "check a description only",
+            "arguments": [
+              {
+                "name": "FILE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "show",
+            "description": "a program's commands",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              },
+              {
+                "name": "WORD",
+                "arity": {
+                  "minimum": 0,
+                  "maximum": null
+                }
+              }
+            ]
+          },
+          {
+            "name": "remove",
+            "description": "forget a program's description",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "directory",
+            "description": "the folder the descriptions are kept in"
+          }
+        ]
+      },
+      {
+        "name": "theme",
+        "aliases": [
+          "themes"
+        ],
+        "description": "the themes there are; with a name, use that one",
+        "arguments": [
+          {
+            "name": "NAME",
+            "arity": {
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        ],
+        "commands": [
+          {
+            "name": "show",
+            "description": "print a theme's file",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "new",
+            "description": "begin a theme of your own",
+            "options": [
+              {
+                "name": "--from",
+                "description": "from this theme",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ],
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "check",
+            "description": "check a theme file only",
+            "arguments": [
+              {
+                "name": "FILE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "directory",
+            "description": "the folder your own themes are in"
+          }
+        ]
+      },
+      {
+        "name": "prompt",
+        "description": "the prompt UnifyTerm writes",
+        "options": [
+          {
+            "name": "--shell",
+            "description": "the shell it is for",
+            "arguments": [
+              {
+                "name": "SHELL",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                },
+                "acceptedValues": [
+                  "pwsh",
+                  "bash",
+                  "zsh",
+                  "fish"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "--status",
+            "description": "how the last command ended",
+            "arguments": [
+              {
+                "name": "N",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "--took",
+            "description": "how long it took",
+            "arguments": [
+              {
+                "name": "MS",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "--width",
+            "description": "the terminal's columns",
+            "arguments": [
+              {
+                "name": "N",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "--cwd",
+            "description": "the directory",
+            "arguments": [
+              {
+                "name": "DIR",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          }
+        ],
+        "commands": [
+          {
+            "name": "preview",
+            "description": "the prompt, with these settings"
+          }
+        ]
+      },
+      {
+        "name": "mail",
+        "description": "the mailboxes, as text",
+        "commands": [
+          {
+            "name": "list",
+            "description": "the conversations, newest first",
+            "options": [
+              {
+                "name": "--unread",
+                "description": "those unread"
+              },
+              {
+                "name": "--waiting",
+                "description": "those waiting for your answer"
+              },
+              {
+                "name": "--mine",
+                "description": "those whose newest mail is yours"
+              },
+              {
+                "name": "--all",
+                "description": "archived ones too"
+              },
+              {
+                "name": "--account",
+                "description": "this mailbox only",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "-n",
+                "description": "how many",
+                "arguments": [
+                  {
+                    "name": "N",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "--json",
+                "description": "as JSON"
+              }
+            ]
+          },
+          {
+            "name": "show",
+            "description": "one conversation's mails",
+            "options": [
+              {
+                "name": "--json",
+                "description": "as JSON"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "THREAD",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "search",
+            "description": "the conversations with TEXT",
+            "options": [
+              {
+                "name": "--account",
+                "description": "this mailbox only",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "--json",
+                "description": "as JSON"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "TEXT",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "draft",
+            "description": "keep an answer waiting in a conversation",
+            "options": [
+              {
+                "name": "--by",
+                "description": "who wrote it",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ],
+            "arguments": [
+              {
+                "name": "THREAD",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              },
+              {
+                "name": "FILE",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "send",
+            "description": "show a draft and ask before sending it",
+            "arguments": [
+              {
+                "name": "THREAD",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "sync",
+            "description": "read the servers' new mail now",
+            "options": [
+              {
+                "name": "--account",
+                "description": "this mailbox only",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "status",
+            "description": "each mailbox and what its sync last said"
+          },
+          {
+            "name": "account",
+            "description": "the mailboxes in the settings",
+            "commands": [
+              {
+                "name": "list",
+                "description": "the mailboxes, by name"
+              },
+              {
+                "name": "add",
+                "description": "try a mailbox, sign in, and keep it",
+                "options": [
+                  {
+                    "name": "--imap",
+                    "description": "the IMAP server",
+                    "arguments": [
+                      {
+                        "name": "HOST:PORT",
+                        "arity": {
+                          "minimum": 1,
+                          "maximum": 1
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "name": "--smtp",
+                    "description": "the SMTP server",
+                    "arguments": [
+                      {
+                        "name": "HOST:PORT",
+                        "arity": {
+                          "minimum": 1,
+                          "maximum": 1
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "name": "--login",
+                    "description": "the login, when not the address",
+                    "arguments": [
+                      {
+                        "name": "NAME",
+                        "arity": {
+                          "minimum": 1,
+                          "maximum": 1
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "name": "--proxy",
+                    "description": "through this proxy",
+                    "arguments": [
+                      {
+                        "name": "URL",
+                        "arity": {
+                          "minimum": 1,
+                          "maximum": 1
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "name": "--auth",
+                    "description": "how it signs in",
+                    "arguments": [
+                      {
+                        "name": "WAY",
+                        "arity": {
+                          "minimum": 1,
+                          "maximum": 1
+                        },
+                        "acceptedValues": [
+                          "password",
+                          "oauth2"
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  },
+                  {
+                    "name": "ADDRESS",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "remove",
+                "description": "take a mailbox out",
+                "options": [
+                  {
+                    "name": "--yes",
+                    "description": "without asking"
+                  }
+                ],
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "login",
+            "description": "keep the password, or sign in",
+            "options": [
+              {
+                "name": "--account",
+                "description": "this mailbox only",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "logout",
+            "description": "take the password or sign-in away",
+            "options": [
+              {
+                "name": "--account",
+                "description": "this mailbox only",
+                "arguments": [
+                  {
+                    "name": "NAME",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "mcp",
+        "description": "an MCP server for agents"
+      },
+      {
+        "name": "skill",
+        "description": "the agents' skill file",
+        "options": [
+          {
+            "name": "--install",
+            "description": "write DIRECTORY/unifyterm/SKILL.md",
+            "arguments": [
+              {
+                "name": "DIRECTORY",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

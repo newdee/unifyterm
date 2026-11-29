@@ -12,7 +12,7 @@ use std::io::{self, IsTerminal as _, Write as _};
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthStr as _;
 
-const USAGE: &str = "usage: ut md [--width COLUMNS] [--color=always|never|auto] [FILE]
+pub(crate) const USAGE: &str = "usage: ut md [--width COLUMNS] [--color=always|never|auto] [FILE]
 
   Shows markdown (FILE, or standard input) as styled text.
   --width   wrap at this many columns (default: the terminal's width, at most 100)

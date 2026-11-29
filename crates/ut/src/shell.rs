@@ -29,7 +29,8 @@ use crate::USAGE_ERROR;
 /// The exit code when something went wrong that is not the command line's.
 const TROUBLE: i32 = 1;
 
-const USAGE: &str = "usage: ut shell enable    UnifyTerm's commands in every new shell, not only in UnifyTerm's tabs
+pub(crate) const USAGE: &str =
+    "usage: ut shell enable    UnifyTerm's commands in every new shell, not only in UnifyTerm's tabs
        ut shell disable   take out what enable put in
        ut shell status    whether they are enabled, and where
 

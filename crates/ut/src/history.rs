@@ -13,7 +13,7 @@ use std::io::{self, Write as _};
 
 use unifyterm_history::{Candidate, History, Query, ago, now_ms};
 
-const USAGE: &str = "usage: ut history recent [-n N] [--cwd DIR] [--long]
+pub(crate) const USAGE: &str = "usage: ut history recent [-n N] [--cwd DIR] [--long]
        ut history search TEXT [-n N] [--cwd DIR] [--long]
        ut history forget TEXT
 

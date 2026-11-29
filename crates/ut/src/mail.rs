@@ -10,7 +10,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use unifyterm_config::{Config, MailAccount, MailAuth, MailboxSettings};
 use unifyterm_mail::{Credential, Filter, Plan, Step, Store, Summary, Thread, message, oauth};
 
-const USAGE: &str = "usage: ut mail [list] [--unread|--waiting|--mine|--all] [--account NAME] [-n N] [--json]
+pub(crate) const USAGE: &str =
+    "usage: ut mail [list] [--unread|--waiting|--mine|--all] [--account NAME] [-n N] [--json]
                                           the conversations, newest first; of all mailboxes unless --account
        ut mail show THREAD [--json]       one conversation's mails, oldest first
        ut mail search TEXT [--account NAME] [--json]  the conversations with TEXT in a subject, a mail or a sender

@@ -1,5 +1,30 @@
 # 验收记录
 
+## 2026-11-29 · 插件第一期·二（前半）：ut 的命令补全（未发版）
+
+用户："这一步可不可以顺便把ut 的命令补全也一起做了？我看ut 命令后面没有自动补全"；只做 UnifyTerm 候选框，shell 的 Tab 补全另起一步（用户选推荐）。
+
+定性：结构缺陷。候选框的补全来自程序自己的命令清单（OpenCLI），`ut` 管着这些清单，自己却没有一份；各子命令各写用法、各自解析，没有一棵命令树。手写一份 JSON 会随每个新子命令走样。根治：
+
+- `crates/ut/src/cli.rs`：ut 自己的命令树（数据），`ut --opencli` 按它写出 OpenCLI。不含 114 个 Unix 命令（平时直接用名字调用；各系统不同）。
+- 测试双向核对：命令树和 9 个子命令的用法说明（路径和选项，两边都不许多也不许少）、和 ut 的总用法（每个子命令、根选项；`skill`、`mcp` 的选项）；读用法的规则也有测试（跟在用法行下面、中间没有空行的 `[`/`--` 行算同一条）。
+- `crates/programs/descriptions/ut.json` 是这棵树写出的文本，测试保证一致（`UT_WRITE_DESCRIPTION=1` 重写；docs-check 把它记为内部变量）。`unifyterm-programs` 编进它（`carried()`），读文件夹前就有、文件夹不存在也有，版本按当前版本补；文件夹里另有一份 ut 的不读并说明；`ut program` 列出它，只有它时提示添加别的；`ut program remove ut` 说明它是自带的（文件夹里真有旧文件则照删）。
+
+中途发现：
+
+- 测试自己的读法把用法说明下面（空行之后）对选项的解释当成了用法（检查的错，改为空行后不再续）。
+- 结构：描述最初用 `serde_json::Value` 拼，键的顺序取决于 serde_json 的 `preserve_order` 特性；单独编译 ut 时没开、和 unifyterm 一起编译时（工作区里另有依赖打开它）开了，于是同一份代码写出两种文本，`cargo test -p ut` 过、和 unifyterm 一起测就不过（CI 的 `--workspace` 也会不过）。`cargo tree -e features -i serde_json` 证实。改为用结构体写出（字段顺序固定），两种编译下逐字节相同。同类检查：仓库里没有别的"生成 JSON 文本与存档逐字比较"；插件协议的消息同样用 `json!`，只做解码后比较，不受影响（上一条记录里"键按字母序"只在单独编译时成立）。
+- `ut program remove ut` 说"没有 ut 的描述"，和列表矛盾：改为说明它是自带的。
+- 另：`ut program show` 在输出管道被提前关掉时以 101 结束（原有问题，`ut --list` 处理了这种情况，它没有）；记下，未改。
+
+实机（临时设置、临时数据）：`ut ma` 候选 `ut mail`（"the mailboxes, as text"），`ut mail acc` 候选 `ut mail account`，`ut view --mode ` 列出 kitty、iterm、sixel、half、braille、ascii。
+
+验收（前几次有发现，之后连续三轮干净）：
+
+1. 可复现：单独编译和与 unifyterm 一起编译的 `ut --opencli` 与存档三者哈希相同（`5EF87C72A45E132F`）；ut 的测试连跑 3 次结果一致（134 项全过；中途把测试名里的 "failed" 当成失败是检查脚本 `-match` 不分大小写的错，改用 `-cmatch`）。
+2. 变异：3 个都被抓到（`remove ut` 只说没有、必需参数写成可选、列表的提示永不出现），文件还原。之前一轮另有 5 个（少一个选项、用法多一条命令、树变了存档没变、文件顶替自带的、读文件夹前没有自带的），也都被抓到。
+3. 静态 + 全量 + 边界：fmt、workspace clippy 0；docs/site/scripts 0 失败；隐私 0；`cargo test --workspace` 474 通过 0 失败；`ut program remove ut` 退出 1 并说明是自带的。
+
 ## 2026-11-29 · 插件第一期·一（补）：样式字段；排列由 UnifyTerm 决定（未发版）
 
 用户看了 HTML 演示（飞书视图 + 实时协议消息 + `ut plugin check`）后问"显示样式是否也可以通过插件协议配置"、"样式排列呢？比如有哪些窗口"，同意：排列和样式由 UnifyTerm 决定，插件只给语义。演示中发现设计稿没说谁标已读：定为 `thread/get` 即"打开看了"，标不标由插件决定并发 `badge`。

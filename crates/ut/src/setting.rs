@@ -21,7 +21,8 @@ mod screen;
 /// The exit code when something went wrong that is not the command line's.
 const TROUBLE: i32 = 1;
 
-const USAGE: &str = "usage: ut setting [--config FILE]                 the settings, to change with the keyboard
+pub(crate) const USAGE: &str =
+    "usage: ut setting [--config FILE]                 the settings, to change with the keyboard
        ut setting list                            every setting and its value
        ut setting get NAME                        one value
        ut setting set NAME VALUE                  change one (a list: words with commas between them)

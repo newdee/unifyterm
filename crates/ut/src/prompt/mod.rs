@@ -22,7 +22,8 @@ mod render;
 
 use facts::{Clock, Facts, Shell};
 
-const USAGE: &str = "usage: ut prompt --shell pwsh|bash|zsh|fish [--status N] [--took MS] [--width N] [--cwd DIR]
+pub(crate) const USAGE: &str =
+    "usage: ut prompt --shell pwsh|bash|zsh|fish [--status N] [--took MS] [--width N] [--cwd DIR]
        ut prompt preview
 
 The first form is for the shells' hooks: UnifyTerm's tabs run it at every

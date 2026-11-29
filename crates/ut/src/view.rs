@@ -20,7 +20,7 @@ use std::io::{self, IsTerminal as _, Write as _};
 use base64::Engine as _;
 use image::{DynamicImage, imageops::FilterType};
 
-const USAGE: &str = "usage: ut view [--mode MODE] [--width COLUMNS] [--verbose] FILE
+pub(crate) const USAGE: &str = "usage: ut view [--mode MODE] [--width COLUMNS] [--verbose] FILE
 
   Shows a picture (PNG, JPEG, GIF, WebP, BMP) in the terminal, or plays a
   video (MP4, MKV, WebM, MOV, AVI, ...) with ffmpeg: no sound; q or Ctrl-C stops it.

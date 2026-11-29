@@ -47,12 +47,34 @@ fn stamp(directory: &Path) -> Stamp {
     files
 }
 
+/// The description UnifyTerm carries of `ut`'s own commands. `crates/ut` writes it from its
+/// command tree, and its tests keep the two the same; the version is added when it is read.
+const CARRIED: &str = include_str!("../descriptions/ut.json");
+
+/// The descriptions UnifyTerm carries itself: there whatever the folder holds, and always the
+/// installed version's (a file of one's own for them is not read).
+#[must_use]
+pub fn carried() -> Vec<Program> {
+    match read(CARRIED) {
+        Ok(read) => {
+            let mut program = read.program;
+            env!("CARGO_PKG_VERSION").clone_into(&mut program.version);
+            vec![program]
+        }
+        Err(error) => {
+            log::error!("the description UnifyTerm carries of ut is not read: {error}");
+            Vec::new()
+        }
+    }
+}
+
 /// Reads every description in `directory`, in the order of the files'
 /// names, and says which files were not read and why. Of two files for one
-/// program, the first is kept.
+/// program, the first is kept; the ones UnifyTerm carries come first.
 #[must_use]
 pub fn load(directory: &Path) -> (Vec<Program>, Vec<String>) {
-    let mut programs: Vec<Program> = Vec::new();
+    let mut programs: Vec<Program> = carried();
+    let carried_keys: Vec<String> = programs.iter().map(|program| program.key.clone()).collect();
     let mut refused = Vec::new();
     for (file, size, _) in stamp(directory) {
         let shown = file.display();
@@ -68,6 +90,9 @@ pub fn load(directory: &Path) -> (Vec<Program>, Vec<String>) {
             }
         };
         match read(&text) {
+            Ok(read) if carried_keys.contains(&read.program.key) => {
+                refused.push(format!("{shown}: UnifyTerm describes {} itself", read.program.name));
+            }
             Ok(read) if programs.iter().any(|program| program.key == read.program.key) => {
                 refused.push(format!("{shown}: another file already describes {}", read.program.name));
             }
@@ -99,7 +124,9 @@ impl Programs {
     /// The descriptions in `directory`; reading them starts now.
     #[must_use]
     pub fn in_directory(directory: PathBuf) -> Self {
-        let programs = Self { directory: Some(directory), kept: Arc::default() };
+        // What UnifyTerm carries is there before the folder is read, and when it never is.
+        let kept = Kept { programs: carried().into(), ..Kept::default() };
+        let programs = Self { directory: Some(directory), kept: Arc::new(Mutex::new(kept)) };
         let _ = programs.now();
         programs
     }
@@ -172,13 +199,13 @@ mod tests {
         std::fs::write(folder.path().join("broken.json"), "{").expect("write");
         std::fs::write(folder.path().join("notes.txt"), "not looked at").expect("write");
         let (programs, refused) = load(folder.path());
-        assert_eq!(programs.len(), 1, "two files for one program: one kept");
-        assert_eq!(programs[0].key, "panes");
+        let keys: Vec<&str> = programs.iter().map(|program| program.key.as_str()).collect();
+        assert_eq!(keys, ["ut", "panes"], "what UnifyTerm carries first; two files for one program: one kept");
         assert_eq!(refused.len(), 2, "{refused:?}");
         assert!(refused[0].contains("broken.json") && refused[0].contains("not an OpenCLI description"), "{refused:?}");
         assert!(refused[1].contains("panes.json") && refused[1].contains("already describes"), "{refused:?}");
         let (none, quiet) = load(&folder.path().join("not-there"));
-        assert!(none.is_empty() && quiet.is_empty(), "no folder: no descriptions, and nothing to say");
+        assert!(none.len() == 1 && quiet.is_empty(), "no folder: what UnifyTerm carries, and nothing to say");
     }
 
     #[test]
@@ -186,20 +213,48 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let programs = Programs::in_directory(folder.path().to_owned());
         programs.refresh();
-        assert!(programs.now().is_empty());
+        assert_eq!(programs.now().len(), 1, "an empty folder: what UnifyTerm carries");
         std::fs::write(folder.path().join("panes.json"), PANES).expect("write");
         programs.refresh();
-        assert_eq!(programs.now().len(), 1);
+        assert_eq!(programs.now().len(), 2);
+        let panes = |programs: &Programs| {
+            programs.now().iter().find(|program| program.key == "panes").map(|program| program.version.clone())
+        };
         // As long, and written in the same step of the file system's clock as often as not:
         // neither the size nor the time tells it from the file read a moment ago.
         let changed = PANES.replace("\"1.2.0\"", "\"1.3.0\"");
         assert_eq!(changed.len(), PANES.len(), "the same size");
         std::fs::write(folder.path().join("panes.json"), &changed).expect("write");
         programs.refresh();
-        assert_eq!(programs.now()[0].version, "1.3.0", "a file that changed is read again");
+        assert_eq!(panes(&programs).as_deref(), Some("1.3.0"), "a file that changed is read again");
         std::fs::remove_file(folder.path().join("panes.json")).expect("remove");
         programs.refresh();
-        assert!(programs.now().is_empty(), "a file taken away is forgotten");
+        assert!(panes(&programs).is_none(), "a file taken away is forgotten");
+        assert_eq!(programs.now().len(), 1, "and what UnifyTerm carries stays");
+    }
+
+    #[test]
+    fn ut_s_own_commands_are_carried_offered_and_not_replaced_by_a_file() {
+        let carried = carried();
+        assert_eq!(carried.len(), 1);
+        assert_eq!((carried[0].key.as_str(), carried[0].version.as_str()), ("ut", env!("CARGO_PKG_VERSION")));
+        let lines =
+            |line: &str| crate::complete(&carried, line, 50).into_iter().map(|offer| offer.line).collect::<Vec<_>>();
+        assert!(lines("ut ma").contains(&"ut mail".to_owned()), "{:?}", lines("ut ma"));
+        assert!(lines("ut mail acc").contains(&"ut mail account".to_owned()), "{:?}", lines("ut mail acc"));
+        assert!(
+            lines("ut view --mode ").iter().any(|line| line.ends_with("kitty")),
+            "a value it takes: {:?}",
+            lines("ut view --mode ")
+        );
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("ut.json"), PANES.replace("\"panes\"", "\"ut\"")).expect("write");
+        let (programs, refused) = load(folder.path());
+        assert_eq!(programs.len(), 1, "{refused:?}");
+        assert_eq!(programs[0].version, env!("CARGO_PKG_VERSION"), "the one carried, not the file");
+        assert!(refused.iter().any(|line| line.contains("UnifyTerm describes ut itself")), "{refused:?}");
+        let fresh = Programs::in_directory(folder.path().join("never-made"));
+        assert_eq!(fresh.now().len(), 1, "there before the folder is read, and when it never is");
     }
 
     #[test]

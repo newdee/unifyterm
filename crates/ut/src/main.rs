@@ -7,6 +7,7 @@
 //! sed and diffutils, jaq for `jq`, ripgrep's searcher under `grep`.
 //! This file only chooses which one runs.
 
+mod cli;
 mod diff;
 mod expand;
 mod grep;
@@ -271,9 +272,10 @@ fn invoked_as(program: &OsString) -> String {
     }
 }
 
-const USAGE: &str = "usage: ut COMMAND [ARGUMENTS...]
+pub(crate) const USAGE: &str = "usage: ut COMMAND [ARGUMENTS...]
        ut --list                         print every command's name
        ut --links DIRECTORY [--skip A,B] make DIRECTORY hold one link a command
+       ut --opencli                      describe ut's own commands (OpenCLI): what UnifyTerm offers as you type
        ut history recent|search|forget   UnifyTerm's command history ('ut history' for more)
        ut view FILE                      a picture in the terminal ('ut view --help')
        ut md [FILE]                      markdown as styled text ('ut md --help')
@@ -362,6 +364,10 @@ fn ut(args: &[OsString]) -> i32 {
                     break;
                 }
             }
+            0
+        }
+        Some("--opencli") => {
+            let _ = write!(out, "{}", cli::opencli_text());
             0
         }
         Some("--version" | "-V") => {
