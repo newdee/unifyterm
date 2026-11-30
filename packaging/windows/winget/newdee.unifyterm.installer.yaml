@@ -3,14 +3,14 @@
 # to https://github.com/microsoft/winget-pkgs (that needs the user's account).
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: newdee.unifyterm
-PackageVersion: 0.12.0
+PackageVersion: 0.13.0
 InstallerType: wix
 Scope: machine
 UpgradeBehavior: install
-ProductCode: '{5627866F-3ADC-4C0F-8481-4BD0BCCD17A5}'
+ProductCode: '{C3C80067-C88E-4B77-B287-DFDA759DB7D9}'
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/newdee/unifyterm/releases/download/v0.12.0/unifyterm-0.12.0-x64.msi
-    InstallerSha256: 21958452A2EB89C06870A9530C207F00E7EDC8219A595B949A415DCFD0B17007
+    InstallerUrl: https://github.com/newdee/unifyterm/releases/download/v0.13.0/unifyterm-0.13.0-x64.msi
+    InstallerSha256: 26C43190BAABB77CD060990C6DC8635F123F72024AA982FA79553F4F3746DF23
 ManifestType: installer
 ManifestVersion: 1.6.0
