@@ -128,7 +128,7 @@ fn manifest(asked: &Asked) -> Value {
     if asked.is(Wrong::Sloppy) {
         actions.push(json!({"id": "send-now", "title": "Send now", "on": "thread", "sends": true}));
     }
-    json!({
+    let mut manifest = json!({
         "protocol": asked.protocol.unwrap_or(u64::from(unifyterm_plugin::PROTOCOL)),
         "name": "fake", "title": "Fake chats", "version": "0.1.0", "icon": "F", "accent": "cyan",
         "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true,
@@ -141,7 +141,31 @@ fn manifest(asked: &Asked) -> Value {
                    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
                   {"name": "draft_reply", "title": "Draft a reply", "draft": true},
                   {"name": "send", "title": "Send a message", "sends": true}]
-    })
+    });
+    shown_as(&mut manifest);
+    manifest
+}
+
+/// For a demonstration (tools/promo.ps1): another title and mark (`FAKE_PLUGIN_TITLE`,
+/// `FAKE_PLUGIN_ICON`), and only the views named (`FAKE_PLUGIN_VIEWS`, ids with commas), with the
+/// actions for them alone and no tools. Without them, the plugin the tests know.
+fn shown_as(manifest: &mut Value) {
+    if let Ok(title) = std::env::var("FAKE_PLUGIN_TITLE") {
+        manifest["title"] = json!(title);
+    }
+    if let Ok(icon) = std::env::var("FAKE_PLUGIN_ICON") {
+        manifest["icon"] = json!(icon);
+    }
+    let Ok(views) = std::env::var("FAKE_PLUGIN_VIEWS") else { return };
+    let kept: Vec<&str> = views.split(',').map(str::trim).collect();
+    let is_kept = |id: &Value| id.as_str().is_some_and(|id| kept.contains(&id));
+    if let Some(all) = manifest["views"].as_array_mut() {
+        all.retain(|view| is_kept(&view["id"]));
+    }
+    if let Some(all) = manifest["actions"].as_array_mut() {
+        all.retain(|action| action["views"].as_array().is_some_and(|views| views.iter().any(is_kept)));
+    }
+    manifest["tools"] = json!([]);
 }
 
 /// The same week of events from any first moment asked for: day 0 is the first day.
