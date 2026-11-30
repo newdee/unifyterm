@@ -117,6 +117,9 @@ unifyterm-programs = { path = "../programs" }
 unifyterm-plugin = { path = "../plugin" }
 # A plugin's secrets: answered while `ut plugin check` greets it, taken away when it is removed.
 unifyterm-secrets = { path = "../secrets" }
+# ut plugin install: a plugin's program from a source, fetched and checked (both already in the tree).
+ureq = "3.5"
+sha2 = "0.10"
 # ut mail and the mail tools of ut mcp.
 unifyterm-mail = { path = "../mail" }
 # ut shell enable: the home and documents folders, where the shells' start files are.

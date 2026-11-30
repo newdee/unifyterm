@@ -293,6 +293,37 @@ const PLUGIN: Command = Command {
             arguments: &[one("NAME")],
             ..LEAF
         },
+        Command { name: "search", about: "what the sources offer", arguments: &[many("WORD")], ..LEAF },
+        Command {
+            name: "install",
+            about: "download a plugin from a source, check it, and add it",
+            options: &[flag("--yes", "without asking")],
+            arguments: &[one("NAME")],
+            ..LEAF
+        },
+        Command {
+            name: "update",
+            about: "a later version of the plugins installed from a source",
+            options: &[flag("--yes", "without asking")],
+            arguments: &[maybe("NAME")],
+            ..LEAF
+        },
+        Command {
+            name: "source",
+            about: "the sources plugins are installed from",
+            commands: &[
+                Command { name: "list", about: "the sources", ..LEAF },
+                Command {
+                    name: "add",
+                    about: "a GitHub repository or the address of a plugins.json",
+                    options: &[flag("--yes", "without asking")],
+                    arguments: &[one("SOURCE")],
+                    ..LEAF
+                },
+                Command { name: "remove", about: "take a source away", arguments: &[one("SOURCE")], ..LEAF },
+            ],
+            ..LEAF
+        },
     ],
     ..LEAF
 };

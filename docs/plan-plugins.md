@@ -247,6 +247,35 @@ app_id = "cli_xxx"
 
 新视图（`agenda`、`form`）动手前先做 HTML 演示给用户看，和邮件键盘方案一样。
 
+### 插件源（第三期，`ut plugin source|search|install|update`）
+
+源是一份 `plugins.json`：GitHub 仓库（`OWNER/REPO` 或 `https://github.com/OWNER/REPO`）读的是默认分支根目录的这份文件（`https://raw.githubusercontent.com/OWNER/REPO/HEAD/plugins.json`），也可以直接给一个 `https://` 或 `file://` 地址（不收 `http://`：清单在路上被改，连 sha256 也能一起换掉）。默认源 `newdee/ut-plugins`；源的列表记在数据目录的 `plugin-sources.json`。
+
+```json
+{
+  "format": 1,
+  "plugins": [{
+    "name": "feishu",
+    "title": "Feishu",
+    "description": "Feishu (Lark) chats in UnifyTerm",
+    "version": "0.2.0",
+    "homepage": "https://github.com/newdee/ut-plugins/tree/main/feishu",
+    "needs": ["lark-cli"],
+    "builds": {
+      "windows-x86_64": {"url": "https://github.com/newdee/ut-plugins/releases/download/feishu-v0.2.0/unifyterm-feishu-0.2.0-x86_64-pc-windows-msvc.exe", "sha256": "…"},
+      "macos-aarch64": {"url": "…", "sha256": "…"}
+    }
+  }]
+}
+```
+
+- `format` 是这份清单的版本，现在是 1；宿主不认识的版本拒绝读，说明要升级 UnifyTerm。多给的字段跳过。
+- `builds` 的键是 `<系统>-<CPU>`，取 Rust 的 `std::env::consts::OS` 和 `ARCH`：`windows-x86_64`、`windows-aarch64`、`macos-aarch64`、`macos-x86_64`、`linux-x86_64`。每个是一个可以直接运行的程序（不打包），`sha256` 是它的十六进制摘要。
+- `needs`：插件要的、宿主不带的程序，安装前说给用户听。
+- 安装：下载这台机器的那个，sha256 对不上就不留；放进数据目录的 `plugin-programs/NAME/VERSION/`；然后照 `ut plugin add` 打招呼、打印它要什么、用户按 y 才写进设置，写进设置之后才在旁边的 `installed.json` 记来源和版本。没写进设置就删掉下载的程序。
+- 更新：源里有更新的版本（按 semver 比较，预发布版排在正式版之前）才下载，同样打招呼、说清楚、问过才换，旧版本的程序删掉；用户不要、或新版本打不了招呼，就留在原来的版本，新下载的删掉。
+- 加默认以外的源先问："它给的插件是以你的权限运行的程序"。`ut plugin remove` 连同下载的程序一起删。
+
 ## 十四、已定（用户 2026-11-29）
 
 1. 第一个示例插件：飞书消息。

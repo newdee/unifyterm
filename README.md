@@ -364,6 +364,8 @@ app_id = "cli_xxx"
 
 NAME is small letters, digits and `-`, not starting with `-`: two of one program (two accounts) are two names. `ut plugin check NAME` starts it, says hello and prints what it offers: its views, its actions (one that sends something must ask first, or it is left out), the tools it gives agents (only those that read or draft), and what it wrote on standard error. `ut plugin add NAME -- PROGRAM` checks it the same way, prints what it offers, and puts it in the settings once it has said hello and you say yes. `ut plugin remove NAME` takes it out with its secrets and what it keeps in its folder in the data directory. Not on a terminal, both need `--yes`.
 
+**Installing from a source.** `ut plugin search [WORD...]` lists what the sources offer (by default [newdee/ut-plugins](https://github.com/newdee/ut-plugins), UnifyTerm's own plugins), whether this system has a build, and what each needs on your `PATH`. `ut plugin install NAME` downloads its program for this system, checks it against the sha256 the source gives, keeps it in the data directory's `plugin-programs/`, and then adds it as `ut plugin add` does, asking once it has said hello. `ut plugin update [NAME]` takes a later version of what was installed so, asking first. `ut plugin source add OWNER/REPO` (a GitHub repository with a `plugins.json`, or the address of one) adds a source, asking first: what a source offers are programs that run with your rights. `ut plugin source` lists the sources; `ut plugin source remove` takes one away.
+
 ### Secrets
 
 The mailboxes' passwords and sign-ins and the plugins' tokens are kept in `secrets.db` in the data directory, each sealed (XChaCha20-Poly1305) with one master key, as a browser keeps passwords: the file alone, copied or read by another program, gives nothing. The system's keychain (Windows' Credential Manager, the macOS Keychain, the Secret Service on Linux) holds that key, one entry for the machine however many mailboxes and plugins there are. Where no keychain can be used (a Linux with no desktop), set `secrets.key_command` to a program that prints a long random key, at least 16 characters, kept in your password manager: the same key each time opens the same secrets. Neither: nothing is kept, and the error says so; a mailbox's `password_command` still works, and UnifyTerm then keeps nothing for it. Passwords that versions before 0.11 kept in the keychain, one entry each, are moved into the secrets the first time they are read, and taken out of the keychain.
@@ -409,6 +411,10 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut plugin check NAME` | Start a plugin, say hello, print what it offers and what of it is left out (`check -- PROGRAM` for one not in the settings) |
 | `ut plugin add NAME [--yes] -- PROGRAM [ARGUMENT...]` | Check a plugin, print what it offers, and put it in the settings as `[plugins.NAME]` once you say yes |
 | `ut plugin remove NAME [--yes]` | Take a plugin out: `[plugins.NAME]`, its secrets, and what it keeps in the data directory |
+| `ut plugin search [WORD...]` | What the sources offer |
+| `ut plugin install NAME [--yes]` | Download a plugin from a source, check it, and add it |
+| `ut plugin update [NAME] [--yes]` | A later version of the plugins installed from a source |
+| `ut plugin source [list]`, `ut plugin source add SOURCE [--yes]`, `ut plugin source remove SOURCE` | The sources plugins are installed from |
 | `ut theme` | The themes there are, with a sample of each one's colors; `*` marks the one in use |
 | `ut theme NAME` | Use the theme NAME: it is read first, and one that is wrong is not written |
 | `ut theme show NAME` | Print a theme's file |

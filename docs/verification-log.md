@@ -1,5 +1,22 @@
 # 验收记录
 
+## 2026-11-30 · 插件第三期：插件源（`ut plugin source|search|install|update`）
+
+- 做了什么：`crates/ut/src/plugin/source.rs`（源、`plugins.json` 格式 1、下载和 sha256 校验、`plugin-programs/NAME/VERSION/`、`installed.json`、semver 比较）；`ut plugin` 新增 `search`、`install`、`update`、`source list|add|remove`；`remove` 连同下载的程序一起删。`ut.json`（随程序发布的命令描述）重新生成。设计写在 `docs/plan-plugins.md` 第十三节"插件源"，README 插件一节和命令表都加上了。新依赖 `ureq`、`sha2` 原来就在依赖树里，`notices.ps1 -Check` 没有变化。
+- 已告知插件方（keepane 消息 #24）：在 ut-plugins 根目录发布 `plugins.json`，最好由 CI 生成；建议补 macOS 和 Linux 的构建。在那之前，默认源返回 404，`search` 会说出来，退出码是 1。
+
+验收（共 7 轮，第 5–7 轮连续干净）：
+
+1. 机制通路（有发现，不计数）：8 个变异里 S7"拒绝安装后程序没删"没被测试发现。补上断言后 S7 被发现。
+2. 代码正确性，通读（有发现，不计数）：(a) `download` 在用户同意之前就写 `installed.json`；`update` 里打招呼出错（`?` 提前返回）时，记录写的是新版本，设置里还是旧程序，下次会说"已是最新"，新目录也留着。这是结构问题：改成只有写进设置之后才调 `record`，下载之后出错或被拒都删新目录（`update_one`）。(b) `plugin-sources.json` 损坏时悄悄回到默认源，之后 `source add` 会覆盖掉原来记的源；改成报错。(c) 允许 `http://` 源：清单在路上被改，连 sha256 也能一起换；只留 `https://` 和 `file://`。(d) `list_address` 把 `github.com/o/r/tree/main` 拼成错误的 raw 地址。(e) `later` 不认预发布版本（`0.2.0` 应该比 `0.2.0-beta` 新）。都已修好并加了测试。
+3. 机制通路（计数，干净 1；第 2 轮改动后重做）：13 个变异 12 个被发现。S4 的变异文本过期了（`later` 已经重写），属于脚本的问题；换成新位置后单独重跑，被发现。
+4. 边界（有发现，不计数）：用真实的 `ut.exe`、临时设置和临时数据目录跑 14 种输入。发现 (a) 源都读不到（默认源 404）时，`search` 打印 "nothing found" 却返回 0，脚本看不出失败；(b) 源全部删光后只说 "nothing found"。改成：有源读不到时退出码 1；没有源时说明怎么把默认源加回来。重跑 14 种输入，退出码都和设计一致（读到的 0；http、缺文件、不是终端、没有这个系统的构建、损坏的源文件都是 1）。
+5. 机制通路（计数，干净 1）：15 个变异 15 个被发现（新加 S14"读不到的源返回 0"、S15"没有源时不说"）。
+6. 端到端（计数，干净 2）：真实的 `ut.exe` 装真实的插件程序（`fake_plugin` 示例），通过本地 `file://` 源，10/10 通过：`search` 能找到；不在终端上不带 `--yes` 被拒，也没留下程序；`install --yes` 打招呼并写进设置；`check` 能运行装好的程序；`update` 说已是最新；源里出了 0.2.0 后 `search` 提示更新；`update --yes` 换到 0.2.0，旧版本删掉；`check` 运行的是新程序；程序被改过就拒绝（sha256 对不上）并且不留；`remove` 连同程序一起删。
+7. 静态一致性（计数，干净 3）：docs-check、scripts-check、site-check 都是 0 失败；`ut.json` 重新生成后逐字相同；设计稿里"见第十三节"的引用和章节对得上；用法说明和命令树由 `cli` 测试核对（4 项通过）。clippy `-D warnings` 0 条；`ut` 的 136 个测试全部通过。
+
+- 推断，未验证：下载的程序在 macOS 和 Linux 上加了可执行权限（`0o755`），本机测不到，靠 CI 编译；真实的 GitHub 源要等插件方发布 `plugins.json` 才能端到端试。
+- `update` 删旧版本的目录时，如果旧程序正被窗口运行着（Windows 上删不掉），会留下；下次 `update` 会再删一次。
 ## 2026-11-30 · macOS 改用 Homebrew cask（Dock 图标升级后变 "?"）
 
 用户反映：在 Mac 上 `brew` 更新后，Dock 上的图标点了变成 "?"，要去"应用程序"里重新打开。

@@ -997,6 +997,99 @@
                 }
               }
             ]
+          },
+          {
+            "name": "search",
+            "description": "what the sources offer",
+            "arguments": [
+              {
+                "name": "WORD",
+                "arity": {
+                  "minimum": 0,
+                  "maximum": null
+                }
+              }
+            ]
+          },
+          {
+            "name": "install",
+            "description": "download a plugin from a source, check it, and add it",
+            "options": [
+              {
+                "name": "--yes",
+                "description": "without asking"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "update",
+            "description": "a later version of the plugins installed from a source",
+            "options": [
+              {
+                "name": "--yes",
+                "description": "without asking"
+              }
+            ],
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            ]
+          },
+          {
+            "name": "source",
+            "description": "the sources plugins are installed from",
+            "commands": [
+              {
+                "name": "list",
+                "description": "the sources"
+              },
+              {
+                "name": "add",
+                "description": "a GitHub repository or the address of a plugins.json",
+                "options": [
+                  {
+                    "name": "--yes",
+                    "description": "without asking"
+                  }
+                ],
+                "arguments": [
+                  {
+                    "name": "SOURCE",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              },
+              {
+                "name": "remove",
+                "description": "take a source away",
+                "arguments": [
+                  {
+                    "name": "SOURCE",
+                    "arity": {
+                      "minimum": 1,
+                      "maximum": 1
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },

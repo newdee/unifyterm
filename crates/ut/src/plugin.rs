@@ -2,6 +2,8 @@
 //! what it offers and what of it is left out (`docs/plan-plugins.md`). Nothing here sends anything
 //! to a plugin but the greeting and `shutdown`.
 
+mod source;
+
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal as _, Write};
@@ -24,6 +26,13 @@ pub(crate) const USAGE: &str = "usage: ut plugin                    the plugins 
        ut plugin add NAME [--yes] -- PROGRAM [ARGUMENT...]  check it, print what it offers, and put it
                                     in the settings as [plugins.NAME] once you say yes
        ut plugin remove NAME [--yes]  take it out of the settings, and what it keeps here
+       ut plugin search [WORD...]   what the sources offer (all of it, or with the words)
+       ut plugin install NAME [--yes]  download it from a source, check it, and add it
+       ut plugin update [NAME] [--yes]  a later version of the plugins installed from a source
+       ut plugin source             the sources (newdee/ut-plugins unless you say otherwise)
+       ut plugin source list        the same
+       ut plugin source add SOURCE [--yes]  a GitHub repository (OWNER/REPO) or the address of a plugins.json
+       ut plugin source remove SOURCE  take a source away
 
 --yes does not ask (and is needed when not on a terminal).
 
@@ -300,37 +309,20 @@ pub(crate) fn run(
         }
         ["remove", name, rest @ ..] if rest.is_empty() || rest == ["--yes"] => {
             let consent = if rest.is_empty() { Consent::Ask } else { Consent::Given };
-            // Only a name in the settings is taken, so its folder is one of a name that keeps the
-            // rules: nothing outside `plugins/` can be named.
-            let config = Config::load(settings)?;
-            if !config.plugins.contains_key(*name) {
-                bail!("there is no plugin {name} in the settings: 'ut plugin' lists them");
-            }
-            let own = folder(data, name);
-            let question = format!(
-                "take {name} out of UnifyTerm: its settings, its secrets and what it keeps in {}?",
-                own.display()
-            );
-            if !consent.sure(&question, &format!("remove {name}"), input, out)? {
-                writeln!(out, "not removed")?;
-                return Ok(TROUBLE);
-            }
-            let mut file = File::open(settings)?;
-            file.remove_plugin(name)?;
-            file.save()?;
-            if own.exists() {
-                std::fs::remove_dir_all(&own).with_context(|| own.display().to_string())?;
-            }
-            let secrets = data.join(unifyterm_secrets::FILE);
-            if secrets.exists()
-                && let Err(error) = Keeper::at(secrets, &config.secrets.key_command)
-                    .open()
-                    .and_then(|secrets| secrets.forget_owner(&unifyterm_plugin::host::owner(name)))
-            {
-                writeln!(out, "its secrets stay: {error:#}")?;
-            }
-            writeln!(out, "removed the plugin {name}")?;
-            Ok(0)
+            remove(name, consent, settings, data, input, out)
+        }
+        ["source", rest @ ..] => sources_command(rest, data, input, out),
+        ["search", words @ ..] => search(words, settings, data, out),
+        ["install", name, rest @ ..] if rest.is_empty() || rest == ["--yes"] => {
+            let consent = if rest.is_empty() { Consent::Ask } else { Consent::Given };
+            install(name, consent, settings, data, look, input, out)
+        }
+        ["update", rest @ ..] => {
+            let (consent, names) = match rest.split_last() {
+                Some((last, before)) if *last == "--yes" => (Consent::Given, before),
+                _ => (Consent::Ask, rest),
+            };
+            update(names, consent, settings, data, look, input, out)
         }
         ["--help" | "-h"] => {
             writeln!(out, "{USAGE}")?;
@@ -341,6 +333,283 @@ pub(crate) fn run(
             Ok(USAGE_ERROR)
         }
     }
+}
+
+/// `ut plugin remove NAME`: its settings, its folder, its program from a source and its secrets go,
+/// once the person says yes.
+fn remove(
+    name: &str,
+    consent: Consent,
+    settings: &Path,
+    data: &Path,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    // Only a name in the settings is taken, so its folder is one of a name that keeps the
+    // rules: nothing outside `plugins/` can be named.
+    let config = Config::load(settings)?;
+    if !config.plugins.contains_key(name) {
+        bail!("there is no plugin {name} in the settings: 'ut plugin' lists them");
+    }
+    let own = folder(data, name);
+    let question =
+        format!("take {name} out of UnifyTerm: its settings, its secrets and what it keeps in {}?", own.display());
+    if !consent.sure(&question, &format!("remove {name}"), input, out)? {
+        writeln!(out, "not removed")?;
+        return Ok(TROUBLE);
+    }
+    let mut file = File::open(settings)?;
+    file.remove_plugin(name)?;
+    file.save()?;
+    if own.exists() {
+        std::fs::remove_dir_all(&own).with_context(|| own.display().to_string())?;
+    }
+    // Its program, when it was installed from a source.
+    let programs = data.join(source::PROGRAMS).join(name);
+    if programs.exists() {
+        std::fs::remove_dir_all(&programs).with_context(|| programs.display().to_string())?;
+    }
+    let secrets = data.join(unifyterm_secrets::FILE);
+    if secrets.exists()
+        && let Err(error) = Keeper::at(secrets, &config.secrets.key_command)
+            .open()
+            .and_then(|secrets| secrets.forget_owner(&unifyterm_plugin::host::owner(name)))
+    {
+        writeln!(out, "its secrets stay: {error:#}")?;
+    }
+    writeln!(out, "removed the plugin {name}")?;
+    Ok(0)
+}
+
+/// `ut plugin source ...`: the sources, one added (asked first, saying what it lets in), one taken away.
+fn sources_command(words: &[&str], data: &Path, input: Option<&mut dyn BufRead>, out: &mut dyn Write) -> Result<i32> {
+    match words {
+        [] | ["list"] => {
+            for kept in source::sources(data)? {
+                let mark = if kept == source::DEFAULT { "  (the default)" } else { "" };
+                writeln!(out, "{kept}{mark}")?;
+            }
+            Ok(0)
+        }
+        ["add", given, rest @ ..] if rest.is_empty() || rest == ["--yes"] => {
+            let consent = if rest.is_empty() { Consent::Ask } else { Consent::Given };
+            let given = source::normal(given);
+            let mut kept = source::sources(data)?;
+            if kept.contains(&given) {
+                writeln!(out, "{given} is a source already")?;
+                return Ok(0);
+            }
+            // What a source offers runs with the person's rights: said before it is added.
+            source::catalog(&given)?;
+            if given != source::DEFAULT {
+                let question = format!(
+                    "{given}: the plugins it offers are programs that run with your rights. Add it as a source?"
+                );
+                if !consent.sure(&question, "add the source", input, out)? {
+                    writeln!(out, "not added")?;
+                    return Ok(TROUBLE);
+                }
+            }
+            kept.push(given.clone());
+            source::keep_sources(data, &kept)?;
+            writeln!(out, "added the source {given}")?;
+            Ok(0)
+        }
+        ["remove", given] => {
+            let given = source::normal(given);
+            let mut kept = source::sources(data)?;
+            if !kept.contains(&given) {
+                bail!("{given} is not a source: 'ut plugin source' lists them");
+            }
+            kept.retain(|one| *one != given);
+            source::keep_sources(data, &kept)?;
+            writeln!(out, "took away the source {given}")?;
+            Ok(0)
+        }
+        _ => {
+            let _ = writeln!(io::stderr(), "{USAGE}");
+            Ok(USAGE_ERROR)
+        }
+    }
+}
+/// `ut plugin search`: what each source offers, those with all of `words` in their name, title or
+/// description; whether this system has a build, and which version is installed. A source that
+/// cannot be read is said, and the exit code is not 0.
+fn search(words: &[&str], settings: &Path, data: &Path, out: &mut dyn Write) -> Result<i32> {
+    let config = Config::load(settings)?;
+    let here = source::platform();
+    let kept_sources = source::sources(data)?;
+    if kept_sources.is_empty() {
+        writeln!(out, "there are no sources: 'ut plugin source add {}' puts the default back", source::DEFAULT)?;
+        return Ok(TROUBLE);
+    }
+    let mut found = 0;
+    let mut unread = 0;
+    for kept in kept_sources {
+        let catalog = match source::catalog(&kept) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                unread += 1;
+                writeln!(out, "{kept}: {error:#}")?;
+                continue;
+            }
+        };
+        for offered in catalog.plugins {
+            let text = format!("{} {} {}", offered.name, offered.title, offered.description).to_lowercase();
+            if !words.iter().all(|word| text.contains(&word.to_lowercase())) {
+                continue;
+            }
+            found += 1;
+            let built =
+                if offered.builds.contains_key(&here) { String::new() } else { format!("  (no build for {here})") };
+            let installed = match (config.plugins.contains_key(&offered.name), source::installed(data, &offered.name)) {
+                (true, Some(kept)) if source::later(&offered.version, &kept.version) => {
+                    format!("  installed {}: ut plugin update {}", kept.version, offered.name)
+                }
+                (true, _) => "  installed".to_owned(),
+                (false, _) => String::new(),
+            };
+            writeln!(out, "{} {}  {}{built}{installed}", offered.name, offered.version, offered.title)?;
+            if !offered.description.is_empty() {
+                writeln!(out, "    {}", offered.description)?;
+            }
+            if !offered.needs.is_empty() {
+                writeln!(out, "    needs: {}", offered.needs.join(", "))?;
+            }
+            writeln!(out, "    from {kept}")?;
+        }
+    }
+    if found == 0 {
+        writeln!(out, "nothing found")?;
+    }
+    // A source not read is said in the exit code too: "nothing found" there is not known.
+    Ok(if unread == 0 { 0 } else { TROUBLE })
+}
+
+/// `ut plugin install NAME`: its program for this system downloaded and checked, then added as any
+/// plugin is (greeted, what it offers shown, the person asked). Refused, nothing is left of it.
+fn install(
+    name: &str,
+    consent: Consent,
+    settings: &Path,
+    data: &Path,
+    look: &Look,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    if Config::load(settings)?.plugins.contains_key(name) {
+        bail!("{name} is in the settings already: 'ut plugin update {name}' takes a later version");
+    }
+    let (from, offered) = source::find(data, name)?;
+    writeln!(out, "{} {}  {}\n    from {from}", offered.name, offered.version, offered.title)?;
+    if !offered.needs.is_empty() {
+        writeln!(out, "    needs on your PATH: {}", offered.needs.join(", "))?;
+    }
+    let program = source::download(data, &offered)?;
+    let command = vec![program.display().to_string()];
+    let added = add(Adding { name, command: &command, consent }, settings, data, look, input, out);
+    if !matches!(added, Ok(0)) {
+        let _ = std::fs::remove_dir_all(data.join(source::PROGRAMS).join(name));
+        return added;
+    }
+    source::record(data, name, &source::Installed { source: from, version: offered.version, program })?;
+    added
+}
+
+/// One plugin of `ut plugin update`. The new version is written down only once it is in the
+/// settings; refused, or anything going wrong after the download, it is taken away again and the
+/// version in use stays as it was.
+#[expect(clippy::too_many_arguments, reason = "the command's own context, passed down once")]
+fn update_one(
+    name: &str,
+    consent: Consent,
+    settings: &Path,
+    data: &Path,
+    config: &Config,
+    look: &Look,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let Some(plugin) = config.plugins.get(name) else { bail!("there is no plugin {name} in the settings") };
+    let Some(kept) = source::installed(data, name) else {
+        writeln!(out, "{name}: not installed from a source (its program is {})", plugin.command.join(" "))?;
+        return Ok(());
+    };
+    let catalog = source::catalog(&kept.source)?;
+    let Some(offered) = catalog.plugins.into_iter().find(|offered| offered.name == name) else {
+        writeln!(out, "{name}: {} no longer offers it", kept.source)?;
+        return Ok(());
+    };
+    if !source::later(&offered.version, &kept.version) {
+        writeln!(out, "{name} {}: the latest", kept.version)?;
+        return Ok(());
+    }
+    let program = source::download(data, &offered)?;
+    let take = || -> Result<bool> {
+        let command = [program.display().to_string()];
+        let looked = look(name, &command, plugin, data, host_of(name, config, data))?;
+        write!(out, "{}", describe(name, &looked))?;
+        let question = format!("\nupdate {name} from {} to {}?", kept.version, offered.version);
+        if !consent.sure(&question, &format!("update {name}"), input, out)? {
+            return Ok(false);
+        }
+        let mut file = File::open(settings)?;
+        file.set_plugin(name, &command)?;
+        file.save()?;
+        Ok(true)
+    };
+    let taken = take();
+    if !matches!(taken, Ok(true)) {
+        // The version in use stays; the one downloaded goes, unless it is the same folder.
+        if let Some(folder) = program.parent()
+            && !kept.program.starts_with(folder)
+        {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+    if !taken? {
+        writeln!(out, "{name} stays at {}", kept.version)?;
+        return Ok(());
+    }
+    source::record(
+        data,
+        name,
+        &source::Installed { source: kept.source.clone(), version: offered.version.clone(), program: program.clone() },
+    )?;
+    source::forget_other_versions(data, name, &program);
+    writeln!(out, "{name}: {} -> {}", kept.version, offered.version)?;
+    Ok(())
+}
+
+/// `ut plugin update [NAME...]`: each plugin installed from a source (those named, or all) that its
+/// source has a later version of: downloaded, greeted, shown, and put in place once the person says
+/// yes; the version before is taken away.
+fn update(
+    names: &[&str],
+    consent: Consent,
+    settings: &Path,
+    data: &Path,
+    look: &Look,
+    mut input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let config = Config::load(settings)?;
+    let mut wanted: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+    if wanted.is_empty() {
+        wanted = config.plugins.keys().filter(|name| source::installed(data, name).is_some()).cloned().collect();
+    }
+    if wanted.is_empty() {
+        writeln!(out, "no plugin here was installed from a source")?;
+        return Ok(0);
+    }
+    for name in wanted {
+        let reborrow: Option<&mut dyn BufRead> = match &mut input {
+            Some(given) => Some(&mut **given),
+            None => None,
+        };
+        update_one(&name, consent, settings, data, &config, look, reborrow, out)?;
+    }
+    Ok(0)
 }
 
 pub(crate) fn main(args: &[OsString]) -> i32 {
@@ -382,7 +651,7 @@ mod tests {
         let own = folder(data, name);
         std::fs::create_dir_all(&own)?;
         std::fs::write(own.join("cache"), "kept by the plugin")?;
-        if command[0] == "broken" {
+        if command[0] == "broken" || std::fs::read(&command[0]).is_ok_and(|program| program == b"broken") {
             bail!("{name}: broken did not say hello");
         }
         Ok(Looked {
@@ -408,6 +677,91 @@ mod tests {
         let mut out = Vec::new();
         let code = run(&args, settings, data, &pretend, input, &mut out);
         (code, String::from_utf8(out).expect("text"))
+    }
+
+    #[test]
+    fn a_plugin_is_installed_from_a_source_updated_and_removed_with_its_program() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let settings = folder.path().join("config.toml");
+        std::fs::write(&settings, "").expect("a settings file");
+        let data = folder.path().join("data");
+        let offering = folder.path().join("source");
+        std::fs::create_dir_all(&offering).expect("a folder");
+        let list = source::tests::source_with(&offering, "pretend", "0.1.0", b"program one");
+
+        // A source other than the default is asked for, saying what it lets in.
+        let (code, out) = answering("n\n", &["source", "add", &list], &settings, &data);
+        assert_eq!(code.expect("asked"), TROUBLE);
+        assert!(out.contains("programs that run with your rights") && out.ends_with("not added\n"), "{out}");
+        let (code, _) = answering("y\n", &["source", "add", &list], &settings, &data);
+        assert_eq!(code.expect("added"), 0);
+        let (_, out) = ran(&["source"], &settings, &data);
+        assert_eq!(out, format!("{}  (the default)\n{list}\n", source::DEFAULT), "the default, then the one added");
+        let (code, out) = ran(&["source", "add", &list, "--yes"], &settings, &data);
+        assert_eq!((code.expect("once"), out.contains("a source already")), (0, true));
+        // From here on, the local source alone: no test reaches GitHub.
+        source::keep_sources(&data, std::slice::from_ref(&list)).expect("kept");
+
+        let (_, out) = ran(&["search", "pretend"], &settings, &data);
+        assert!(out.starts_with("pretend 0.1.0  Pretend") && out.contains("needs: lark-cli"), "{out}");
+        assert_eq!(ran(&["search", "nothing-like-it"], &settings, &data).1, "nothing found\n");
+
+        let (code, out) = answering("n\n", &["install", "pretend"], &settings, &data);
+        assert_eq!(code.expect("asked"), TROUBLE, "{out}");
+        assert!(!data.join(source::PROGRAMS).join("pretend").exists(), "refused: nothing of it is left");
+        assert!(!Config::load(&settings).expect("settings").plugins.contains_key("pretend"));
+        let (code, out) = answering("y\n", &["install", "pretend"], &settings, &data);
+        assert_eq!(code.expect("installed"), 0, "{out}");
+        assert!(
+            out.contains("needs on your PATH: lark-cli") && out.contains("put in the settings as [plugins.pretend]"),
+            "{out}"
+        );
+        let program = |config: &Config| PathBuf::from(&config.plugins["pretend"].command[0]);
+        let first = program(&Config::load(&settings).expect("settings"));
+        assert_eq!(std::fs::read(&first).expect("kept"), b"program one");
+        assert!(
+            format!("{:#}", ran(&["install", "pretend"], &settings, &data).0.expect_err("twice")).contains("already")
+        );
+        assert!(ran(&["search", "pretend"], &settings, &data).1.contains("  installed"));
+        assert!(ran(&["update"], &settings, &data).1.contains("pretend 0.1.0: the latest"));
+
+        source::tests::source_with(&offering, "pretend", "0.2.0", b"program two");
+        assert!(ran(&["search"], &settings, &data).1.contains("installed 0.1.0: ut plugin update pretend"));
+        let (_, out) = answering("n\n", &["update", "pretend"], &settings, &data);
+        assert!(out.ends_with("pretend stays at 0.1.0\n"), "{out}");
+        assert_eq!(program(&Config::load(&settings).expect("settings")), first, "not taken");
+        assert_eq!(source::installed(&data, "pretend").map(|kept| kept.version), Some("0.1.0".into()));
+        let (_, out) = answering("y\n", &["update", "pretend"], &settings, &data);
+        assert!(out.ends_with("pretend: 0.1.0 -> 0.2.0\n"), "{out}");
+        let second = program(&Config::load(&settings).expect("settings"));
+        assert_eq!(std::fs::read(&second).expect("kept"), b"program two");
+        assert!(!first.exists(), "the version before goes");
+        assert_eq!(source::installed(&data, "pretend").map(|kept| kept.version), Some("0.2.0".into()));
+
+        // A later version that does not say hello: nothing changes, and it is not kept.
+        source::tests::source_with(&offering, "pretend", "0.3.0", b"broken");
+        assert!(ran(&["update", "pretend", "--yes"], &settings, &data).0.is_err());
+        assert_eq!(program(&Config::load(&settings).expect("settings")), second);
+        assert_eq!(source::installed(&data, "pretend").map(|kept| kept.version), Some("0.2.0".into()));
+        assert!(!data.join(source::PROGRAMS).join("pretend").join("0.3.0").exists(), "the broken one goes");
+        assert!(second.exists(), "the one in use stays");
+
+        let (code, _) = answering("y\n", &["remove", "pretend"], &settings, &data);
+        assert_eq!(code.expect("removed"), 0);
+        assert!(!data.join(source::PROGRAMS).join("pretend").exists(), "its program goes with it");
+        let (code, _) = ran(&["source", "remove", &list], &settings, &data);
+        assert_eq!(code.expect("taken away"), 0);
+        assert!(source::sources(&data).expect("read").is_empty());
+        let (code, out) = ran(&["search"], &settings, &data);
+        assert_eq!(code.expect("said"), TROUBLE);
+        assert!(out.contains("there are no sources") && out.contains(source::DEFAULT), "{out}");
+        // A source that cannot be read: said, and not 0.
+        let gone = source::tests::address(&offering.join("gone.json"));
+        source::keep_sources(&data, std::slice::from_ref(&gone)).expect("kept");
+        let (code, out) = ran(&["search"], &settings, &data);
+        assert_eq!(code.expect("said"), TROUBLE, "{out}");
+        assert!(out.starts_with(&gone) && out.ends_with("nothing found\n"), "{out}");
+        assert!(ran(&["source", "remove", &list], &settings, &data).0.is_err(), "not a source now");
     }
 
     #[test]
