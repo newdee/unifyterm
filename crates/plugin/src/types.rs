@@ -25,6 +25,22 @@ pub struct InitializeParams {
     pub proxy: Option<String>,
     /// The person's language, as `zh-CN`.
     pub locale: String,
+    /// What it is started for: a plugin started for agents' tools need not listen for news.
+    #[serde(default)]
+    pub started_for: StartedFor,
+}
+
+/// What UnifyTerm starts a plugin for.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StartedFor {
+    /// The window: its views, its counts and notes.
+    #[default]
+    Window,
+    /// `ut plugin check` or `add`: a hello, and it is ended.
+    Check,
+    /// `ut mcp`: its tools, for an agent.
+    Tools,
 }
 
 impl InitializeParams {
@@ -38,6 +54,7 @@ impl InitializeParams {
             settings,
             proxy: None,
             locale: "en".into(),
+            started_for: StartedFor::Window,
         }
     }
 }
@@ -327,6 +344,37 @@ pub struct Log {
     pub text: String,
 }
 
+/// `tool/call`: one of the plugin's tools, called by an agent through `ut mcp`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallParams {
+    /// As the manifest names it (without the `<plugin>_` agents see).
+    pub name: String,
+    /// As the agent gave them, for the tool's `inputSchema`.
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
+/// `tool/call`'s answer, as an MCP tool's: its text, and whether it failed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDone {
+    #[serde(default)]
+    pub content: Vec<ToolText>,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+/// A piece of a tool's answer. Only text is passed on to agents.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolText {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+}
+
 /// `secret/get`, `secret/delete`: one of the plugin's own secrets, by its name.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -371,10 +419,12 @@ mod tests {
             settings: serde_json::json!({"app_id": "x"}),
             proxy: None,
             locale: "zh-CN".into(),
+            started_for: StartedFor::Tools,
         };
         let json = serde_json::to_value(&params).expect("written");
         assert_eq!(json["dataDir"], "/data/plugins/feishu", "camelCase on the wire");
         assert!(json.get("proxy").is_none(), "no proxy: no field");
+        assert_eq!(json["startedFor"], "tools");
         assert_eq!(serde_json::from_value::<InitializeParams>(json).expect("read back"), params);
     }
 

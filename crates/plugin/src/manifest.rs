@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 /// The longest a plugin's name may be: it names a settings table and a part of the secrets.
 const NAME_MOST: usize = 32;
+/// The longest a tool's name may be: with the plugin's name and `_` before it, agents' tools may
+/// be named at most 64 characters.
+const TOOL_NAME_MOST: usize = 31;
 /// The most characters of a plugin's icon in the row of tabs ("飞", "📅", "GH").
 const ICON_MOST: usize = 2;
 
@@ -156,7 +159,10 @@ impl Manifest {
         let mut tools: Vec<Tool> = Vec::new();
         for tool in std::mem::take(&mut self.tools) {
             if !is_tool_name(&tool.name) {
-                said.push(format!("tool {:?}: its name is not small letters, digits and _", tool.name));
+                said.push(format!(
+                    "tool {:?}: its name is not small letters, digits and _, at most {TOOL_NAME_MOST}",
+                    tool.name
+                ));
             } else if tools.iter().any(|before| before.name == tool.name) {
                 said.push(format!("tool {:?}: a second of that name", tool.name));
             } else {
@@ -208,7 +214,9 @@ pub fn is_name(name: &str) -> bool {
 }
 
 fn is_tool_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    !name.is_empty()
+        && name.len() <= TOOL_NAME_MOST
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 #[cfg(test)]
@@ -298,11 +306,14 @@ mod tests {
         actions.push(serde_json::json!({"id": "chord", "title": "Two keys", "key": "dd", "on": "item"}));
         actions.push(serde_json::json!({"id": "elsewhere", "title": "X", "on": "item", "views": ["mail"]}));
         json["tools"].as_array_mut().expect("tools").push(serde_json::json!({"name": "Bad-Name", "title": "X"}));
+        json["tools"].as_array_mut().expect("tools").push(serde_json::json!({"name": "a".repeat(32), "title": "X"}));
+        json["tools"].as_array_mut().expect("tools").push(serde_json::json!({"name": "b".repeat(31), "title": "X"}));
         let (manifest, said) = checked(json).expect("used, less what breaks a rule");
         assert_eq!(manifest.views.len(), 1, "a kind it does not draw is left out");
         let ids: Vec<&str> = manifest.actions.iter().map(|action| action.id.as_str()).collect();
         assert_eq!(ids, ["reply", "read"], "{said:?}");
-        assert_eq!(said.len(), 7, "each left out is said: {said:?}");
+        assert_eq!(said.len(), 8, "each left out is said: {said:?}");
+        assert_eq!(manifest.tools.len(), 4, "the name of 31 kept, of 32 left out");
         assert!(said.iter().any(|line| line.contains("send-now") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("blank") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("week")));

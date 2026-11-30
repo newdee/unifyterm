@@ -1,5 +1,6 @@
 //! `ut mcp` as an agent sees it: JSON-RPC lines in, lines out, with the
-//! history in a directory of the test's own (`UNIFYTERM_DATA_DIR`).
+//! history in a directory of the test's own (`UNIFYTERM_DATA_DIR`), and settings of its own
+//! (`UNIFYTERM_CONFIG`).
 
 use std::io::Write as _;
 use std::path::Path;
@@ -9,9 +10,14 @@ use serde_json::{Value, json};
 
 /// Sends `messages` to one `ut mcp`, one a line, and gives its answers.
 fn talk(data: &Path, messages: &[Value]) -> Vec<Value> {
+    // Settings of the test's own, beside its data: never the person's mailboxes or plugins.
+    let folder = tempfile::tempdir().expect("a folder for the settings");
+    let settings = folder.path().join("config.toml");
+    std::fs::write(&settings, "").expect("a settings file");
     let mut child = Command::new(env!("CARGO_BIN_EXE_ut"))
         .arg("mcp")
         .env("UNIFYTERM_DATA_DIR", data)
+        .env("UNIFYTERM_CONFIG", &settings)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

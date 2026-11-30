@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, Badge, FileGetParams, FileGot, InitializeParams, ItemsList, ItemsListParams, Log,
-    Notify, Status, Thread, ThreadGetParams, ViewChanged,
+    Notify, Status, Thread, ThreadGetParams, ToolCallParams, ToolDone, ViewChanged,
 };
 
 /// The longest line read: a plugin that sends more is not believed (and memory not spent on it).
@@ -67,6 +67,15 @@ impl Call for RunAction {
     const METHOD: &'static str = "action/run";
     type Params = ActionRunParams;
     type Answer = ActionDone;
+}
+
+/// An agent calls one of the plugin's tools (one that reads or drafts), through `ut mcp`.
+#[derive(Debug)]
+pub struct CallTool;
+impl Call for CallTool {
+    const METHOD: &'static str = "tool/call";
+    type Params = ToolCallParams;
+    type Answer = ToolDone;
 }
 
 /// The window is closing: the plugin ends after answering.

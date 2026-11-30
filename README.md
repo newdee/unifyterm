@@ -412,7 +412,7 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 ## For agents
 
 - **The sidebar** (Ctrl-Shift-A) shows the agents in keepane's panes (keepane is a terminal multiplexer): model, cost, context, CPU, memory. A cost or a context share keepane does not know is left out of the card; a cost with a `+` (`$2.10+`) is less than the real one, because keepane has no price for some of the tokens. It asks keepane only while it shows.
-- **`ut mcp`** gives an agent eight tools: `history_search`, `history_recent`, `list_commands`, `command_help`, and for the mail `mail_threads`, `mail_thread`, `mail_search`, `mail_draft`. It reads the history and the mail, keeps drafts, and runs and sends nothing. Register it with Claude Code: `claude mcp add unifyterm -- ut mcp`.
+- **`ut mcp`** gives an agent eight tools: `history_search`, `history_recent`, `list_commands`, `command_help`, and for the mail `mail_threads`, `mail_thread`, `mail_search`, `mail_draft`. It reads the history and the mail, keeps drafts, and runs and sends nothing. Each plugin in the settings adds its own tools, named `PLUGIN_TOOL` (the plugin's name in the settings first): only those that read or write a draft, never one that sends, each answer marked as other people's words. The plugins start when the tools are first listed and end with `ut mcp`. Register it with Claude Code: `claude mcp add unifyterm -- ut mcp`.
 - **The skill** (`skills/unifyterm/SKILL.md`, or `ut skill`) tells an agent how to work in UnifyTerm.
 
 ## Where things are

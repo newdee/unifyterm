@@ -14,7 +14,7 @@ use unifyterm_plugin::client::Client;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::{Input, Manifest, Scope};
-use unifyterm_plugin::types::InitializeParams;
+use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
 
 pub(crate) const USAGE: &str = "usage: ut plugin                    the plugins in the settings
@@ -49,7 +49,10 @@ pub(crate) struct Looked {
 fn look(name: &str, command: &[String], settings: &serde_json::Value, data: &Path, host: Host) -> Result<Looked> {
     let folder = folder(data, name);
     std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
-    let params = InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, settings.clone());
+    let params = InitializeParams {
+        started_for: StartedFor::Check,
+        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, settings.clone())
+    };
     let started = Instant::now();
     let (mut client, left_out) = Client::start(command, &params, host)?;
     let millis = started.elapsed().as_millis();

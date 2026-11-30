@@ -24,6 +24,7 @@ pub(crate) fn hello(data_dir: PathBuf) -> InitializeParams {
         settings: serde_json::json!({}),
         proxy: None,
         locale: "en".into(),
+        started_for: unifyterm_plugin::types::StartedFor::Window,
     }
 }
 
