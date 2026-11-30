@@ -60,6 +60,9 @@ missing_panics_doc = "allow"
 [profile.dev]
 # GPUI is slow to start unoptimized; keep our own crate fast to rebuild.
 opt-level = 1
+# Files and lines only (a backtrace still names them), not the variables a debugger shows: the
+# full debug info made target/ hundreds of gigabytes.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
