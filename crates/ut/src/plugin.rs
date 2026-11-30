@@ -13,7 +13,7 @@ use unifyterm_config::{Config, File};
 use unifyterm_plugin::client::Client;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
-use unifyterm_plugin::manifest::{Input, Manifest, Scope};
+use unifyterm_plugin::manifest::{Input, Manifest, Place, Scope, ViewKind};
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
 
@@ -87,7 +87,13 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
     for view in &m.views {
         let filters =
             if view.filters.is_empty() { String::new() } else { format!("  filters: {}", view.filters.join(", ")) };
-        let _ = writeln!(text, "  {:<12} inbox  \"{}\"{filters}", view.id, view.title);
+        let kind = match view.kind {
+            ViewKind::Inbox => "inbox",
+            ViewKind::Agenda => "agenda",
+            ViewKind::Unknown => "?",
+        };
+        let side = if view.place == Place::Side { "  also at the side" } else { "" };
+        let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}", view.id, view.title);
     }
     text.push_str("\nactions\n");
     if m.actions.is_empty() {
@@ -103,9 +109,10 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let key = action.key.as_deref().unwrap_or("-");
         let asks = action.confirm.as_ref().map(|ask| format!("  asks \"{ask}\"")).unwrap_or_default();
         let sends = if action.sends { "  sends" } else { "" };
-        let input = match action.input {
-            Some(Input::Compose) => "  input: compose",
-            None => "",
+        let input = match &action.input {
+            Some(Input::Compose) => "  input: compose".to_owned(),
+            Some(Input::Form(form)) => format!("  input: a form of {} fields", form.fields.len()),
+            Some(Input::Unknown(_)) | None => String::new(),
         };
         let _ = writeln!(text, "  {:<12} {key}  on {on}{sends}{asks}{input}", action.id);
     }

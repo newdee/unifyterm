@@ -88,6 +88,9 @@
 
 - 一个插件可以有几个视图（飞书：消息 inbox、日程 agenda）：打开后最上面一行是视图切换，Tab 或数字换；标签栏上始终只有插件的一个图标。
 - 放在哪（第二期）：`main` 替换终端区域（同邮件，第一期只有这一种）；`side` 终端右边的窄侧栏（同 agents 侧栏），适合边干活边看的飞书新消息、CI 状态。以后 agents 侧栏本身也可以是 keepane 提供的一个 `side` 插件。
+  - 视图写 `place: "side"`（默认 `main`）：它照样在插件的完整视图里，同时出现在侧栏，宽 300，每个插件每个这样的视图一节，条目一行（`items/list`）。
+  - 键 `keys.side`（默认 Ctrl-Shift-K，macOS Cmd-Shift-K；演示页写的 Ctrl+Shift+E 已经是"解释命令"）：没显示就显示并把键交给它；有键时再按一次收起。`j`/`k` 选，`Enter` 打开插件的完整视图并停在那一条，`Esc` 键回到终端（侧栏留着）。
+  - 和 agents 侧栏同时开时是并排两列，不是上下分（演示页写的上下分没做）。
 - 样式只给语义，不给像素：
   - `icon`：标签栏上的标记，1–2 个字符（"飞"、"📅"、"GH"）；没给、太长或含控制字符时用标题的第一个字。
   - `accent`：插件的强调色。
@@ -118,15 +121,20 @@
 
 按天列出事件，`j/k` 换事件，`h/l` 换天，`w` 周视图。
 
-- `events/list` `{view, from, to}` → `{events:[{id, title, start, end, allDay, where, calendar, status, people}]}`
-- 动作同样由插件声明（接受、拒绝、新建）。
+- `events/list` `{view, from, to, filter}` → `{events:[{id, title, start, end, allDay, where, calendar, status, people, text}]}`
+  - 宿主每次要一周（周一 0 点到下周一 0 点，本地时间，毫秒）。`calendar` 是标签（`{text, color}`）；`status` 是用户自己的回复：`accepted`（默认）、`tentative`、`declined`、`invited`（等你回复）；`people`：`[{name, address, answer}]`。
+- 动作同样由插件声明（接受、拒绝、新建）：`on: item` 的动作作用于选中的事件（`item` 是事件 id），`on: view` 的也能在事件区按。
+- 实现时的决定（第二期，按演示页的推荐）：左边视图下面放小月历；按周是 8:00–20:00 的时间格（有更早、更晚的事件就加宽），窗口窄于 900 像素时按天显示；`[`/`]` 前后一周。
 
 ### `form`：表单
 
 登录、设置、新建事件时用。宿主画字段，插件收结果。
 
-- 字段：`{id, label, kind: text|secret|multiline|people|choice|date|time, required, value}`
-- `people` 字段在输入时调 `people/suggest {query}` 列出联系人（邮件的 To/Cc 也是这样）。
+- 动作写 `input: {"form": {title, fields, submit}}`；字段：`{id, label, kind: text|secret|multiline|people|choice|date|time, required, value, choices, hint}`。读不懂的表单、没有字段、两个字段同 id、不认识的 kind、没有选项的 choice：这个动作不收，说明原因。
+- 交给插件：`action/run` 的 `form` 是 `{字段 id: 值}`，值是文字，`people` 是地址的数组。会发东西的动作照样先问。
+- `people` 字段在输入时调 `people/suggest {query}` → `{people:[{name, address}]}` 列出联系人（邮件的 To/Cc 以后也这样）。
+- 宿主检查：必填项；`date` 是 `YYYY-MM-DD`，空的从当前显示的那天开始；`time` 是 `HH:MM`；`choice` 必须是选项之一。`secret` 显示成圆点，UnifyTerm 不存，交给插件。
+- 实现时的决定：表单是盖在视图上的卡片（同文件卡片）。
 
 ## 六、动作
 
@@ -218,14 +226,14 @@ app_id = "cli_xxx"
 |---|---|---|
 | 1 | 协议的数据类型（先定类型和不变量并测试）；宿主运行时（启动、握手、重启、日志）；`inbox` 视图（从邮件的界面抽出通用部分）；`badge`、`notify`、`on_new`；`ut plugin`；一个假插件（同 `fake_mailbox`，测试用）；顺带：找不到钥匙串时的报错说明可以改用 `password_command` | 假插件在窗口里显示列表和会话、回复要确认、崩溃后自动重启；协议的每个方法有测试 |
 | 2 | `form`、`secret/*`（主钥匙 + 加密库，含 `secrets.key_command`）、邮箱密码迁移；`host/open`；`agenda` 视图；`side` 侧栏位置；一个插件几个视图的切换；`ut mcp` 代理插件工具；邮件界面改用 `inbox` | 假日历插件按天显示事件；agent 只能看到只读和起草工具；迁移后钥匙串只剩一项，旧邮箱照常收发 |
-| 3 | 新仓库 `newdee/unifyterm-plugins`（所有官方插件，一个插件一个目录、各自打标签）；第一个：飞书消息（调 lark-cli 收发） | 飞书新消息在标签栏计数、窗口底部提示，回复先确认 |
+| 3 | 新仓库 `newdee/ut-plugins`（所有官方插件，一个插件一个目录、各自打标签）；第一个：飞书消息（调 lark-cli 收发） | 飞书新消息在标签栏计数、窗口底部提示，回复先确认 |
 
 新视图（`agenda`、`form`）动手前先做 HTML 演示给用户看，和邮件键盘方案一样。
 
 ## 十四、已定（用户 2026-11-29）
 
 1. 第一个示例插件：飞书消息。
-2. 官方插件放一个新仓库（用户提议；仓库名按惯例用小写 `unifyterm-plugins`），一个插件一个目录、各自打标签发版；UnifyTerm 仓库只带测试用的假插件。
+2. 官方插件放一个新仓库 `newdee/ut-plugins`（用户提议并定名，2026-11-30），一个插件一个目录、各自打标签发版；UnifyTerm 仓库只带测试用的假插件。
 3. 密码存法：主钥匙放系统钥匙串，密码加密后存 SQLite；没有钥匙串时 `secrets.key_command`，再没有就拒绝；邮箱密码迁移过去。
 4. 协议版本号用整数 `protocol: 1`，不兼容的改动加 1。
 5. 排列和样式由 UnifyTerm 决定：视图里显示哪几块由插件声明的内容决定；样式只给语义（`icon`、`accent`、带颜色的标签、`initials`，颜色用主题的颜色名）；`side` 侧栏位置放第二期。

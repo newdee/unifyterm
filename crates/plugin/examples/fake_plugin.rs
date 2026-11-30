@@ -2,7 +2,9 @@
 //! the mail): one inbox view of three chats, a reply that asks first, and nothing real behind it.
 //! Its "Sign in" (`L`) keeps a pretend token with UnifyTerm (`secret/set`) and asks it to open a
 //! sign-in page (`host/open`); "Who am I" (`W`) reads the token back (`secret/get`), "Sign out"
-//! (`O`) takes it away (`secret/delete`).
+//! (`O`) takes it away (`secret/delete`). Its calendar (an agenda view) has the same events on
+//! each week asked for, counted from the week's first day, so it shows alike on any date; `n`
+//! there opens a form for a new event, whose people are found with `people/suggest`.
 //! It can be told to go wrong, to see how UnifyTerm takes it:
 //!
 //!   `fake_plugin [OPTION...]`, each of these:
@@ -97,11 +99,25 @@ fn manifest(asked: &Asked) -> Value {
     let mut actions = vec![
         json!({"id": "reply", "title": "Reply", "key": "r", "on": "thread", "sends": true,
                "confirm": "Send this reply?", "input": "compose"}),
-        json!({"id": "read", "title": "Mark read", "key": "U", "on": "item"}),
+        json!({"id": "read", "title": "Mark read", "key": "U", "on": "item", "views": ["chats", "mentions"]}),
         json!({"id": "jump", "title": "Go to the mention", "key": "J", "on": "item", "views": ["chats"]}),
         json!({"id": "login", "title": "Sign in", "key": "L", "on": "view"}),
         json!({"id": "whoami", "title": "Who am I", "key": "W", "on": "view"}),
         json!({"id": "logout", "title": "Sign out", "key": "O", "on": "view"}),
+        json!({"id": "accept", "title": "Accept", "key": "a", "on": "item", "views": ["calendar"], "sends": true,
+               "confirm": "Accept this invitation?"}),
+        json!({"id": "decline", "title": "Decline", "key": "d", "on": "item", "views": ["calendar"], "sends": true,
+               "confirm": "Decline this invitation?"}),
+        json!({"id": "new", "title": "New event", "key": "n", "on": "view", "views": ["calendar"], "sends": true,
+        "confirm": "Send the invitations?", "input": {"form": {"title": "New event", "submit": "Create", "fields": [
+            {"id": "title", "label": "Title", "kind": "text", "required": true, "hint": "What it is"},
+            {"id": "calendar", "label": "Calendar", "kind": "choice", "choices": ["Work", "Personal"], "value": "Work"},
+            {"id": "date", "label": "Date", "kind": "date", "required": true},
+            {"id": "start", "label": "Starts", "kind": "time", "value": "11:00"},
+            {"id": "end", "label": "Ends", "kind": "time", "value": "12:00"},
+            {"id": "people", "label": "People", "kind": "people"},
+            {"id": "notes", "label": "Notes", "kind": "multiline"}
+        ]}}}),
     ];
     if asked.is(Wrong::Sloppy) {
         actions.push(json!({"id": "send-now", "title": "Send now", "on": "thread", "sends": true}));
@@ -109,14 +125,63 @@ fn manifest(asked: &Asked) -> Value {
     json!({
         "protocol": asked.protocol.unwrap_or(u64::from(unifyterm_plugin::PROTOCOL)),
         "name": "fake", "title": "Fake chats", "version": "0.1.0", "icon": "F", "accent": "cyan",
-        "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true},
-                  {"id": "mentions", "kind": "inbox", "title": "@"}],
+        "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true,
+                   "place": "side"},
+                  {"id": "mentions", "kind": "inbox", "title": "@"},
+                  {"id": "calendar", "kind": "agenda", "title": "Calendar", "filters": ["All", "Work", "Personal"]}],
         "actions": actions,
         "tools": [{"name": "chats", "title": "Recent chats", "readOnly": true,
                    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
                   {"name": "draft_reply", "title": "Draft a reply", "draft": true},
                   {"name": "send", "title": "Send a message"}]
     })
+}
+
+/// The same week of events from any first moment asked for: day 0 is the first day.
+fn events(params: &Value) -> Value {
+    const DAY: i64 = 86_400_000;
+    const MINUTE: i64 = 60_000;
+    let from = params.get("from").and_then(Value::as_i64).unwrap_or_default();
+    let to = params.get("to").and_then(Value::as_i64).unwrap_or(from + 7 * DAY);
+    let filter = params.get("filter").and_then(Value::as_str);
+    let at = |day: i64, minutes: i64| from + day * DAY + minutes * MINUTE;
+    let work = json!({"text": "Work", "color": "blue"});
+    let personal = json!({"text": "Personal", "color": "green"});
+    let mut all = Vec::new();
+    for day in 0..((to - from) / DAY).clamp(0, 42) {
+        all.push(
+            json!({"id": format!("standup-{day}"), "title": "Standup", "start": at(day, 570), "end": at(day, 600),
+                        "where": "Room 4 · video", "calendar": work}),
+        );
+        match day % 7 {
+            1 => {
+                all.push(json!({"id": format!("release-{day}"), "title": "Release: Thursday or Friday?", "start": at(day, 660),
+                                "end": at(day, 720), "where": "Video", "calendar": work, "status": "invited",
+                                "people": [{"name": "Lin", "answer": "accepted"}, {"name": "Ops", "answer": "tentative"}, {"name": "Alex"}],
+                                "text": "Marketing asks for Thursday morning. Can the build and the tests make it?"}));
+                all.push(json!({"id": format!("lunch-{day}"), "title": "Lunch with Alex", "start": at(day, 750), "end": at(day, 795),
+                                "where": "Noodle bar, 2F", "calendar": personal}));
+            }
+            2 => all.push(
+                json!({"id": format!("climb-{day}"), "title": "Climbing", "start": at(day, 1110), "end": at(day, 1200),
+                                 "calendar": personal}),
+            ),
+            4 => all.push(
+                json!({"id": format!("trip-{day}"), "title": "Hangzhou", "start": at(day, 0), "end": at(day + 2, 0),
+                                 "allDay": true, "calendar": personal}),
+            ),
+            _ => {}
+        }
+    }
+    let kept: Vec<Value> = all
+        .into_iter()
+        .filter(|event| {
+            filter.is_none_or(|filter| {
+                filter == "All" || event.pointer("/calendar/text").and_then(Value::as_str) == Some(filter)
+            })
+        })
+        .collect();
+    json!({"events": kept})
 }
 
 /// What it reads: UnifyTerm's lines.
@@ -150,6 +215,57 @@ fn said(outcome: Result<Value, String>) -> String {
         Ok(Value::Null) => "done".into(),
         Ok(value) => value.to_string(),
         Err(why) => format!("refused: {why}"),
+    }
+}
+
+/// What an action does: a note of it (UnifyTerm's secrets and browser asked for on the way).
+fn run(params: &Value, out: &Mutex<std::io::Stdout>, lines: &mut Lines<'_>) -> Result<Value, (i64, String)> {
+    match params.get("action").and_then(Value::as_str) {
+        Some("reply") => {
+            let body = params.pointer("/compose/body").and_then(Value::as_str).unwrap_or_default();
+            let item = params.get("item").and_then(Value::as_str).unwrap_or("nothing");
+            Ok(json!({"note": format!("sent to {item} (not really: a pretend plugin): {body}")}))
+        }
+        Some("read") => Ok(json!({"note": "read"})),
+        Some("jump") => Ok(json!({"note": "there", "open": {"view": "mentions", "item": "m1"}})),
+        Some("login") => {
+            let kept = said(ask_host(out, lines, "secret/set", &json!({"name": "token", "value": "fake-token-1"})));
+            let opened = said(ask_host(out, lines, "host/open", &json!({"url": "https://example.com/fake-sign-in"})));
+            Ok(json!({"note": format!("token kept: {kept}; sign-in page: {opened}")}))
+        }
+        Some("whoami") => {
+            let got = ask_host(out, lines, "secret/get", &json!({"name": "token"}));
+            let note = match got {
+                Ok(value) => match value.get("value").and_then(Value::as_str) {
+                    Some(token) => format!("signed in with {token}"),
+                    None => "not signed in".to_owned(),
+                },
+                Err(why) => format!("refused: {why}"),
+            };
+            Ok(json!({"note": note}))
+        }
+        Some("accept" | "decline") => {
+            let item = params.get("item").and_then(Value::as_str).unwrap_or("nothing");
+            let word =
+                if params.get("action").and_then(Value::as_str) == Some("accept") { "accepted" } else { "declined" };
+            Ok(json!({"note": format!("{word} {item} (not really: a pretend plugin)")}))
+        }
+        Some("new") => {
+            let form = params.get("form").cloned().unwrap_or(Value::Null);
+            let title = form.get("title").and_then(Value::as_str).unwrap_or_default();
+            let people = form.get("people").map_or_else(String::new, Value::to_string);
+            let when = format!(
+                "{} {}–{}",
+                form.get("date").and_then(Value::as_str).unwrap_or_default(),
+                form.get("start").and_then(Value::as_str).unwrap_or_default(),
+                form.get("end").and_then(Value::as_str).unwrap_or_default()
+            );
+            Ok(json!({"note": format!("created {title} on {when} with {people} (not really: a pretend plugin)")}))
+        }
+        Some("logout") => Ok(
+            json!({"note": format!("signed out: {}", said(ask_host(out, lines, "secret/delete", &json!({"name": "token"}))))}),
+        ),
+        other => Err((wire::INVALID_PARAMS, format!("no action {other:?}"))),
     }
 }
 
@@ -202,36 +318,22 @@ fn answer(
                 .map_err(|error| (1, error.to_string()))?;
             Ok(json!({"path": path}))
         }
-        "action/run" => match params.get("action").and_then(Value::as_str) {
-            Some("reply") => {
-                let body = params.pointer("/compose/body").and_then(Value::as_str).unwrap_or_default();
-                let item = params.get("item").and_then(Value::as_str).unwrap_or("nothing");
-                Ok(json!({"note": format!("sent to {item} (not really: a pretend plugin): {body}")}))
-            }
-            Some("read") => Ok(json!({"note": "read"})),
-            Some("jump") => Ok(json!({"note": "there", "open": {"view": "mentions", "item": "m1"}})),
-            Some("login") => {
-                let kept = said(ask_host(out, lines, "secret/set", &json!({"name": "token", "value": "fake-token-1"})));
-                let opened =
-                    said(ask_host(out, lines, "host/open", &json!({"url": "https://example.com/fake-sign-in"})));
-                Ok(json!({"note": format!("token kept: {kept}; sign-in page: {opened}")}))
-            }
-            Some("whoami") => {
-                let got = ask_host(out, lines, "secret/get", &json!({"name": "token"}));
-                let note = match got {
-                    Ok(value) => match value.get("value").and_then(Value::as_str) {
-                        Some(token) => format!("signed in with {token}"),
-                        None => "not signed in".to_owned(),
-                    },
-                    Err(why) => format!("refused: {why}"),
-                };
-                Ok(json!({"note": note}))
-            }
-            Some("logout") => Ok(
-                json!({"note": format!("signed out: {}", said(ask_host(out, lines, "secret/delete", &json!({"name": "token"}))))}),
-            ),
-            other => Err((wire::INVALID_PARAMS, format!("no action {other:?}"))),
-        },
+        "action/run" => run(params, out, lines),
+        "events/list" => Ok(events(params)),
+        "people/suggest" => {
+            let query = params.get("query").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+            let people: Vec<Value> = [
+                ("Alex", "alex@example.com"),
+                ("Alicia Wang", "alicia@example.com"),
+                ("Lin", "lin@example.com"),
+                ("Ops", "ops@example.com"),
+            ]
+            .iter()
+            .filter(|(name, address)| name.to_lowercase().contains(&query) || address.contains(&query))
+            .map(|(name, address)| json!({"name": name, "address": address}))
+            .collect();
+            Ok(json!({"people": people}))
+        }
         "tool/call" => {
             let started_for = &*started_for.lock().expect("lock poisoned");
             let text = match params.get("name").and_then(Value::as_str) {

@@ -49,6 +49,22 @@ pub struct View {
     /// Each row begins with a circle holding its title's first character (people, chats).
     #[serde(default)]
     pub initials: bool,
+    /// Where it may be shown: in place of the terminal only, or also in the narrow column at its
+    /// right while the terminal is used.
+    #[serde(default)]
+    pub place: Place,
+}
+
+/// Where a view may be shown.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// In place of the terminal, as the mail.
+    #[default]
+    Main,
+    /// Also in the column at the terminal's right (new messages, a build's state), as the agents'
+    /// sidebar; its whole view opens from there.
+    Side,
 }
 
 /// How UnifyTerm draws a view. A kind this version does not know is read, and the view left out.
@@ -57,6 +73,8 @@ pub struct View {
 pub enum ViewKind {
     /// A list and the conversation of the row chosen, as the mail.
     Inbox,
+    /// A calendar: the events of a day, or of a week.
+    Agenda,
     #[serde(other)]
     Unknown,
 }
@@ -93,12 +111,89 @@ pub enum Scope {
     Message,
 }
 
-/// What UnifyTerm asks for before the action runs.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+/// What UnifyTerm asks for before the action runs: `"compose"`, or `{"form": {...}}`. One this
+/// version does not know is read, and the action left out.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "lowercase", from = "serde_json::Value")]
 pub enum Input {
     /// The part to write in: the people it goes to, the words.
     Compose,
+    /// A form of fields, drawn over the view; what they are given goes in `action/run`'s `form`.
+    Form(Form),
+    /// One this version does not know, or a form it cannot read: why.
+    #[serde(skip_serializing)]
+    Unknown(String),
+}
+
+impl From<serde_json::Value> for Input {
+    fn from(value: serde_json::Value) -> Self {
+        if value.as_str() == Some("compose") {
+            return Self::Compose;
+        }
+        match value.get("form") {
+            Some(form) => match serde_json::from_value(form.clone()) {
+                Ok(form) => Self::Form(form),
+                Err(error) => Self::Unknown(format!("its form cannot be read: {error}")),
+            },
+            None => Self::Unknown(format!("its input {value} is not one this UnifyTerm asks for")),
+        }
+    }
+}
+
+/// A form: what a sign-in, a setting or a new event asks for. UnifyTerm draws it; the plugin gets
+/// what each field was given.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Form {
+    pub title: String,
+    pub fields: Vec<Field>,
+    /// The button's word ("Sign in", "Create"); none: the action's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Field {
+    /// Its name in what the plugin gets.
+    pub id: String,
+    pub label: String,
+    pub kind: FieldKind,
+    /// It must be given something before the form goes.
+    #[serde(default)]
+    pub required: bool,
+    /// What it holds at first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<crate::types::FormValue>,
+    /// The choices of a `choice` field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// Shown in it while it is empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+}
+
+/// What a field takes.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    /// A line of text.
+    #[default]
+    Text,
+    /// A line shown as dots (a password, a secret): given to the plugin, kept by UnifyTerm nowhere.
+    Secret,
+    /// Lines of text.
+    Multiline,
+    /// People, found as they are typed (`people/suggest`): their addresses go to the plugin.
+    People,
+    /// One of `choices`.
+    Choice,
+    /// A day, `YYYY-MM-DD`.
+    Date,
+    /// A time of day, `HH:MM`.
+    Time,
+    #[serde(other)]
+    Unknown,
 }
 
 /// A tool for agents, given through `ut mcp` as `<plugin>_<name>`.
@@ -199,6 +294,33 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
     if let Some(missing) = action.views.iter().find(|view| !views.contains(view)) {
         return Some(format!("it is for the view {missing:?}, which the plugin does not have"));
     }
+    match &action.input {
+        Some(Input::Unknown(why)) => Some(why.clone()),
+        Some(Input::Form(form)) => form_refusal(form),
+        Some(Input::Compose) | None => None,
+    }
+}
+
+/// Why a form cannot be drawn, if it cannot: each field named once, of a kind this version draws,
+/// a choice with choices.
+fn form_refusal(form: &Form) -> Option<String> {
+    if form.fields.is_empty() {
+        return Some("its form has no field".into());
+    }
+    for (at, field) in form.fields.iter().enumerate() {
+        if field.id.trim().is_empty() {
+            return Some("a field of its form has no id".into());
+        }
+        if form.fields[..at].iter().any(|before| before.id == field.id) {
+            return Some(format!("its form has two fields {:?}", field.id));
+        }
+        if field.kind == FieldKind::Unknown {
+            return Some(format!("its form's field {:?} is of a kind this UnifyTerm does not draw", field.id));
+        }
+        if field.kind == FieldKind::Choice && field.choices.is_empty() {
+            return Some(format!("its form's field {:?} is a choice of nothing", field.id));
+        }
+    }
     None
 }
 
@@ -274,6 +396,60 @@ mod tests {
     }
 
     #[test]
+    fn an_agenda_a_side_view_and_forms_are_read_and_a_form_that_cannot_be_drawn_is_left_out() {
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "chats", "kind": "inbox", "title": "Chats", "place": "side"},
+            {"id": "cal", "kind": "agenda", "title": "Calendar", "filters": ["Work", "Personal"]}
+        ]);
+        let form = |fields: serde_json::Value| serde_json::json!({"form": {"title": "New event", "fields": fields}});
+        let good = form(serde_json::json!([
+            {"id": "title", "label": "Title", "kind": "text", "required": true},
+            {"id": "calendar", "label": "Calendar", "kind": "choice", "choices": ["Work", "Personal"], "value": "Work"},
+            {"id": "people", "label": "People", "kind": "people", "value": ["lin@example.com"]},
+            {"id": "secret", "label": "App secret", "kind": "secret"}
+        ]));
+        let actions = json["actions"].as_array_mut().expect("actions");
+        actions.push(serde_json::json!({"id": "new", "title": "New event", "key": "n", "on": "view", "views": ["cal"], "input": good}));
+        for (id, input) in [
+            ("none", form(serde_json::json!([]))),
+            (
+                "twice",
+                form(
+                    serde_json::json!([{"id": "a", "label": "A", "kind": "text"}, {"id": "a", "label": "B", "kind": "date"}]),
+                ),
+            ),
+            ("odd", form(serde_json::json!([{"id": "a", "label": "A", "kind": "colour"}]))),
+            ("empty-choice", form(serde_json::json!([{"id": "a", "label": "A", "kind": "choice"}]))),
+            ("unreadable", serde_json::json!({"form": {"fields": 3}})),
+            ("later", serde_json::json!("upload")),
+        ] {
+            actions.push(serde_json::json!({"id": id, "title": id, "on": "view", "input": input}));
+        }
+        let (manifest, said) = checked(json).expect("used");
+        assert_eq!((manifest.views[0].place, manifest.views[1].kind), (Place::Side, ViewKind::Agenda));
+        assert_eq!(manifest.views[1].place, Place::Main, "main unless it says side");
+        let ids: Vec<&str> = manifest.actions.iter().map(|action| action.id.as_str()).collect();
+        assert_eq!(ids, ["reply", "read", "new"], "{said:?}");
+        let Some(Input::Form(kept)) = &manifest.actions[2].input else { panic!("a form") };
+        assert_eq!(kept.fields.len(), 4);
+        assert_eq!(kept.fields[2].value, Some(crate::types::FormValue::Many(vec!["lin@example.com".into()])));
+        assert_eq!(said.len(), 6, "{said:?}");
+        for (id, says) in [
+            ("none", "no field"),
+            ("twice", "two fields"),
+            ("odd", "does not draw"),
+            ("empty-choice", "choice of nothing"),
+            ("unreadable", "cannot be read"),
+            ("later", "not one this"),
+        ] {
+            assert!(said.iter().any(|line| line.contains(&format!("{id:?}")) && line.contains(says)), "{id}: {said:?}");
+        }
+        let written = serde_json::to_value(&manifest.actions[0]).expect("written");
+        assert_eq!(written["input"], "compose", "written back as it came");
+    }
+
+    #[test]
     fn a_plugin_is_not_used_when_the_whole_breaks_a_rule() {
         let mut other = feishu();
         other["protocol"] = 2.into();
@@ -296,7 +472,7 @@ mod tests {
         json["views"]
             .as_array_mut()
             .expect("views")
-            .push(serde_json::json!({"id": "week", "kind": "agenda", "title": "Week"}));
+            .push(serde_json::json!({"id": "week", "kind": "gallery", "title": "Week"}));
         let actions = json["actions"].as_array_mut().expect("actions");
         actions.push(serde_json::json!({"id": "send-now", "title": "Send", "on": "thread", "sends": true}));
         actions.push(

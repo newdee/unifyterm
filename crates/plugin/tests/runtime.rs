@@ -27,11 +27,15 @@ struct Running {
 }
 
 fn running(command: Vec<String>) -> Running {
+    running_with(command, QUICK)
+}
+
+fn running_with(command: Vec<String>, restart: Restart) -> Running {
     let data = tempfile::tempdir().expect("a folder");
     let spec = Spec {
         command,
         params: hello(data.path().to_owned()),
-        restart: QUICK,
+        restart,
         answer_within: ANSWER_WITHIN,
         host: host(data.path()),
     };
@@ -100,8 +104,10 @@ fn a_plugin_is_started_listened_to_and_stopped() {
 
 #[test]
 fn a_plugin_that_ends_is_started_again_each_time_after_twice_the_wait() {
-    // It answers the hello and ends.
-    let plugin = running(fake(&["--crash-after", "1"]));
+    // It answers the hello and ends. The first wait is long enough that a run on a busy machine
+    // (its start, its end found) is never taken for a good one, which would begin the waits again.
+    let slow = Restart { first: Duration::from_secs(1), most: Duration::from_secs(4) };
+    let plugin = running_with(fake(&["--crash-after", "1"]), slow);
     let seen = plugin.until(|events| ups(events) >= 3);
     let (_, all) = plugin.stop();
     assert!(ups(&seen) >= 3, "started again: {seen:?}");
@@ -109,7 +115,7 @@ fn a_plugin_that_ends_is_started_again_each_time_after_twice_the_wait() {
         .iter()
         .filter_map(|event| if let Event::Down { again_in: Some(wait), .. } = event { Some(*wait) } else { None })
         .collect();
-    assert_eq!(waits[..2], [Duration::from_millis(500), Duration::from_millis(1000)], "{all:?}");
+    assert_eq!(waits[..2], [Duration::from_secs(1), Duration::from_secs(2)], "{all:?}");
     assert!(all.iter().any(|event| matches!(event, Event::Down { why, .. } if why == "it ended")));
 }
 

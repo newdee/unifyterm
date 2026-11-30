@@ -22,6 +22,7 @@ mod lights;
 mod logging;
 mod mailbox;
 mod marks;
+mod plugin_side;
 mod plugin_view;
 mod plugins;
 mod powerline;
@@ -64,7 +65,8 @@ actions!(
         ToggleTabBar,
         Explain,
         ToggleMail,
-        AddMail
+        AddMail,
+        ToggleSide
     ]
 );
 
@@ -348,6 +350,10 @@ struct Workspace {
     keys_to_terminal: bool,
     /// The note at the window's foot, and when it was put up: a new mail, a plugin's new thing.
     note: Option<(Note, std::time::Instant)>,
+    /// The plugins' column at the terminal's right, and whether it shows.
+    side: Entity<plugin_side::PluginSide>,
+    side_shown: bool,
+    _side_events: Subscription,
 }
 
 /// A plugin's view, and whether it shows.
@@ -584,6 +590,8 @@ impl Workspace {
         let mail_events = cx.subscribe_in(&mail_view, window, Self::mail_event);
         let mail_sync = mailbox::start_syncs(&settings.config);
         let plugins = start_plugins(&settings.config);
+        let side = cx.new(|cx| plugin_side::PluginSide::new(Arc::clone(&settings), cx));
+        let side_events = cx.subscribe_in(&side, window, Self::side_event);
         let mut workspace = Self {
             tabs: Vec::new(),
             active: 0,
@@ -619,6 +627,9 @@ impl Workspace {
             plugin_view: None,
             keys_to_terminal: false,
             note: None,
+            side,
+            side_shown: false,
+            _side_events: side_events,
         };
         Self::watch_mail(cx);
         Self::watch_plugins(cx);
@@ -761,6 +772,13 @@ impl Workspace {
                         this.note = Some((Note::Plugin(note), std::time::Instant::now()));
                     }
                     this.tell_plugin_view(&came.views_changed, cx);
+                    let plugins = &this.plugins;
+                    this.side.update(cx, |side, cx| {
+                        side.use_plugins(plugins, cx);
+                        for (plugin, view) in &came.views_changed {
+                            side.view_changed(plugin, view, cx);
+                        }
+                    });
                     // A sign-in page a plugin asked for, just after the person ran its action.
                     for url in &came.opens {
                         cx.open_url(url);
@@ -808,6 +826,58 @@ impl Workspace {
         self.tell_plugin_view(&[], cx);
         if let Some(one) = &self.plugin_view {
             window.focus(&one.view.read(cx).focus);
+        }
+        cx.notify();
+    }
+
+    /// `keys.side`: the plugins' column shows and takes the keys; when it has them, it goes.
+    fn toggle_side(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let has_keys = self.side.read(cx).focus.is_focused(window);
+        if self.side_shown && has_keys {
+            self.side_shown = false;
+            self.keys_to_shown(window, cx);
+        } else {
+            self.side_shown = true;
+            let plugins = &self.plugins;
+            self.side.update(cx, |side, cx| side.use_plugins(plugins, cx));
+            window.focus(&self.side.read(cx).focus);
+        }
+        cx.notify();
+    }
+
+    /// The keys to what the window shows: a plugin's view, the mail, or the terminal.
+    fn keys_to_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(one) = self.plugin_view.as_ref().filter(|one| one.shown) {
+            window.focus(&one.view.read(cx).focus);
+        } else if self.mail.shown {
+            window.focus(&self.mail.view.read(cx).focus);
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            window.focus(&tab.view.read(cx).focus);
+        }
+    }
+
+    /// What the plugins' column asked.
+    fn side_event(
+        &mut self,
+        _: &Entity<plugin_side::PluginSide>,
+        event: &plugin_side::SideEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            plugin_side::SideEvent::Leave => self.keys_to_shown(window, cx),
+            plugin_side::SideEvent::Open { plugin, view, item } => {
+                let shown_now =
+                    self.plugin_view.as_ref().is_some_and(|one| one.shown && one.view.read(cx).name() == plugin);
+                if !shown_now {
+                    self.show_plugin(plugin, window, cx);
+                }
+                if let Some(one) = &self.plugin_view {
+                    let (view, item) = (view.clone(), item.clone());
+                    one.view.update(cx, |shown, cx| shown.open_at(&view, item, cx));
+                    window.focus(&one.view.read(cx).focus);
+                }
+            }
         }
         cx.notify();
     }
@@ -1007,6 +1077,8 @@ impl Workspace {
             let settings = Arc::clone(&self.settings);
             one.view.update(cx, |view, cx| view.use_settings(settings, cx));
         }
+        let for_side = Arc::clone(&self.settings);
+        self.side.update(cx, |side, cx| side.use_settings(for_side, cx));
         for tab in &self.tabs {
             let settings = Arc::clone(&self.settings);
             tab.view.update(cx, |view, cx| view.use_settings(settings, cx));
@@ -1879,6 +1951,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleTabBar, _, cx| this.toggle_tab_bar(cx)))
             .on_action(cx.listener(|this, _: &ToggleMail, window, cx| this.toggle_mail(window, cx)))
             .on_action(cx.listener(|this, _: &AddMail, window, cx| this.add_mail(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSide, window, cx| this.toggle_side(window, cx)))
             .on_action(cx.listener(|this, asked: &ShowPlugin, window, cx| this.show_plugin(&asked.name, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.pointer_moved(event.position, window, cx);
@@ -1900,6 +1973,7 @@ impl Render for Workspace {
                                 .map(|tab| div().flex_1().min_w_0().h_full().child(tab.view.clone())),
                         )
                     })
+                    .when(self.side_shown, |area| area.child(self.side.clone()))
                     .when(self.sidebar.shown, |area| area.child(self.sidebar(window, cx))),
             )
             .children(self.note_at_foot(cx))
@@ -1934,6 +2008,7 @@ fn key_bindings(keys: &config::KeysConfig) -> Vec<KeyBinding> {
                 "explain" => KeyBinding::new(chord, Explain, None),
                 "mail" => KeyBinding::new(chord, ToggleMail, None),
                 "mail_add" => KeyBinding::new(chord, AddMail, None),
+                "side" => KeyBinding::new(chord, ToggleSide, None),
                 _ => continue,
             });
         }

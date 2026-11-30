@@ -169,7 +169,7 @@ pub struct WindowConfig {
 /// macOS. Ctrl-Shift on Windows and Linux, where Ctrl alone belongs to the
 /// program in the terminal; Cmd on macOS. Full screen: F11 and Alt-Enter as
 /// in Windows Terminal; Cmd-Enter and Ctrl-Cmd-F, the Mac's own key.
-pub const DEFAULT_KEYS: [(&str, &[&str], &[&str]); 13] = [
+pub const DEFAULT_KEYS: [(&str, &[&str], &[&str]); 14] = [
     ("new_tab", &["ctrl-shift-t"], &["cmd-t"]),
     ("close_tab", &["ctrl-shift-w"], &["cmd-w"]),
     ("next_tab", &["ctrl-tab"], &["ctrl-tab"]),
@@ -185,6 +185,7 @@ pub const DEFAULT_KEYS: [(&str, &[&str], &[&str]); 13] = [
     ("mail", &["ctrl-shift-m"], &["cmd-shift-m"]),
     // Adding a mailbox is seldom done: a key no program is likely to want.
     ("mail_add", &["ctrl-alt-shift-m"], &["alt-cmd-shift-m"]),
+    ("side", &["ctrl-shift-k"], &["cmd-shift-k"]),
 ];
 
 /// The keys of the window's own commands: each a list, so that a command
@@ -211,6 +212,8 @@ pub struct KeysConfig {
     pub mail: Vec<String>,
     /// The mail, with the form that adds a mailbox.
     pub mail_add: Vec<String>,
+    /// The plugins' column at the terminal's right: shown and gone to, or hidden.
+    pub side: Vec<String>,
 }
 
 impl Default for KeysConfig {
@@ -235,6 +238,7 @@ impl Default for KeysConfig {
             explain: of("explain"),
             mail: of("mail"),
             mail_add: of("mail_add"),
+            side: of("side"),
         }
     }
 }
@@ -242,7 +246,7 @@ impl Default for KeysConfig {
 impl KeysConfig {
     /// Every command with its keys, by its name in `[keys]`, in the file's order.
     #[must_use]
-    pub fn all(&self) -> [(&'static str, &Vec<String>); 13] {
+    pub fn all(&self) -> [(&'static str, &Vec<String>); 14] {
         [
             ("new_tab", &self.new_tab),
             ("close_tab", &self.close_tab),
@@ -257,11 +261,12 @@ impl KeysConfig {
             ("explain", &self.explain),
             ("mail", &self.mail),
             ("mail_add", &self.mail_add),
+            ("side", &self.side),
         ]
     }
 
     /// Every command with its keys, to change them.
-    fn all_mut(&mut self) -> [(&'static str, &mut Vec<String>); 13] {
+    fn all_mut(&mut self) -> [(&'static str, &mut Vec<String>); 14] {
         [
             ("new_tab", &mut self.new_tab),
             ("close_tab", &mut self.close_tab),
@@ -276,6 +281,7 @@ impl KeysConfig {
             ("explain", &mut self.explain),
             ("mail", &mut self.mail),
             ("mail_add", &mut self.mail_add),
+            ("side", &mut self.side),
         ]
     }
 

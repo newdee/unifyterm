@@ -257,6 +257,109 @@ pub struct ActionRunParams {
     /// What was written, for an action whose input is `compose`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compose: Option<Compose>,
+    /// What the form's fields were given, by field id, for an action whose input is a form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<std::collections::BTreeMap<String, FormValue>>,
+}
+
+/// What a form's field was given: text, or the people of a `people` field.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum FormValue {
+    Text(String),
+    Many(Vec<String>),
+}
+
+impl Default for FormValue {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+/// `events/list`: an agenda view's events between two times.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsListParams {
+    pub view: String,
+    /// The first moment asked for, and the moment after the last.
+    pub from: Millis,
+    pub to: Millis,
+    /// One of the view's filters (its calendars); none: everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EventsList {
+    pub events: Vec<Event>,
+}
+
+/// An event of a calendar. Its actions (accept, decline) are the plugin's, on `item`: the event's id.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Event {
+    pub id: String,
+    pub title: String,
+    pub start: Millis,
+    /// After `start`; an event that gives an end before its start is drawn as lasting no time.
+    pub end: Millis,
+    /// It takes whole days: drawn above the hours, on each day it covers.
+    #[serde(default)]
+    pub all_day: bool,
+    #[serde(default, rename = "where", skip_serializing_if = "String::is_empty")]
+    pub place: String,
+    /// Its calendar, in one of the theme's colors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<Tag>,
+    /// The person's answer to it.
+    #[serde(default)]
+    pub status: Answer,
+    #[serde(default)]
+    pub people: Vec<Person>,
+    /// Plain text, shown as it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+/// An answer to an invitation: the person's, or one of the people's.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Answer {
+    #[default]
+    Accepted,
+    Tentative,
+    Declined,
+    /// Not answered yet: it waits for an answer.
+    Invited,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Someone: of an event, or offered by `people/suggest`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub name: String,
+    /// How the plugin reaches them (a mail address, an account id); given back in a form as it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// Their answer, at an event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
+}
+
+/// `people/suggest`: the people whose name or address has `query` in it, as a `people` field is typed.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PeopleSuggestParams {
+    pub query: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PeopleSuggested {
+    pub people: Vec<Person>,
 }
 
 /// What the person wrote: the people it goes to, and the words.
@@ -453,6 +556,27 @@ mod tests {
         assert_eq!(item.tags[2].color, Some(Color::Unknown), "a color it does not know is read, and drawn as none");
         let written = serde_json::to_value(&item.tags[1]).expect("written");
         assert_eq!(written, serde_json::json!({"text": "urgent", "color": "red"}));
+    }
+
+    #[test]
+    fn an_event_and_a_form_s_values_read_as_the_plugin_writes_them() {
+        let event: Event = serde_json::from_str(
+            r#"{"id":"e1","title":"Standup","start":1,"end":2,"where":"Room 4","calendar":{"text":"Work","color":"blue"},
+               "status":"invited","people":[{"name":"Lin","answer":"accepted"},{"name":"Ops","answer":"later"}]}"#,
+        )
+        .expect("an event");
+        assert_eq!((event.place.as_str(), event.status, event.all_day), ("Room 4", Answer::Invited, false));
+        assert_eq!(event.people[1].answer, Some(Answer::Unknown), "an answer it does not know");
+        assert_eq!(serde_json::to_value(&event).expect("written")["where"], "Room 4", "where on the wire");
+        let bare: Event = serde_json::from_str(r#"{"id":"e","title":"t","start":0,"end":0}"#).expect("fewest fields");
+        assert_eq!(bare.status, Answer::Accepted, "an event of the person's own");
+        let run: ActionRunParams = serde_json::from_str(
+            r#"{"action":"new","view":"cal","form":{"title":"Review","people":["lin@example.com","ops@example.com"]}}"#,
+        )
+        .expect("a run");
+        let form = run.form.expect("its form");
+        assert_eq!(form["title"], FormValue::Text("Review".into()));
+        assert_eq!(form["people"], FormValue::Many(vec!["lin@example.com".into(), "ops@example.com".into()]));
     }
 
     #[test]

@@ -12,10 +12,10 @@ use crate::client::{Client, NoAnswer};
 use crate::host::Host;
 use crate::manifest::Manifest;
 use crate::types::{
-    ActionDone, ActionRunParams, FileGetParams, FileGot, InitializeParams, ItemsList, ItemsListParams, Thread,
-    ThreadGetParams,
+    ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
+    ItemsListParams, PeopleSuggestParams, PeopleSuggested, Thread, ThreadGetParams,
 };
-use crate::wire::{GetFile, GetThread, ListItems, Notice, RunAction};
+use crate::wire::{GetFile, GetThread, ListEvents, ListItems, Notice, RunAction, SuggestPeople};
 
 /// The first wait after a plugin ends, and the longest.
 pub const RESTART_FIRST: Duration = Duration::from_secs(30);
@@ -104,6 +104,8 @@ pub enum Ask {
     Thread(ThreadGetParams),
     File(FileGetParams),
     Action(ActionRunParams),
+    Events(EventsListParams),
+    People(PeopleSuggestParams),
 }
 
 /// The plugin's answer to an [`Ask`] of the same kind.
@@ -113,6 +115,8 @@ pub enum Answer {
     Thread(Thread),
     File(FileGot),
     Action(ActionDone),
+    Events(EventsList),
+    People(PeopleSuggested),
 }
 
 /// An [`Ask`], and where its answer goes: the answer, or why there is none.
@@ -208,6 +212,8 @@ fn ask(client: &mut Client, ask: Ask, within: Duration) -> anyhow::Result<Answer
         Ask::Thread(params) => Answer::Thread(client.call_waiting::<GetThread>(&params, within)?),
         Ask::File(params) => Answer::File(client.call_waiting::<GetFile>(&params, within)?),
         Ask::Action(params) => Answer::Action(client.call_waiting::<RunAction>(&params, within)?),
+        Ask::Events(params) => Answer::Events(client.call_waiting::<ListEvents>(&params, within)?),
+        Ask::People(params) => Answer::People(client.call_waiting::<SuggestPeople>(&params, within)?),
     })
 }
 

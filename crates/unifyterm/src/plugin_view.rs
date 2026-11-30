@@ -5,6 +5,13 @@
 //!
 //! Opening a conversation is reading it: whether the plugin marks it read is its own (it then says
 //! the new count). An action that sends anything is asked first.
+//!
+//! A view of the kind `agenda` is drawn as a calendar instead ([`agenda`]): the side has the small
+//! month under the views, the rest the day or the week. An action whose input is a form opens it
+//! over the view ([`form`]).
+
+mod agenda;
+mod form;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -17,10 +24,10 @@ use gpui::{
     SharedString, Window, div, prelude::*, px,
 };
 use unifyterm_plugin::manifest::Input;
-use unifyterm_plugin::manifest::{Action, Manifest, Scope, View};
+use unifyterm_plugin::manifest::{Action, Manifest, Scope, View, ViewKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{
-    ActionRunParams, Compose, FileGetParams, Item, ItemsListParams, Thread, ThreadGetParams, Waiting,
+    ActionRunParams, Compose, EventsListParams, FileGetParams, Item, ItemsListParams, Thread, ThreadGetParams, Waiting,
 };
 
 use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Side, Step, Use, Zone};
@@ -118,6 +125,10 @@ pub(crate) struct PluginView {
     list_scroll: ScrollHandle,
     overlay_scroll: ScrollHandle,
     widths: Widths,
+    /// The calendar, when the view shown is an agenda.
+    agenda: agenda::Agenda,
+    /// The form being filled, over the view.
+    filling: Option<form::Filling>,
 }
 
 impl EventEmitter<PluginEvent> for PluginView {}
@@ -152,6 +163,8 @@ impl PluginView {
             list_scroll: ScrollHandle::new(),
             overlay_scroll: ScrollHandle::new(),
             widths: Widths::initial(),
+            agenda: agenda::Agenda::new(chrono::Local::now().date_naive()),
+            filling: None,
         }
     }
 
@@ -198,6 +211,19 @@ impl PluginView {
         }
     }
 
+    /// The view `view` shown, at its item `item` (the plugins' column opened it there).
+    pub(crate) fn open_at(&mut self, view: &str, item: String, cx: &mut Context<'_, Self>) {
+        let Some(at) = self.views().iter().position(|shown| shown.id == view) else { return };
+        if at != self.view {
+            (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
+            self.keep_writing_if_it_stays();
+        }
+        self.nav.zone = Zone::List;
+        self.read_list(cx);
+        self.choose(item, cx);
+        cx.notify();
+    }
+
     /// The plugin said `view`'s items changed: read again when it is the one shown.
     pub(crate) fn view_changed(&mut self, view: &str, cx: &mut Context<'_, Self>) {
         if self.current_view().is_some_and(|shown| shown.id == view) {
@@ -211,6 +237,11 @@ impl PluginView {
 
     fn current_view(&self) -> Option<&View> {
         self.views().get(self.view)
+    }
+
+    /// Whether the view shown is a calendar.
+    fn is_agenda(&self) -> bool {
+        self.current_view().is_some_and(|view| view.kind == ViewKind::Agenda)
     }
 
     fn colors(&self) -> Colors {
@@ -248,8 +279,11 @@ impl PluginView {
         .detach();
     }
 
-    /// Reads the list of the view and filter shown, with the search.
+    /// Reads the list of the view and filter shown, with the search; a calendar's week.
     fn read_list(&mut self, cx: &mut Context<'_, Self>) {
+        if self.is_agenda() {
+            return self.read_week(cx);
+        }
         let Some(view) = self.current_view() else { return };
         let params = ItemsListParams {
             view: view.id.clone(),
@@ -268,8 +302,109 @@ impl PluginView {
         });
     }
 
-    /// Opens the item `id`: its conversation is read from the plugin (that is reading it).
+    /// The form of the plugin's action `action` opens over the view, for what is chosen now.
+    fn open_form(&mut self, action: &Action, form: unifyterm_plugin::manifest::Form) {
+        let Some(to) = self.params_for(action) else { return };
+        let ask = action.sends.then(|| send_question(action));
+        let day = if self.is_agenda() { self.agenda.day } else { chrono::Local::now().date_naive() };
+        self.filling = Some(form::Filling::new(form, to, ask, day));
+        self.note = None;
+    }
+
+    /// A key while a form is open.
+    fn form_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) {
+        let Some(filling) = &mut self.filling else { return };
+        let asked = if key.ctrl && key.name == "v" && filling.editing {
+            let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+            Some(filling.typed(&text))
+        } else {
+            filling.key(key)
+        };
+        self.nav.mode = if filling.editing { Mode::Insert } else { Mode::Normal };
+        if let Some(asked) = asked {
+            self.form_asked(asked, cx);
+        }
+    }
+
+    /// Does what the form asked.
+    fn form_asked(&mut self, asked: form::Asked, cx: &mut Context<'_, Self>) {
+        match asked {
+            form::Asked::Done => {}
+            form::Asked::Close => {
+                self.filling = None;
+                self.nav.mode = Mode::Normal;
+            }
+            form::Asked::Suggest(query) => {
+                let Some(filling) = &mut self.filling else { return };
+                filling.asked += 1;
+                let asked = filling.asked;
+                let params = unifyterm_plugin::types::PeopleSuggestParams { query: query.clone() };
+                self.ask(Ask::People(params), cx, move |this, got, _| {
+                    if let (Ok(Answer::People(found)), Some(filling)) = (got, &mut this.filling)
+                        && filling.asked == asked
+                    {
+                        filling.offer(&query, found.people);
+                    }
+                });
+            }
+            form::Asked::Submit(run) => {
+                let ask = self.filling.as_ref().and_then(|filling| filling.ask.clone());
+                match ask {
+                    Some(text) => self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { run } }),
+                    None => self.run_action(run, cx),
+                }
+            }
+        }
+    }
+
+    /// Reads the events of the week of the day shown, with the filter (the calendars).
+    fn read_week(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view() else { return };
+        let monday = agenda::monday(self.agenda.day);
+        let next = monday.checked_add_days(chrono::Days::new(7)).unwrap_or(monday);
+        let params = EventsListParams {
+            view: view.id.clone(),
+            from: agenda::start_ms(monday),
+            to: agenda::start_ms(next),
+            filter: view.filters.get(self.filter).cloned(),
+        };
+        self.agenda.asked += 1;
+        let asked = self.agenda.asked;
+        self.ask(Ask::Events(params), cx, move |this, got, _| match got {
+            _ if asked != this.agenda.asked => {}
+            Ok(Answer::Events(list)) => this.agenda.read(monday, list.events),
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// A key on a calendar's events: a move, Tab, or one of the plugin's keys; whether it was one.
+    fn agenda_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        if let Some(step) = agenda::move_of(key) {
+            self.agenda.step(step, chrono::Local::now().date_naive());
+            if self.agenda.wanted().is_some() {
+                self.read_week(cx);
+            }
+            return true;
+        }
+        if key.name == "tab" {
+            self.nav.zone = Zone::Side;
+            return true;
+        }
+        if key.typed == Some('/') {
+            self.note = Some(("a calendar is not searched: h and l go through the days".into(), Tone::Fine));
+            return true;
+        }
+        self.action_key(Zone::List, key, cx)
+    }
+
+    /// Opens the item `id`: its conversation is read from the plugin (that is reading it). In a
+    /// calendar, the event `id` of the day shown is chosen.
     fn choose(&mut self, id: String, cx: &mut Context<'_, Self>) {
+        if self.is_agenda() {
+            self.agenda.choose(&id);
+            return;
+        }
         let Some(view) = self.current_view().map(|view| view.id.clone()) else { return };
         if self.chosen.as_ref() != Some(&id) {
             self.quotes_open.clear();
@@ -293,6 +428,25 @@ impl PluginView {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let key = Key::of(&event.keystroke);
+        // A form takes every key while it is open (a confirmation over it first).
+        if self.nav.overlay.is_none() && self.filling.is_some() {
+            self.form_key(&key, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // A calendar's events have keys of their own; the rest are the inbox's (the views, help,
+        // a confirmation, leaving).
+        if self.is_agenda()
+            && self.nav.overlay.is_none()
+            && self.nav.zone != Zone::Side
+            && self.nav.mode == Mode::Normal
+            && self.agenda_key(&key, cx)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let listed: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
         let texts: Vec<String> = self
             .thread
@@ -314,6 +468,10 @@ impl PluginView {
             Outcome::Done => true,
             Outcome::Do(step) => self.run_step(step, window, cx),
         };
+        // A calendar has two zones: its views, and its events.
+        if self.is_agenda() && matches!(self.nav.zone, Zone::Conversation | Zone::Compose) {
+            self.nav.zone = Zone::List;
+        }
         if taken {
             cx.stop_propagation();
             cx.notify();
@@ -409,6 +567,10 @@ impl PluginView {
     /// message at the cursor, as the action is of one.
     fn params_for(&self, action: &Action) -> Option<ActionRunParams> {
         let view = self.current_view()?.id.clone();
+        if self.is_agenda() {
+            let event = self.agenda.chosen().map(|event| event.id.clone());
+            return Some(action_params(action, &view, event.as_deref(), None));
+        }
         let message = self.current_message().map(|message| message.id.clone());
         Some(action_params(action, &view, self.chosen.as_deref(), message.as_deref()))
     }
@@ -517,10 +679,15 @@ impl PluginView {
         self.nav.message_at = self.stream.top_item().min(count.saturating_sub(1));
     }
 
-    /// The plugin's actions that the keys of `zone` may run in the view shown.
+    /// The plugin's actions that the keys of `zone` may run in the view shown: in a calendar's
+    /// events, those of an event and those of the view.
     fn actions_in(&self, zone: Zone) -> Vec<&Action> {
         let Some(view) = self.current_view() else { return Vec::new() };
-        actions_for(self.manifest.as_ref(), &view.id, zone)
+        let mut actions = actions_for(self.manifest.as_ref(), &view.id, zone);
+        if self.is_agenda() && zone == Zone::List {
+            actions.extend(actions_for(self.manifest.as_ref(), &view.id, Zone::Side));
+        }
+        actions
     }
 
     /// A key of the plugin's own: the action it names in `zone`; whether there was one.
@@ -528,13 +695,26 @@ impl PluginView {
         let Some(typed) = key.typed else { return false };
         let found = self.actions_in(zone).into_iter().find(|action| action.key.as_deref() == Some(&*typed.to_string()));
         let Some(action) = found.cloned() else { return false };
-        let in_sight = self.chosen.as_ref().is_some_and(|id| self.items.iter().any(|item| item.id == *id));
+        let in_sight = if self.is_agenda() {
+            self.agenda.chosen().is_some()
+        } else {
+            self.chosen.as_ref().is_some_and(|id| self.items.iter().any(|item| item.id == *id))
+        };
         if action.on != Scope::View && !in_sight {
-            self.note = Some(("nothing chosen in the list: j or Enter chooses one".into(), Tone::Wrong));
+            let why = if self.is_agenda() {
+                "no event chosen: j or k chooses one"
+            } else {
+                "nothing chosen in the list: j or Enter chooses one"
+            };
+            self.note = Some((why.into(), Tone::Wrong));
             return true;
         }
         if action.input == Some(Input::Compose) {
             self.start_writing(&action);
+            return true;
+        }
+        if let Some(Input::Form(form)) = &action.input {
+            self.open_form(&action, form.clone());
             return true;
         }
         let Some(run) = self.params_for(&action) else { return true };
@@ -550,7 +730,7 @@ impl PluginView {
     /// Runs the plugin's action as `run` says; its word is the note, and what it opens is chosen.
     /// The list and the conversation are read again.
     fn run_action(&mut self, run: ActionRunParams, cx: &mut Context<'_, Self>) {
-        let writes = run.compose.is_some();
+        let writes = run.compose.is_some() || run.form.is_some();
         if writes {
             if self.sending {
                 return;
@@ -573,6 +753,12 @@ impl PluginView {
         match got {
             Ok(Answer::Action(done)) => {
                 self.note = Some((done.note.unwrap_or_else(|| "done".into()), Tone::Fine));
+                // A form went: closed (a newer one, of another action, stays).
+                if sent.form.is_some() && self.filling.as_ref().is_some_and(|filling| filling.to.action == sent.action)
+                {
+                    self.filling = None;
+                    self.nav.mode = Mode::Normal;
+                }
                 // What was written went with it: written no longer, unless more was written since.
                 if self.writing.as_ref().is_some_and(|writing| writing.is(sent)) {
                     self.writing = None;
@@ -674,6 +860,7 @@ fn action_params(action: &Action, view: &str, chosen: Option<&str>, message: Opt
         item: chosen.filter(|_| action.on != Scope::View).map(str::to_owned),
         message: message.filter(|_| action.on == Scope::Message).map(str::to_owned),
         compose: None,
+        form: None,
     }
 }
 
@@ -790,6 +977,78 @@ impl PluginView {
                     .child(SharedString::from(self.status.clone()))
             }))
             .children(filters)
+    }
+
+    /// A calendar: the side with the small month under it, and the day or the week.
+    fn agenda_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let today = chrono::Local::now().date_naive();
+        let view = cx.entity().downgrade();
+        let day_click = move |day: chrono::NaiveDate| -> agenda::Click {
+            let view = view.clone();
+            Box::new(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    window.focus(&this.focus);
+                    (this.agenda.day, this.agenda.at, this.nav.zone) = (day, 0, Zone::List);
+                    if this.agenda.wanted().is_some() {
+                        this.read_week(cx);
+                    }
+                    cx.notify();
+                });
+            })
+        };
+        let month = agenda::month(theme, &self.agenda, today, &day_click);
+        let side = div()
+            .w(px(self.widths.list))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(seen_through(theme.bar(), theme.opacity))
+            .border_r_1()
+            .border_color(colors.rule)
+            .child(self.side(cx))
+            .child(month);
+        let focus = if self.nav.zone == Zone::List { agenda::Focus::Here } else { agenda::Focus::Elsewhere };
+        let main = if self.agenda.span == agenda::Span::Week && self.widths.window >= agenda::WEEK_NARROWEST {
+            let view = cx.entity().downgrade();
+            let click = move |day: chrono::NaiveDate, at: usize| -> agenda::Click {
+                let view = view.clone();
+                Box::new(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        window.focus(&this.focus);
+                        (this.agenda.day, this.agenda.at, this.nav.zone) = (day, at, Zone::List);
+                        cx.notify();
+                    });
+                })
+            };
+            agenda::week(theme, &self.agenda, focus, &click)
+        } else {
+            let keys: Vec<(String, String)> = self
+                .actions_in(Zone::List)
+                .into_iter()
+                .filter_map(|action| Some((action.key.clone()?, action.title.clone())))
+                .collect();
+            let note = self
+                .note
+                .as_ref()
+                .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
+            let shown = agenda::DayLook { now_ms: unifyterm_history::now_ms(), focus, keys: &keys, note };
+            let view = cx.entity().downgrade();
+            let click = move |at: usize| -> agenda::Click {
+                let view = view.clone();
+                Box::new(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        window.focus(&this.focus);
+                        (this.agenda.at, this.nav.zone) = (at, Zone::List);
+                        cx.notify();
+                    });
+                })
+            };
+            agenda::day(theme, &self.agenda, &shown, &click)
+        };
+        div().flex_1().min_w_0().min_h_0().flex().child(side).child(main)
     }
 
     fn zone_edge(&self, zone: Zone) -> Hsla {
@@ -1074,7 +1333,14 @@ impl PluginView {
     }
     /// The keys there are where the keys are now: the inbox's and the plugin's actions.
     fn hints(&self) -> Vec<(SharedString, SharedString)> {
+        let editing = self.filling.as_ref().map(|filling| filling.editing);
         let fixed: &[(&str, &str)] = match (&self.nav.overlay, self.nav.mode, self.nav.zone) {
+            (None, _, _) if editing == Some(true) => {
+                &[("Esc", "stop writing"), ("Tab", "next field"), ("Ctrl+Enter", "send")]
+            }
+            (None, _, _) if editing == Some(false) => {
+                &[("j/k Tab", "field"), ("Enter", "write"), ("h/l", "choose"), ("Ctrl+Enter", "send"), ("Esc", "close")]
+            }
             (Some(inbox::Overlay::Files { .. }), _, _) => {
                 &[("j/k", "choose"), ("Enter", "open"), ("s", "save"), ("p", "preview"), ("Esc", "close")]
             }
@@ -1084,6 +1350,9 @@ impl PluginView {
             (None, Mode::Insert, _) if self.nav.typing_search() => &[("Enter", "done"), ("Esc", "clear")],
             (None, Mode::Insert, _) => &[("Enter", "new line"), ("Ctrl+Enter", "send (asks first)"), ("Esc", "NORMAL")],
             (None, Mode::Normal, Zone::Side) => &[("j/k", "choose"), ("Enter", "show"), ("f", "filter")],
+            (None, Mode::Normal, Zone::List) if self.is_agenda() => {
+                &[("j/k", "event"), ("h/l", "day"), ("w", "week or day"), ("t", "today")]
+            }
             (None, Mode::Normal, Zone::List) => &[("j/k", "move"), ("Enter", "open"), ("/", "search"), ("f", "filter")],
             (None, Mode::Normal, Zone::Conversation) => {
                 &[("j/k", "message"), ("v", "select"), ("y", "copy"), ("t", "files")]
@@ -1092,7 +1361,7 @@ impl PluginView {
         };
         let mut hints: Vec<(SharedString, SharedString)> =
             fixed.iter().map(|(key, what)| (SharedString::from(*key), SharedString::from(*what))).collect();
-        if self.nav.overlay.is_none() && self.nav.mode == Mode::Normal {
+        if self.nav.overlay.is_none() && self.nav.mode == Mode::Normal && self.filling.is_none() {
             for action in self.actions_in(self.nav.zone) {
                 if let Some(key) = &action.key {
                     hints.push((key.clone().into(), action.title.to_lowercase().into()));
@@ -1124,6 +1393,20 @@ impl PluginView {
                 ],
             ),
             group("[1] Views", &[("Enter", "show it")]),
+        ];
+        if self.views().iter().any(|view| view.kind == ViewKind::Agenda) {
+            groups.push(group(
+                "[2] Calendar",
+                &[
+                    ("j k", "event"),
+                    ("h l, [ ]", "day, week"),
+                    ("w", "the week, or the day"),
+                    ("t", "today"),
+                    ("g G", "first, last event"),
+                ],
+            ));
+        }
+        groups.extend([
             group("[2] List", &[("Enter", "open")]),
             group(
                 "[3] Conversation",
@@ -1146,7 +1429,7 @@ impl PluginView {
                     ("Esc", "NORMAL, the words kept"),
                 ],
             ),
-        ];
+        ]);
         let actions: Vec<(SharedString, SharedString)> = self
             .manifest
             .iter()
@@ -1189,10 +1472,19 @@ impl PluginView {
             Some(inbox::Overlay::Files { .. }) => "files".to_owned(),
             Some(inbox::Overlay::Preview { name, .. }) => name.clone(),
             Some(inbox::Overlay::Confirm { .. }) => "confirm".to_owned(),
+            None if self.filling.is_some() => {
+                let label = self
+                    .filling
+                    .as_ref()
+                    .and_then(|filling| filling.form.fields.get(filling.at))
+                    .map(|field| field.label.clone());
+                format!("[form] {}", label.unwrap_or_default())
+            }
             None if self.nav.typing_search() => "search".to_owned(),
             None => {
                 let name = match self.nav.zone {
                     Zone::Side => "Views",
+                    Zone::List if self.is_agenda() => "Calendar",
                     Zone::List => "List",
                     Zone::Conversation => "Conversation",
                     Zone::Compose => "Writing",
@@ -1252,7 +1544,10 @@ impl gpui::EntityInputHandler for PluginView {
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.nav.typing_search() {
+        if let Some(filling) = self.filling.as_mut().filter(|filling| filling.editing) {
+            let asked = filling.typed(text);
+            self.form_asked(asked, cx);
+        } else if self.nav.typing_search() {
             self.nav.searching.get_or_insert_default().push_str(text);
             self.read_list(cx);
         } else if self.nav.mode == Mode::Insert
@@ -1302,8 +1597,26 @@ impl Render for PluginView {
         self.widths = Widths::of(f32::from(window.viewport_size().width));
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let body = div().flex_1().min_w_0().min_h_0().flex().child(self.list(cx)).child(self.conversation(cx));
+        let body = if self.is_agenda() {
+            self.agenda_body(cx)
+        } else {
+            div().flex_1().min_w_0().min_h_0().flex().child(self.list(cx)).child(self.conversation(cx))
+        };
         let overlay = self.overlay_card();
+        let filling = self.filling.as_ref().map(|filling| {
+            let spot = filling.editing.then(|| {
+                look::input_spot(cx.entity(), self.focus.clone(), |view: &mut Self, bounds| {
+                    view.input_bounds = Some(bounds);
+                })
+                .into_any_element()
+            });
+            let accent = self
+                .manifest
+                .as_ref()
+                .and_then(|manifest| crate::accent_of(manifest.accent, theme))
+                .unwrap_or(colors.ink);
+            form::card(theme, self.widths.window, filling, (&self.mark, accent), spot, &self.composing)
+        });
         div()
             .track_focus(&self.focus)
             .relative()
@@ -1317,6 +1630,7 @@ impl Render for PluginView {
             .on_key_down(cx.listener(Self::key_down))
             .child(body)
             .child(self.foot_line(cx))
+            .children(filling)
             .children(overlay)
     }
 }

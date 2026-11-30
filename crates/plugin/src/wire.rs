@@ -9,8 +9,9 @@ use serde_json::Value;
 
 use crate::manifest::Manifest;
 use crate::types::{
-    ActionDone, ActionRunParams, Badge, FileGetParams, FileGot, InitializeParams, ItemsList, ItemsListParams, Log,
-    Notify, Status, Thread, ThreadGetParams, ToolCallParams, ToolDone, ViewChanged,
+    ActionDone, ActionRunParams, Badge, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams,
+    ItemsList, ItemsListParams, Log, Notify, PeopleSuggestParams, PeopleSuggested, Status, Thread, ThreadGetParams,
+    ToolCallParams, ToolDone, ViewChanged,
 };
 
 /// The longest line read: a plugin that sends more is not believed (and memory not spent on it).
@@ -67,6 +68,24 @@ impl Call for RunAction {
     const METHOD: &'static str = "action/run";
     type Params = ActionRunParams;
     type Answer = ActionDone;
+}
+
+/// An agenda view's events between two times.
+#[derive(Debug)]
+pub struct ListEvents;
+impl Call for ListEvents {
+    const METHOD: &'static str = "events/list";
+    type Params = EventsListParams;
+    type Answer = EventsList;
+}
+
+/// The people whose name or address has what is typed in a `people` field.
+#[derive(Debug)]
+pub struct SuggestPeople;
+impl Call for SuggestPeople {
+    const METHOD: &'static str = "people/suggest";
+    type Params = PeopleSuggestParams;
+    type Answer = PeopleSuggested;
 }
 
 /// An agent calls one of the plugin's tools (one that reads or drafts), through `ut mcp`.

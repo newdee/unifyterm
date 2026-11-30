@@ -120,7 +120,7 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 93] = [
+pub const KEYS: [Key; 94] = [
     setting("font.family", Kind::Text, "The font."),
     setting("font.size", Kind::Number { least: 6.0, most: 72.0 }, "The font's size, in pixels."),
     setting("font.line_height", Kind::Number { least: 1.0, most: 2.0 }, "A line's height as a multiple of the size."),
@@ -169,6 +169,11 @@ pub const KEYS: [Key; 93] = [
     setting("keys.explain", Kind::Keys, "The keys that explain the command on the line."),
     setting("keys.mail", Kind::Keys, "The keys that show the mail in the window, or the terminal again."),
     setting("keys.mail_add", Kind::Keys, "The keys that show the mail with the form that adds a mailbox."),
+    setting(
+        "keys.side",
+        Kind::Keys,
+        "The keys that show the plugins' column at the terminal's right and go to it, or hide it.",
+    ),
     setting(
         "theme.name",
         Kind::OptionalText,
