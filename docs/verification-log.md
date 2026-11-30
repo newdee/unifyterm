@@ -2,7 +2,9 @@
 
 ## 2026-11-30 · 0.13.0：插件源；macOS 改用 cask
 
-内容是 `c06ac7a`（插件源）和 `23223a3`（Homebrew cask），验收记录在下面两节；两个提交的 CI 三平台都通过（`46374536424`、`46371623118`）。发版前：版本号 0.12.0 → 0.13.0（`Cargo.toml`、网页 5 处）；许可证清单重新生成，`-Check` 通过；site 检查 0 失败。发布说明按用户能感知的变化写，单独写明了默认源还没有 `plugins.json`。
+内容是 `c06ac7a`（插件源）和 `23223a3`（Homebrew cask），验收记录在下面两节；两个提交的 CI 三平台都通过（`46374536424`、`46371623118`）。发版前：版本号 0.12.0 → 0.13.0（`Cargo.toml`、网页 5 处）；许可证清单重新生成，`-Check` 通过；site 检查 0 失败。发布说明按用户能感知的变化写。
+- 打标签前 Windows CI 失败一次（`46376711211`）：`plugins::tests::a_window_s_plugins_have_ended_when_stop_returns`、`new_settings_start_and_end_only_the_plugins_that_changed`、`session::tests::the_last_output_comes_before_the_end` 三个测试同一时刻（07:59:26）超时。判断为运行器卡顿，不是代码的问题。依据：三个都是等子进程超时（echo 15 秒没退出、10 秒没打完招呼）；这次提交只改版本号、网页和许可证清单；同样的代码在 `c06ac7a` 上通过；这三个测试在之前 30 次 CI 里没失败过。只重跑失败的任务，通过。"运行器卡顿"是推断。
+- 插件方发布了 `plugins.json`（feishu 0.2.1，4 个构建）。对真实的源实测：Windows（本机 debug 版）`search`、`install feishu --yes`（970240 字节，sha256 通过，打招呼 46 ms）、`update`（已是最新；把记录改成 0.2.0 后 `update --yes` 换回 0.2.1，新版本下载到正在使用的同一个目录，程序没被误删）、`check`、`remove`（程序一起删掉）都正常。macOS aarch64（发布的 0.13.0，临时目录、临时设置、`key_command` 用 echo）：`install` 退出码 0，程序权限 `rwxr-xr-x`，第一次打招呼 44 ms，`remove` 后什么都没留下。验收记录里"推断、未验证"的可执行权限一项已经确认。
 ## 2026-11-30 · 插件第三期：插件源（`ut plugin source|search|install|update`）
 
 - 做了什么：`crates/ut/src/plugin/source.rs`（源、`plugins.json` 格式 1、下载和 sha256 校验、`plugin-programs/NAME/VERSION/`、`installed.json`、semver 比较）；`ut plugin` 新增 `search`、`install`、`update`、`source list|add|remove`；`remove` 连同下载的程序一起删。`ut.json`（随程序发布的命令描述）重新生成。设计写在 `docs/plan-plugins.md` 第十三节"插件源"，README 插件一节和命令表都加上了。新依赖 `ureq`、`sha2` 原来就在依赖树里，`notices.ps1 -Check` 没有变化。
