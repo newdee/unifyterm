@@ -1,5 +1,27 @@
 # 验收记录
 
+## 2026-11-30 · 插件第四期：插件面板，视图自己的键
+
+用户看过演示页后定："按推荐来"：面板的键 Ctrl-Shift-P；插件声明的键只收 Ctrl-Alt-字母数字和 F1–F12；标签栏只放固定的插件和一个"插件"按钮。设计写在 `docs/plan-plugins.md` 第十三节"插件面板"。
+
+- 协议：视图多 `keys`（最多 2 个，范围外的留下不用并说一句）。`unifyterm_plugin::manifest::is_view_key`。
+- 设置：`keys.plugins`（第 97 个设置项）、`[plugins.NAME] pinned`、`[plugins.NAME.view_keys]`；读设置时 `view_keys` 和别的键一样查冲突。`File::toggle_plugin`、`File::set_view_keys`。
+- 键怎么分：`Config::view_keys`（`crates/config/src/view_keys.rs`），窗口绑键、面板、`ut plugin check` 共用；插件打完招呼后窗口重新分、重新绑。
+- 共用：插件源代码从 `ut` 搬进 `unifyterm_plugin::source`；"启动、打招呼、关掉"搬进 `unifyterm_plugin::client::look`，`ut plugin` 和面板都用它。
+- 窗口：`plugin_panel.rs`（画法和按键）、`plugin_panel/model.rs`（纯数据：三页、搜索、光标、确认、改键，22 处行为有测试）、`workspace_panel.rs`（快照、要做的事、后台的读源/下载/打招呼）。标签栏只画 `pinned` 的插件，加 ⊞ 按钮。
+- 网页印章"96 个设置项"改成 97（事实变化）。README：按键表、设置表、插件一节加面板和视图的键。
+
+验收（共 8 轮，第 6–8 轮连续干净）：
+
+1. 实机（有发现，不计数）：(a) 面板贴在左边，没居中（GPUI 里绝对定位加左右 auto 不居中，改成外层 flex 居中）；(b) "in the row of tabs" 用的 `Colors.blue` 是底色，字看不清，改用主题的 ANSI 蓝；(c) 确认框画在面板里，面板矮时框超出面板，挪到整个区域上。
+2. 实机（有发现，不计数）：按 n 拒绝安装后按 Esc 关不上面板。加临时日志查清：shot.ps1 发的普通字符走输入法提交文字那条路（WM_CHAR），不经过 `key_down`；是后面的 Esc 回答了确认框。根源是面板没接输入法：用中文输入法在搜索框打"飞书"也打不进去。改成和插件视图一样：放 `input_spot`、实现 `EntityInputHandler`，打出的文字逐字交给模型，`key_down` 只管不是文字的键；输入法正在拼的字显示在搜索框里。临时日志已删。
+3. 静态 + 测试（有发现，不计数）：clippy 1 处（不用 self 的方法）；`ut` 2 个测试写死了 96 个设置项（屏幕高度和"of 96"），按 97 更新。
+4. 机制通路（有发现，不计数）：16 个变异 14 个被发现。U1"`ut plugin check NAME` 不打印键"没被发现：`keys_in_use` 有单测，但调用它的那一行没有。加了按命令跑 `check keyed` 的测试后被发现。W5 是脚本里的变异文本被 fmt 换过行，属于脚本的问题。
+5. （第 4 轮改了测试，重新计数）
+6. 静态 + 测试（计数，干净 1）：fmt、clippy（config、plugin、ut、unifyterm）0 条；测试 config 56、plugin 52、ut 143、unifyterm 222，全部通过；docs-check、site-check、scripts-check 0 失败；依赖从 ut 挪到 plugin，`notices.ps1 -Check` 无变化。逐条对过设计稿里的话和代码（排序、1–9、Alt-A、默认源不能去掉、后台做、⊞ 按钮总在、最多 2 个键、打招呼后重新绑键）。
+7. 机制通路（计数，干净 2）：16 个变异 16 个被发现（键的范围 3 个、分键 3 个、设置检查和改写 2 个、面板模型 7 个、`ut plugin check` 1 个）。
+8. 端到端 + 边界（计数，干净 3）：真实窗口、临时设置和数据目录、本地插件源：打字筛选生效；改键（k → 1 → Ctrl-Alt-G）写进 `[plugins.fake.view_keys]`，面板标"set by you"，另一个插件原来冲突的 Ctrl-Alt-F 随之生效；t 固定后标签栏多一个按钮；安装按 y：设置多 `[plugins.weather]`，`installed.json` 记来源和版本，已安装页显示它；按 n：下载的程序删掉；Esc 关面板；Ctrl-Alt-C 打开日历视图。边界：没有插件时三页都有说明；插件源文件是坏的：说出来，文件原样不动；空列表上按 Enter、↓、x 不出错。
+- 没验的（推断）：macOS 上 Cmd-Shift-P 和面板的样子，靠 CI 编译；真实的中文输入法候选框位置（`input_bounds` 和插件视图同一套）。
 ## 2026-11-30 · 开发构建只留行号表（`debug = "line-tables-only"`）
 
 用户同意后加在 `[profile.dev]`（测试构建也继承它）。发布的程序本来就不带调试信息，不受影响。

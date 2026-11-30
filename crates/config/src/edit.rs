@@ -10,6 +10,15 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value};
 use crate::prompt::{Paint, Segment};
 use crate::{ANSI_COLORS, Config, Key, Kind, parse_color};
 
+/// What of a plugin is turned one way or the other (`File::toggle_plugin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginFlag {
+    /// Its own button in the row of tabs.
+    Pinned,
+    /// Started with the window.
+    Background,
+}
+
 /// A settings file, open to be changed.
 #[derive(Debug, Clone)]
 pub struct File {
@@ -181,6 +190,57 @@ impl File {
         let table = table_in(plugins, name)?;
         table.set_implicit(false);
         table.insert("command", Item::Value(Value::Array(command.iter().collect())));
+        if let Err(error) = Config::parse(&self.document.to_string()) {
+            self.document = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Turns `flag` of the plugin `name` the other way, and gives what it is now. The plugin must
+    /// be in the file.
+    pub fn toggle_plugin(&mut self, name: &str, flag: PluginFlag) -> Result<bool> {
+        let field = match flag {
+            PluginFlag::Pinned => "pinned",
+            PluginFlag::Background => "background",
+        };
+        let before = self.document.clone();
+        let Some(table) = self.plugin_table(name) else { bail!("there is no plugin {name}") };
+        let now = !table.get(field).and_then(Item::as_bool).unwrap_or(false);
+        if now {
+            table.insert(field, toml_edit::value(true));
+        } else {
+            table.remove(field);
+        }
+        self.parsed_or(before)?;
+        Ok(now)
+    }
+
+    /// The keys of the view `view` of the plugin `name` (`[plugins.NAME.view_keys]`): `Some` the
+    /// keys (none: the view has no key), `None` the plugin's own again. Nothing is changed when the
+    /// settings would be refused with it (a key another command has).
+    pub fn set_view_keys(&mut self, name: &str, view: &str, keys: Option<&[String]>) -> Result<()> {
+        let before = self.document.clone();
+        let Some(table) = self.plugin_table(name) else { bail!("there is no plugin {name}") };
+        let views = table_in(table, "view_keys")?;
+        views.set_implicit(false);
+        match keys {
+            Some(keys) => drop(views.insert(view, Item::Value(Value::Array(keys.iter().collect())))),
+            None => drop(views.remove(view)),
+        }
+        if views.is_empty() {
+            table.remove("view_keys");
+        }
+        self.parsed_or(before)
+    }
+
+    /// The table of the plugin `name`, when the file has it.
+    fn plugin_table(&mut self, name: &str) -> Option<&mut Table> {
+        self.document.get_mut("plugins")?.as_table_mut()?.get_mut(name)?.as_table_mut()
+    }
+
+    /// The settings as they are now, or as they were (`before`) and why, when they would be refused.
+    fn parsed_or(&mut self, before: DocumentMut) -> Result<()> {
         if let Err(error) = Config::parse(&self.document.to_string()) {
             self.document = before;
             return Err(error);
@@ -517,7 +577,7 @@ mod tests {
             assert!(key(name).is_some(), "{name} has no entry in KEYS");
         }
         let unset_by_default = KEYS.iter().filter(|key| !written.iter().any(|name| name == key.name)).count();
-        assert_eq!((written.len(), unset_by_default), (59, 37), "59 with a default written, 37 that are not set");
+        assert_eq!((written.len(), unset_by_default), (60, 37), "60 with a default written, 37 that are not set");
         let mut names: Vec<&str> = KEYS.iter().map(|key| key.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -531,7 +591,7 @@ mod tests {
                 used(crate::Applies::SidebarShown),
                 used(crate::Applies::NextStart)
             ),
-            (74, 4, 2, 16)
+            (75, 4, 2, 16)
         );
     }
 
@@ -760,6 +820,34 @@ mod tests {
         file.remove_plugin("feishu").expect("taken out");
         assert!(!file.text().contains("plugins"), "no plugins left: no table left: {}", file.text());
         assert!(file.remove_plugin("feishu").is_err(), "none to take out now");
+    }
+
+    #[test]
+    fn a_plugin_is_pinned_started_with_the_window_and_given_a_view_s_keys_in_the_file() {
+        let (_directory, mut file) =
+            opened("[plugins.a]\ncommand = [\"a\"]\n# mine\n[plugins.b]\ncommand = [\"b\"]\nkeys = [\"f9\"]\n");
+        assert!(file.toggle_plugin("a", PluginFlag::Pinned).expect("pinned"));
+        assert!(file.toggle_plugin("a", PluginFlag::Background).expect("with the window"));
+        let config = Config::parse(&file.text()).expect("settings");
+        assert!(config.plugins["a"].pinned && config.plugins["a"].background);
+        assert!(!file.toggle_plugin("a", PluginFlag::Pinned).expect("not pinned"));
+        assert!(!file.text().contains("pinned"), "off is the default: not written: {}", file.text());
+        file.set_view_keys("a", "chats", Some(&["f8".to_owned()])).expect("a view's key");
+        file.set_view_keys("a", "agenda", Some(&[])).expect("none");
+        let config = Config::parse(&file.text()).expect("settings");
+        assert_eq!(config.plugins["a"].view_keys["chats"], ["f8"]);
+        assert!(config.plugins["a"].view_keys["agenda"].is_empty());
+        assert!(file.text().contains("[plugins.a.view_keys]"), "{}", file.text());
+        let before = file.text();
+        let refused =
+            format!("{:#}", file.set_view_keys("a", "chats", Some(&["f9".to_owned()])).expect_err("b has f9"));
+        assert!(refused.contains("both have \"f9\""), "{refused}");
+        assert_eq!(file.text(), before, "a refused one changes nothing");
+        file.set_view_keys("a", "chats", None).expect("the plugin's own again");
+        file.set_view_keys("a", "agenda", None).expect("the plugin's own again");
+        assert!(!file.text().contains("view_keys"), "none left: no table left: {}", file.text());
+        assert!(file.text().contains("# mine"), "the owner's lines stay");
+        assert!(file.toggle_plugin("c", PluginFlag::Pinned).is_err(), "no plugin c");
     }
 
     #[test]

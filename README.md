@@ -107,6 +107,7 @@ On macOS the window's own keys use Cmd, as the second column shows; the keys at 
 | Ctrl-Shift-M | Cmd-Shift-M | The mail in place of the terminal, or the terminal again (see [Mail](#mail)) |
 | Ctrl-Alt-Shift-M | Alt-Cmd-Shift-M | Add a mailbox: the mail, with the form that adds one |
 | Ctrl-Shift-K | Cmd-Shift-K | The plugins' column at the terminal's right: shown and gone to, or hidden (see [Plugins](#plugins)) |
+| Ctrl-Shift-P | Cmd-Shift-P | The plugins' panel: every view to open, the plugins installed, those to install (see [Plugins](#plugins)) |
 | Ctrl-N, Down | Ctrl-N, Down | The next command in the list while typing |
 | Ctrl-P, Up | Ctrl-P, Up | The command before in the list |
 | Tab, Right | Tab, Right | Put the chosen command on the line; Right with none chosen takes the grey suggestion |
@@ -153,6 +154,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `keys.mail` | as above | The keys that show the mail in the window, or the terminal again |
 | `keys.mail_add` | as above | The keys that show the mail with the form that adds a mailbox |
 | `keys.side` | as above | The keys that show the plugins' column at the terminal's right and go to it, or hide it |
+| `keys.plugins` | Ctrl-Shift-P (macOS: Cmd-Shift-P) | The keys that show the plugins' panel: every view to open, the plugins installed, those to install |
 | `theme.name` | | The theme: one of UnifyTerm's or one of your own (below). Not set: `paper-dark` |
 | `theme.foreground` | the theme's | The color of text, `#rrggbb` |
 | `theme.background` | the theme's | The color behind it |
@@ -221,7 +223,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `mail.notify` | `true` | A note at the window's foot when mail comes |
 | `mail.auth` | `auto` | How the mailbox logs in: `password`, or `oauth2` (a sign-in in the browser, Microsoft). `auto`: `oauth2` for outlook.com, hotmail.com, live.com and msn.com |
 | `mail.accounts` | | More mailboxes: `[mail.accounts.NAME]`, each a table with the keys above from `address` to `auth` (see [Mail](#mail)) |
-| `plugins` | | Plugins: `[plugins.NAME]`, each a table of `command`, `background`, `keys`, `on_new`, `proxy`, `agents`, `agents_most` and `settings` (see [Plugins](#plugins), [For agents](#for-agents)) |
+| `plugins` | | Plugins: `[plugins.NAME]`, each a table of `command`, `background`, `keys`, `view_keys`, `pinned`, `on_new`, `proxy`, `agents`, `agents_most` and `settings` (see [Plugins](#plugins), [For agents](#for-agents)) |
 | `mail.oauth_client_id` | UnifyTerm's | The application the browser sign-in uses at Microsoft, for an organization that registered its own |
 | `mail.agents` | `"draft"` | What agents may do with the mailboxes through `ut mcp`: `draft` (read, and keep drafts you send), or `send` too (see [For agents](#for-agents)); a mailbox in `[mail.accounts]` may say its own |
 | `mail.agents_most` | `20` | Where agents may send: the most they may send from one mailbox in an hour, 1 to 1000 |
@@ -355,12 +357,20 @@ A plugin is a program of its own that UnifyTerm starts and talks with on its sta
 command = ["unifyterm-feishu"]   # the program and its arguments, run with no shell between
 background = true                # started with the window, to tell of new messages
 keys = ["ctrl-alt-f"]            # show its view; a default key of the window's gives way to it
+pinned = true                    # its own button in the row of tabs (else it is in the panel only)
 on_new = ["keepane", "send-message", "--to", "%3", "Feishu {title}: {body}"]
 proxy = "socks5://127.0.0.1:7890"  # told to the plugin, for what it reaches; empty: none
+
+[plugins.feishu.view_keys]       # a view's keys in place of the ones the plugin gives it ([]: none)
+chats = ["f9"]
 
 [plugins.feishu.settings]        # given to the plugin as they are; UnifyTerm reads none of it
 app_id = "cli_xxx"
 ```
+
+**The plugins' panel.** Ctrl-Shift-P (`keys.plugins`; Cmd-Shift-P on macOS), or the ⊞ button at the right of the row of tabs, shows it over the terminal; Tab goes through its three pages, Esc closes it. *Open* lists every view there is to open, the mail's too: each with its key, how its plugin is and its unread count; type a few letters of its name (`fs` finds feishu), and Enter, or 1–9, opens it. *Installed* lists the plugins in the settings, with their versions, where they came from, a later version their source has, and each view's key; there `t` puts one in the row of tabs or takes it out, `c` checks it, `u` updates it, `b` starts it with the window or when opened, `k` gives a view another key (Backspace: none), and `x` removes it, asking first. *Install* lists the sources and what they offer: Enter downloads one, checks it, greets it and says what it asks for before you say yes; Alt-A adds a source, `x` takes one away. Only plugins with `pinned = true` have their own button in the row of tabs; the ⊞ button counts the unread of the others.
+
+**A view's keys.** A plugin gives each view its keys in its hello: Ctrl-Alt with a letter or a digit, or F1 to F12, so that none takes a key of the shell, of the programs in it, or of the window. `[plugins.NAME.view_keys]` changes them. A key the window or the settings already have, or an earlier plugin in the settings took, is not given: the panel crosses it out and says who has it, and `ut plugin check NAME` says the same.
 
 `on_new` runs once for each new thing a plugin tells of, with `{title}` (who or what, as `Lin`), `{body}`, `{view}`, `{item}` and `{plugin}` (its name here) in its words, and the mail's names in the same places (`{from}` is the title, `{subject}` the body); the notice is JSON on its input. No shell is between. A plugin is told the system's language (as `zh-CN`) and the `proxy` set here. It has 10 seconds to answer what the window asks, and a minute for an action (sending can be slow): an action not answered in time is said to have maybe been done, so that it is looked at before it is done again.
 

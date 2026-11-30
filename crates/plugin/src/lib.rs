@@ -14,6 +14,7 @@ pub mod host;
 pub mod manifest;
 pub mod runtime;
 pub mod sent;
+pub mod source;
 pub mod tools;
 pub mod types;
 pub mod wire;

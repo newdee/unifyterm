@@ -87,6 +87,11 @@ impl Shown {
         if self.state == State::Up { self.counts.values().sum() } else { 0 }
     }
 
+    /// The unread count of its view `view`, while it runs.
+    pub(crate) fn unread_of(&self, view: &str) -> u32 {
+        if self.state == State::Up { self.counts.get(view).copied().unwrap_or(0) } else { 0 }
+    }
+
     /// Whether its button is drawn as not running.
     pub(crate) fn faint(&self) -> bool {
         self.state != State::Up

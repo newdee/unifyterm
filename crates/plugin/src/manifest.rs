@@ -13,6 +13,8 @@ const NAME_MOST: usize = 32;
 const TOOL_NAME_MOST: usize = 31;
 /// The most characters of a plugin's icon in the row of tabs ("飞", "📅", "GH").
 const ICON_MOST: usize = 2;
+/// The most keys a view may give itself.
+pub const VIEW_KEYS_MOST: usize = 2;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +55,11 @@ pub struct View {
     /// right while the terminal is used.
     #[serde(default)]
     pub place: Place,
+    /// The keys that open it, as the plugin would have them (`ctrl-alt-f`): only Ctrl-Alt with a
+    /// letter or digit, or F1 to F12, at most [`VIEW_KEYS_MOST`]; the settings may change them
+    /// (`[plugins.NAME.view_keys]`), and one another command has is not given.
+    #[serde(default)]
+    pub keys: Vec<String>,
 }
 
 /// Where a view may be shown.
@@ -264,6 +271,22 @@ impl Manifest {
             }
             known
         });
+        for view in &mut self.views {
+            let mut kept: Vec<String> = Vec::new();
+            for key in std::mem::take(&mut view.keys) {
+                if !is_view_key(&key) {
+                    said.push(format!(
+                        "view {:?}: its key {key:?} is not ctrl-alt and a letter or digit, or f1 to f12",
+                        view.id
+                    ));
+                } else if kept.len() == VIEW_KEYS_MOST {
+                    said.push(format!("view {:?}: its key {key:?} is one more than {VIEW_KEYS_MOST}", view.id));
+                } else if !kept.contains(&key) {
+                    kept.push(key);
+                }
+            }
+            view.keys = kept;
+        }
         let views: Vec<String> = self.views.iter().map(|view| view.id.clone()).collect();
         let mut kept: Vec<Action> = Vec::new();
         for action in std::mem::take(&mut self.actions) {
@@ -345,6 +368,19 @@ fn form_refusal(form: &Form) -> Option<String> {
         }
     }
     None
+}
+
+/// A key a plugin may give one of its views, written as the settings write keys: `ctrl-alt-` and a
+/// small letter or a digit, or `f1` to `f12`. The rest (Ctrl-R, Ctrl-Shift-T) belong to the shell,
+/// the programs in it and the window.
+#[must_use]
+pub fn is_view_key(key: &str) -> bool {
+    if let Some(last) = key.strip_prefix("ctrl-alt-") {
+        let mut chars = last.chars();
+        return matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_lowercase() || c.is_ascii_digit());
+    }
+    key.strip_prefix('f').and_then(|number| number.parse::<u8>().ok()).is_some_and(|number| (1..=12).contains(&number))
+        && !key[1..].starts_with('0')
 }
 
 /// A plugin's name, in its manifest and in the settings (`[plugins.NAME]`): small letters, digits
@@ -520,5 +556,35 @@ mod tests {
         assert!(said.iter().any(|line| line.contains("send-now") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("blank") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("week")));
+    }
+
+    #[test]
+    fn a_view_gives_itself_keys_of_its_own_kind_only() {
+        for key in ["ctrl-alt-f", "ctrl-alt-0", "f1", "f9", "f12"] {
+            assert!(is_view_key(key), "{key}");
+        }
+        for key in [
+            "ctrl-r",
+            "ctrl-shift-t",
+            "ctrl-alt-shift-f",
+            "ctrl-alt-F",
+            "ctrl-alt-",
+            "ctrl-alt-ff",
+            "f0",
+            "f13",
+            "f01",
+            "alt-f",
+            "f",
+            "cmd-alt-f",
+        ] {
+            assert!(!is_view_key(key), "{key}");
+        }
+        let mut json = feishu();
+        json["views"][0]["keys"] = serde_json::json!(["ctrl-alt-f", "ctrl-r", "ctrl-alt-f", "f9", "f10"]);
+        let (manifest, said) = checked(json).expect("used");
+        assert_eq!(manifest.views[0].keys, ["ctrl-alt-f", "f9"], "one of its kind, once, at most two: {said:?}");
+        assert!(said.iter().any(|line| line.contains("\"ctrl-r\"") && line.contains("not ctrl-alt")), "{said:?}");
+        assert!(said.iter().any(|line| line.contains("\"f10\"") && line.contains("one more than 2")), "{said:?}");
+        assert_eq!(said.len(), 2, "the second ctrl-alt-f is the same key, not said: {said:?}");
     }
 }

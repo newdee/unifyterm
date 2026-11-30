@@ -353,3 +353,25 @@ fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>) {
     }
     let _ = send.send(Event::Ended);
 }
+
+/// What a plugin is, from a look at it: its manifest as UnifyTerm uses it, what was left out of it,
+/// what it wrote on its standard error, and how long its hello took.
+#[derive(Debug, Clone)]
+pub struct Looked {
+    pub manifest: Manifest,
+    pub left_out: Vec<String>,
+    pub said: Vec<String>,
+    pub millis: u128,
+}
+
+/// Starts `command`, greets it with `params`, and ends it; `host` answers what it asks meanwhile
+/// (its secrets). For `ut plugin check` and add, and the window's plugins' panel.
+pub fn look(command: &[String], params: &InitializeParams, host: Host) -> Result<Looked> {
+    let started = std::time::Instant::now();
+    let (mut client, left_out) = Client::start(command, params, host)?;
+    let millis = started.elapsed().as_millis();
+    let said = client.said();
+    let manifest = client.manifest.clone();
+    client.shutdown();
+    Ok(Looked { manifest, left_out, said, millis })
+}

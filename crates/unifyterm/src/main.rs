@@ -22,6 +22,7 @@ mod lights;
 mod logging;
 mod mailbox;
 mod marks;
+mod plugin_panel;
 mod plugin_side;
 mod plugin_view;
 mod plugins;
@@ -34,6 +35,7 @@ mod shine;
 mod terminal;
 mod theme;
 mod update;
+mod workspace_panel;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -66,15 +68,17 @@ actions!(
         Explain,
         ToggleMail,
         AddMail,
-        ToggleSide
+        ToggleSide,
+        TogglePanel
     ]
 );
 
-/// A plugin's key (`[plugins.NAME] keys`): until its view comes, how it is.
+/// A plugin's key (`[plugins.NAME] keys`: the plugin; a view's key: that view).
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = unifyterm, no_json)]
 struct ShowPlugin {
     name: String,
+    view: Option<String>,
 }
 
 const APP_NAME: &str = "UnifyTerm";
@@ -356,6 +360,17 @@ struct Workspace {
     side: Entity<plugin_side::PluginSide>,
     side_shown: bool,
     _side_events: Subscription,
+    /// The plugins' panel (`keys.plugins`), whether it shows, and what the sources offer as last read.
+    panel: Entity<plugin_panel::PluginPanel>,
+    panel_shown: bool,
+    _panel_events: Subscription,
+    catalog: plugin_panel::model::Catalog,
+    /// A plugin downloaded and greeted from the panel, till the person says yes or no.
+    prepared: Option<workspace_panel::Prepared>,
+    /// The keys of the plugins' views as last bound.
+    view_keys_bound: Vec<unifyterm_config::ViewKey>,
+    /// The settings file, which the panel changes.
+    settings_path: Option<PathBuf>,
 }
 
 /// What agents sent, read from the journal each `ut mcp` writes: looked at when the file
@@ -417,6 +432,13 @@ struct Mail {
     /// The newest mail from someone else seen so far: a newer one is told of.
     newest: Option<i64>,
     _events: Subscription,
+}
+
+impl Mail {
+    /// The mail's view, hidden, with its syncs: nothing counted yet.
+    fn new(view: Entity<mailbox::MailView>, sync: Vec<Arc<unifyterm_mail::Stopper>>, events: Subscription) -> Self {
+        Self { view, shown: false, sync, unread: 0, newest: None, _events: events }
+    }
 }
 
 /// What the system was last told of the window's corners.
@@ -620,12 +642,15 @@ impl Workspace {
             settings
         };
         let settings_path = file.as_ref().map(|file| file.path.clone());
-        let mail_view = cx.new(|cx| mailbox::MailView::new(Arc::clone(&settings), settings_path, cx));
+        let mail_view = cx.new(|cx| mailbox::MailView::new(Arc::clone(&settings), settings_path.clone(), cx));
         let mail_events = cx.subscribe_in(&mail_view, window, Self::mail_event);
         let mail_sync = mailbox::start_syncs(&settings.config);
         let plugins = start_plugins(&settings.config);
         let side = cx.new(|cx| plugin_side::PluginSide::new(Arc::clone(&settings), cx));
         let side_events = cx.subscribe_in(&side, window, Self::side_event);
+        let panel = cx.new(|cx| plugin_panel::PluginPanel::new(Arc::clone(&settings), cx));
+        let panel_events = cx.subscribe_in(&panel, window, Self::panel_event);
+        let view_keys_bound = settings.config.view_keys(&|_| None);
         let mut workspace = Self {
             tabs: Vec::new(),
             active: 0,
@@ -649,14 +674,7 @@ impl Workspace {
             wallpapers,
             corners_told: CornersTold::NotYet,
             lights: Lights::Shown,
-            mail: Mail {
-                view: mail_view,
-                shown: false,
-                sync: mail_sync,
-                unread: 0,
-                newest: None,
-                _events: mail_events,
-            },
+            mail: Mail::new(mail_view, mail_sync, mail_events),
             plugins,
             plugin_view: None,
             keys_to_terminal: false,
@@ -665,6 +683,13 @@ impl Workspace {
             side,
             side_shown: false,
             _side_events: side_events,
+            panel,
+            panel_shown: false,
+            _panel_events: panel_events,
+            catalog: plugin_panel::model::Catalog::NotRead,
+            prepared: None,
+            view_keys_bound,
+            settings_path,
         };
         Self::watch_mail(cx);
         Self::watch_plugins(cx);
@@ -822,6 +847,11 @@ impl Workspace {
                     // A sign-in page a plugin asked for, just after the person ran its action.
                     for url in &came.opens {
                         cx.open_url(url);
+                    }
+                    if came.changed {
+                        // A plugin that said hello gives its views keys: bound now.
+                        this.bind_view_keys_if_changed(cx);
+                        this.refresh_panel(cx);
                     }
                     if came.changed || came.note.is_some() {
                         cx.notify();
@@ -1091,10 +1121,8 @@ impl Workspace {
         let plugin_keys = |config: &Config| {
             config.plugins.iter().map(|(name, one)| (name.clone(), one.keys.clone())).collect::<Vec<_>>()
         };
-        if config.keys != self.settings.config.keys || plugin_keys(&config) != plugin_keys(&self.settings.config) {
-            cx.clear_key_bindings();
-            cx.bind_keys(window_bindings(&config));
-        }
+        let keys_changed =
+            config.keys != self.settings.config.keys || plugin_keys(&config) != plugin_keys(&self.settings.config);
         // Another plugin, or other settings of one: that one starts (again); the others run on.
         if config.plugins != self.settings.config.plugins {
             self.plugins.update(&config.plugins, &config.secrets.key_command);
@@ -1109,6 +1137,17 @@ impl Workspace {
             (self.mail.unread, self.mail.newest) = (0, None);
         }
         self.settings = Arc::new(Settings { config, theme, backdrop, prompt });
+        if keys_changed {
+            let shared = self.shared_view_keys();
+            cx.clear_key_bindings();
+            cx.bind_keys(window_bindings(&self.settings.config, &shared));
+            self.view_keys_bound = shared;
+        } else {
+            self.bind_view_keys_if_changed(cx);
+        }
+        let for_panel = Arc::clone(&self.settings);
+        self.panel.update(cx, |panel, cx| panel.use_settings(for_panel, cx));
+        self.refresh_panel(cx);
         let for_mail = Arc::clone(&self.settings);
         self.mail.view.update(cx, |view, cx| view.use_settings(for_mail, cx));
         if let Some(one) = &self.plugin_view {
@@ -1626,6 +1665,7 @@ impl Workspace {
                 })
         });
         let plugins = self.plugin_buttons(cx);
+        let panel = self.panel_button(cx);
         let own_bar = self.title_bar == TitleBar::Tabs;
         // Full screen has no title bar: the tabs do not move the window then.
         let handle = window_handle(if window.is_fullscreen() { TitleBar::System } else { self.title_bar });
@@ -1654,11 +1694,13 @@ impl Workspace {
             .children(newer)
             .children(mail)
             .children(plugins)
+            .child(panel)
             .children(buttons)
     }
 
-    /// A button for each plugin, beside the mail's: its mark in its color, its unread count; faint
-    /// while it does not run. Its tip says how it is; a click shows that in a note.
+    /// A button for each plugin pinned to the row of tabs (`[plugins.NAME] pinned`), beside the
+    /// mail's: its mark in its color, its unread count; faint while it does not run. Its tip says
+    /// how it is; a click shows its view.
     fn plugin_buttons(&self, cx: &mut Context<'_, Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let theme = &self.settings.theme;
         let (well, muted, panel, edge, ink) = (
@@ -1672,6 +1714,7 @@ impl Workspace {
         self.plugins
             .shown()
             .iter()
+            .filter(|one| self.settings.config.plugins.get(&one.name).is_some_and(|plugin| plugin.pinned))
             .map(|one| {
                 let mark = if one.faint() { muted } else { accent_of(one.accent, theme).unwrap_or(muted) };
                 let tip: SharedString = one.tip(now).into();
@@ -1721,6 +1764,57 @@ impl Workspace {
                     })
             })
             .collect()
+    }
+
+    /// The plugins' button: the panel (`keys.plugins`), with the unread count of the plugins not
+    /// pinned to the row of tabs; pressed while the panel shows.
+    fn panel_button(&self, cx: &mut Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = &self.settings.theme;
+        let (well, muted, panel, edge, ink) = (
+            solid(theme.well()),
+            solid(theme.muted()),
+            solid(theme.panel()),
+            solid(theme.edge()),
+            solid(theme.foreground),
+        );
+        let unread: u32 = self
+            .plugins
+            .shown()
+            .iter()
+            .filter(|one| self.settings.config.plugins.get(&one.name).is_none_or(|plugin| !plugin.pinned))
+            .map(plugins::Shown::unread)
+            .sum();
+        let key = self.settings.config.keys.plugins.first().map(|key| format!(" · {key}")).unwrap_or_default();
+        let tip: SharedString = format!("Plugins: open a view, manage them, install more{key}").into();
+        div()
+            .id("plugins-panel")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(TAB_HEIGHT - 6.))
+            .px_2()
+            .mr_1()
+            .rounded(px(theme.button_rounding()))
+            .text_size(px(13.))
+            .text_color(if self.panel_shown { solid(theme.accent()) } else { muted })
+            .when(self.panel_shown, |button| button.bg(well))
+            .hover(move |button| button.bg(well))
+            .tooltip(move |_, cx| cx.new(|_| Tip { text: tip.clone(), panel, edge, ink }).into())
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
+            .child("⊞")
+            .when(unread > 0, |button| {
+                button.child(
+                    div()
+                        .px(px(5.))
+                        .rounded_full()
+                        .bg(solid(theme.accent()))
+                        .text_color(solid(theme.background))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(unread.to_string())),
+                )
+            })
     }
 
     /// The note at the window's foot on the right: a new mail (a click shows that conversation), a
@@ -1995,7 +2089,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleMail, window, cx| this.toggle_mail(window, cx)))
             .on_action(cx.listener(|this, _: &AddMail, window, cx| this.add_mail(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSide, window, cx| this.toggle_side(window, cx)))
-            .on_action(cx.listener(|this, asked: &ShowPlugin, window, cx| this.show_plugin(&asked.name, window, cx)))
+            .on_action(cx.listener(|this, asked: &ShowPlugin, window, cx| {
+                this.plugin_key(&asked.name, asked.view.as_deref(), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanel, window, cx| this.toggle_panel(window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.pointer_moved(event.position, window, cx);
             }))
@@ -2017,7 +2114,9 @@ impl Render for Workspace {
                         )
                     })
                     .when(self.side_shown, |area| area.child(self.side.clone()))
-                    .when(self.sidebar.shown, |area| area.child(self.sidebar(window, cx))),
+                    .when(self.sidebar.shown, |area| area.child(self.sidebar(window, cx)))
+                    .relative()
+                    .when(self.panel_shown, |area| area.child(self.panel.clone())),
             )
             .children(self.note_at_foot(cx))
             .children(over_the_text)
@@ -2052,6 +2151,7 @@ fn key_bindings(keys: &config::KeysConfig) -> Vec<KeyBinding> {
                 "mail" => KeyBinding::new(chord, ToggleMail, None),
                 "mail_add" => KeyBinding::new(chord, AddMail, None),
                 "side" => KeyBinding::new(chord, ToggleSide, None),
+                "plugins" => KeyBinding::new(chord, TogglePanel, None),
                 _ => continue,
             });
         }
@@ -2059,25 +2159,29 @@ fn key_bindings(keys: &config::KeysConfig) -> Vec<KeyBinding> {
     bindings
 }
 
-/// The plugins' keys: each shows its plugin (until their views come, how it is).
-fn plugin_bindings(plugins: &std::collections::BTreeMap<String, unifyterm_config::Plugin>) -> Vec<KeyBinding> {
+/// The plugins' keys: `[plugins.NAME] keys` show the plugin; the keys of its views given
+/// (`shared`, from [`Config::view_keys`]) show that view.
+fn plugin_bindings(
+    plugins: &std::collections::BTreeMap<String, unifyterm_config::Plugin>,
+    shared: &[unifyterm_config::ViewKey],
+) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
-    for (name, plugin) in plugins {
-        for chord in &plugin.keys {
-            if gpui::Keystroke::parse(chord).is_err() {
-                log::warn!("plugins.{name}.keys: \"{chord}\" is not a key this window can take: left out");
-                continue;
-            }
-            bindings.push(KeyBinding::new(chord, ShowPlugin { name: name.clone() }, None));
+    let whole = plugins.iter().flat_map(|(name, plugin)| plugin.keys.iter().map(move |chord| (name, None, chord)));
+    let views = shared.iter().filter(|one| one.given()).map(|one| (&one.plugin, Some(one.view.clone()), &one.key));
+    for (name, view, chord) in whole.chain(views) {
+        if gpui::Keystroke::parse(chord).is_err() {
+            log::warn!("plugins.{name}: \"{chord}\" is not a key this window can take: left out");
+            continue;
         }
+        bindings.push(KeyBinding::new(chord, ShowPlugin { name: name.clone(), view }, None));
     }
     bindings
 }
 
-/// All of the window's keys: its own commands', and the plugins'.
-fn window_bindings(config: &Config) -> Vec<KeyBinding> {
+/// All of the window's keys, with the keys of the plugins' views given (`shared`).
+pub(crate) fn window_bindings(config: &Config, shared: &[unifyterm_config::ViewKey]) -> Vec<KeyBinding> {
     let mut bindings = key_bindings(&config.keys);
-    bindings.extend(plugin_bindings(&config.plugins));
+    bindings.extend(plugin_bindings(&config.plugins, shared));
     bindings
 }
 
@@ -2213,7 +2317,7 @@ fn main() {
     };
 
     Application::new().run(move |cx: &mut App| {
-        cx.bind_keys(window_bindings(&start.settings.config));
+        cx.bind_keys(window_bindings(&start.settings.config, &start.settings.config.view_keys(&|_| None)));
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
         let own_bar = TitleBar::choose(&start.settings.config.window) == TitleBar::Tabs;
         let options = WindowOptions {

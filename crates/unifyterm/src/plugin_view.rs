@@ -213,6 +213,24 @@ impl PluginView {
         }
     }
 
+    /// The view `view` shown (its key, or the plugins' panel, opened it); one the plugin does not
+    /// have changes nothing.
+    pub(crate) fn open_view(&mut self, view: &str, cx: &mut Context<'_, Self>) {
+        let Some(at) = self.views().iter().position(|shown| shown.id == view) else { return };
+        if at != self.view {
+            (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
+            self.keep_writing_if_it_stays();
+            self.nav.zone = Zone::List;
+            self.read_list(cx);
+            cx.notify();
+        }
+    }
+
+    /// The id of the view shown, once the plugin has said hello.
+    pub(crate) fn shown_view(&self) -> Option<String> {
+        self.current_view().map(|view| view.id.clone())
+    }
+
     /// The view `view` shown, at its item `item` (the plugins' column opened it there).
     pub(crate) fn open_at(&mut self, view: &str, item: String, cx: &mut Context<'_, Self>) {
         let Some(at) = self.views().iter().position(|shown| shown.id == view) else { return };

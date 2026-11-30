@@ -2,20 +2,18 @@
 //! what it offers and what of it is left out (`docs/plan-plugins.md`). Nothing here sends anything
 //! to a plugin but the greeting and `shutdown`.
 
-mod source;
-
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
 use unifyterm_config::{Config, File, Plugin};
-use unifyterm_plugin::client::Client;
+use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::{Agents, Input, Manifest, Place, Scope, ViewKind};
+use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
 
@@ -43,16 +41,6 @@ it. The settings' [plugins.NAME] say which program, and what it is given.";
 const USAGE_ERROR: i32 = 2;
 const TROUBLE: i32 = 1;
 
-/// What a plugin's look gave: what it offers (as checked), what was left out, what it said on
-/// standard error, and how long its hello took.
-#[derive(Debug)]
-pub(crate) struct Looked {
-    pub(crate) manifest: Manifest,
-    pub(crate) left_out: Vec<String>,
-    pub(crate) said: Vec<String>,
-    pub(crate) millis: u128,
-}
-
 /// Starts `command` as plugin `name`, greets it with what `plugin` gives it (its settings, its
 /// proxy), and ends it; `host` answers what it asks meanwhile (its secrets).
 fn look(name: &str, command: &[String], plugin: &Plugin, data: &Path, host: Host) -> Result<Looked> {
@@ -62,13 +50,31 @@ fn look(name: &str, command: &[String], plugin: &Plugin, data: &Path, host: Host
         started_for: StartedFor::Check,
         ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, plugin.settings_json(), &plugin.proxy)
     };
-    let started = Instant::now();
-    let (mut client, left_out) = Client::start(command, &params, host)?;
-    let millis = started.elapsed().as_millis();
-    let said = client.said();
-    let manifest = client.manifest.clone();
-    client.shutdown();
-    Ok(Looked { manifest, left_out, said, millis })
+    unifyterm_plugin::client::look(command, &params, host)
+}
+
+/// The keys that open the plugin `name`'s views with these settings: its own or the settings', and
+/// those not given, with who has them (the window's keys, the settings'; another plugin's own keys
+/// are known only once it has said hello, in the window).
+fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
+    let shared = config.view_keys(&|plugin| (plugin == name).then(|| manifest.views.clone()));
+    let mine: Vec<_> = shared.iter().filter(|one| one.plugin == name).collect();
+    if mine.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("\nkeys (with your settings)\n");
+    for one in mine {
+        let whose = match one.from {
+            unifyterm_config::KeyFrom::Plugin => "the plugin's",
+            unifyterm_config::KeyFrom::Settings => "your settings'",
+        };
+        let state = match &one.taken_by {
+            None => format!("opens it ({whose})"),
+            Some(owner) => format!("not given: {owner} has it"),
+        };
+        let _ = writeln!(text, "  {:<12} {:<14} {state}", one.view, one.key);
+    }
+    text
 }
 
 /// What a look says, as `ut plugin check` prints it.
@@ -102,7 +108,8 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             ViewKind::Unknown => "?",
         };
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
-        let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}", view.id, view.title);
+        let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
+        let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}", view.id, view.title);
     }
     text.push_str("\nactions\n");
     if m.actions.is_empty() {
@@ -291,6 +298,7 @@ pub(crate) fn run(
             };
             let looked = look(name, &plugin.command, plugin, data, host_of(name, &config, data))?;
             write!(out, "{}", describe(name, &looked))?;
+            write!(out, "{}", keys_in_use(&config, name, &looked.manifest))?;
             Ok(0)
         }
         ["add", name, ..] => {
@@ -646,6 +654,10 @@ mod tests {
         .expect("a manifest")
     }
 
+    fn source_with(folder: &Path, name: &str, version: &str, program: &[u8]) -> String {
+        source::write_test_source(folder, name, version, program).expect("a source")
+    }
+
     fn pretend(name: &str, command: &[String], _: &Plugin, data: &Path, _: Host) -> Result<Looked> {
         // As a plugin does: something of its own in its folder, from its hello on.
         let own = folder(data, name);
@@ -654,8 +666,15 @@ mod tests {
         if command[0] == "broken" || std::fs::read(&command[0]).is_ok_and(|program| program == b"broken") {
             bail!("{name}: broken did not say hello");
         }
+        let mut manifest = manifest();
+        // A plugin that gives its view a key.
+        if command[0] == "keyed" {
+            manifest.views = serde_json::from_value(serde_json::json!([
+                {"id": "chats", "kind": "inbox", "title": "Chats", "keys": ["ctrl-alt-f"]}
+            ]))?;
+        }
         Ok(Looked {
-            manifest: manifest(),
+            manifest,
             left_out: vec!["action \"x\": it sends".into()],
             said: vec!["started".into()],
             millis: 3,
@@ -687,7 +706,7 @@ mod tests {
         let data = folder.path().join("data");
         let offering = folder.path().join("source");
         std::fs::create_dir_all(&offering).expect("a folder");
-        let list = source::tests::source_with(&offering, "pretend", "0.1.0", b"program one");
+        let list = source_with(&offering, "pretend", "0.1.0", b"program one");
 
         // A source other than the default is asked for, saying what it lets in.
         let (code, out) = answering("n\n", &["source", "add", &list], &settings, &data);
@@ -725,7 +744,7 @@ mod tests {
         assert!(ran(&["search", "pretend"], &settings, &data).1.contains("  installed"));
         assert!(ran(&["update"], &settings, &data).1.contains("pretend 0.1.0: the latest"));
 
-        source::tests::source_with(&offering, "pretend", "0.2.0", b"program two");
+        source_with(&offering, "pretend", "0.2.0", b"program two");
         assert!(ran(&["search"], &settings, &data).1.contains("installed 0.1.0: ut plugin update pretend"));
         let (_, out) = answering("n\n", &["update", "pretend"], &settings, &data);
         assert!(out.ends_with("pretend stays at 0.1.0\n"), "{out}");
@@ -739,7 +758,7 @@ mod tests {
         assert_eq!(source::installed(&data, "pretend").map(|kept| kept.version), Some("0.2.0".into()));
 
         // A later version that does not say hello: nothing changes, and it is not kept.
-        source::tests::source_with(&offering, "pretend", "0.3.0", b"broken");
+        source_with(&offering, "pretend", "0.3.0", b"broken");
         assert!(ran(&["update", "pretend", "--yes"], &settings, &data).0.is_err());
         assert_eq!(program(&Config::load(&settings).expect("settings")), second);
         assert_eq!(source::installed(&data, "pretend").map(|kept| kept.version), Some("0.2.0".into()));
@@ -756,12 +775,40 @@ mod tests {
         assert_eq!(code.expect("said"), TROUBLE);
         assert!(out.contains("there are no sources") && out.contains(source::DEFAULT), "{out}");
         // A source that cannot be read: said, and not 0.
-        let gone = source::tests::address(&offering.join("gone.json"));
+        let gone = source::file_address(&offering.join("gone.json"));
         source::keep_sources(&data, std::slice::from_ref(&gone)).expect("kept");
         let (code, out) = ran(&["search"], &settings, &data);
         assert_eq!(code.expect("said"), TROUBLE, "{out}");
         assert!(out.starts_with(&gone) && out.ends_with("nothing found\n"), "{out}");
         assert!(ran(&["source", "remove", &list], &settings, &data).0.is_err(), "not a source now");
+    }
+
+    #[test]
+    fn check_says_which_keys_open_the_views_and_which_are_taken() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "chats", "kind": "inbox", "title": "Chats", "keys": ["ctrl-alt-f"]},
+            {"id": "agenda", "kind": "agenda", "title": "Agenda", "keys": ["ctrl-alt-e"]},
+        ]))
+        .expect("views");
+        let config =
+            Config::parse("[keys]\nexplain = [\"ctrl-alt-e\"]\n[plugins.fake]\ncommand = [\"x\"]").expect("settings");
+        let text = keys_in_use(&config, "fake", &m);
+        assert!(text.contains("chats        ctrl-alt-f     opens it (the plugin's)"), "{text}");
+        assert!(text.contains("agenda       ctrl-alt-e     not given: keys.explain has it"), "{text}");
+        assert!(
+            describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 })
+                .contains("keys: ctrl-alt-f")
+        );
+        let none = Config::parse("[plugins.fake]\ncommand = [\"x\"]").expect("settings");
+        assert_eq!(keys_in_use(&none, "fake", &manifest()), "", "no keys: nothing said");
+        // As `ut plugin check NAME` prints it.
+        let folder = tempfile::tempdir().expect("a folder");
+        let settings = folder.path().join("config.toml");
+        std::fs::write(&settings, "[plugins.keyed]\ncommand = [\"keyed\"]\n").expect("a settings file");
+        let (code, out) = ran(&["check", "keyed"], &settings, &folder.path().join("data"));
+        assert_eq!(code.expect("checked"), 0);
+        assert!(out.contains("keys (with your settings)") && out.contains("ctrl-alt-f     opens it"), "{out}");
     }
 
     #[test]

@@ -19,15 +19,15 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 /// The source there is unless the person says otherwise.
-pub(crate) const DEFAULT: &str = "https://github.com/newdee/ut-plugins";
+pub const DEFAULT: &str = "https://github.com/newdee/ut-plugins";
 /// The sources, in the data directory: one address a line... as JSON.
 const SOURCES_FILE: &str = "plugin-sources.json";
 /// Where installed programs are kept, in the data directory.
-pub(crate) const PROGRAMS: &str = "plugin-programs";
+pub const PROGRAMS: &str = "plugin-programs";
 /// What an install leaves beside the program: where it came from, which version.
 const INSTALLED_FILE: &str = "installed.json";
 /// The version of `plugins.json` this UnifyTerm reads.
-pub(crate) const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 1;
 /// The most a list or a program may be, in bytes.
 const LIST_MOST: u64 = 4 * 1024 * 1024;
 const PROGRAM_MOST: u64 = 512 * 1024 * 1024;
@@ -37,56 +37,56 @@ const TIMEOUT: Duration = Duration::from_mins(5);
 /// A source's `plugins.json`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Catalog {
-    pub(crate) format: u32,
+pub struct Catalog {
+    pub format: u32,
     #[serde(default)]
-    pub(crate) plugins: Vec<Offered>,
+    pub plugins: Vec<Offered>,
 }
 
 /// A plugin a source offers.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Offered {
-    pub(crate) name: String,
-    pub(crate) title: String,
+pub struct Offered {
+    pub name: String,
+    pub title: String,
     #[serde(default)]
-    pub(crate) description: String,
-    pub(crate) version: String,
+    pub description: String,
+    pub version: String,
     #[serde(default)]
-    pub(crate) homepage: String,
+    pub homepage: String,
     /// Programs it needs on the PATH (`lark-cli`): said before it is installed.
     #[serde(default)]
-    pub(crate) needs: Vec<String>,
+    pub needs: Vec<String>,
     /// Its program for each system: `windows-x86_64`, `macos-aarch64`, `macos-x86_64`, `linux-x86_64`.
     #[serde(default)]
-    pub(crate) builds: BTreeMap<String, Build>,
+    pub builds: BTreeMap<String, Build>,
 }
 
 /// One system's program: where it is, and its sha256.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Build {
-    pub(crate) url: String,
-    pub(crate) sha256: String,
+pub struct Build {
+    pub url: String,
+    pub sha256: String,
 }
 
 /// What was installed from a source, beside the program.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Installed {
-    pub(crate) source: String,
-    pub(crate) version: String,
-    pub(crate) program: PathBuf,
+pub struct Installed {
+    pub source: String,
+    pub version: String,
+    pub program: PathBuf,
 }
 
 /// This system, as the builds name it.
-pub(crate) fn platform() -> String {
+pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// A source as it is written down: a GitHub repository as `https://github.com/OWNER/REPO` (also
 /// given as `OWNER/REPO`), else the address as it is.
-pub(crate) fn normal(source: &str) -> String {
+pub fn normal(source: &str) -> String {
     let source = source.trim().trim_end_matches('/');
     let repository = |text: &str| {
         let parts: Vec<&str> = text.split('/').collect();
@@ -103,7 +103,7 @@ pub(crate) fn normal(source: &str) -> String {
 }
 
 /// Where a source's list is: a repository's `plugins.json` on its default branch.
-pub(crate) fn list_address(source: &str) -> String {
+pub fn list_address(source: &str) -> String {
     match source.strip_prefix("https://github.com/") {
         Some(repository) if repository.split('/').count() == 2 => {
             format!("https://raw.githubusercontent.com/{repository}/HEAD/plugins.json")
@@ -139,7 +139,7 @@ fn fetch(address: &str, most: u64) -> Result<Vec<u8>> {
 }
 
 /// The list of `source`.
-pub(crate) fn catalog(source: &str) -> Result<Catalog> {
+pub fn catalog(source: &str) -> Result<Catalog> {
     let address = list_address(source);
     let bytes = fetch(&address, LIST_MOST)?;
     let catalog: Catalog =
@@ -152,7 +152,7 @@ pub(crate) fn catalog(source: &str) -> Result<Catalog> {
 
 /// The sources the person has (the default when none were written down). A file that cannot be
 /// read is said, not taken for the default: writing the default over it would lose what it named.
-pub(crate) fn sources(data: &Path) -> Result<Vec<String>> {
+pub fn sources(data: &Path) -> Result<Vec<String>> {
     let path = data.join(SOURCES_FILE);
     match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -163,7 +163,7 @@ pub(crate) fn sources(data: &Path) -> Result<Vec<String>> {
 }
 
 /// Writes the sources down.
-pub(crate) fn keep_sources(data: &Path, sources: &[String]) -> Result<()> {
+pub fn keep_sources(data: &Path, sources: &[String]) -> Result<()> {
     std::fs::create_dir_all(data).with_context(|| data.display().to_string())?;
     let path = data.join(SOURCES_FILE);
     std::fs::write(&path, serde_json::to_vec_pretty(sources)?).with_context(|| path.display().to_string())
@@ -172,7 +172,7 @@ pub(crate) fn keep_sources(data: &Path, sources: &[String]) -> Result<()> {
 /// Whether version `a` is later than `b`, as semver orders them: number by number (`0.10.0` after
 /// `0.9.7`), a part that is no number as text, build metadata (`+...`) left out, and a pre-release
 /// (`0.2.0-beta`) before its release.
-pub(crate) fn later(a: &str, b: &str) -> bool {
+pub fn later(a: &str, b: &str) -> bool {
     use std::cmp::Ordering;
     fn parts(text: &str) -> Vec<&str> {
         text.split('.').collect()
@@ -208,7 +208,7 @@ pub(crate) fn later(a: &str, b: &str) -> bool {
 }
 
 /// The plugin `name` in the sources, the first that has it, with its source.
-pub(crate) fn find(data: &Path, name: &str) -> Result<(String, Offered)> {
+pub fn find(data: &Path, name: &str) -> Result<(String, Offered)> {
     let mut said = Vec::new();
     for source in sources(data)? {
         match catalog(&source) {
@@ -234,7 +234,7 @@ fn file_name(url: &str, name: &str) -> String {
 
 /// Downloads `offered`'s program for this system into `plugin-programs/NAME/VERSION/` and checks its
 /// sha256. Gives the program; `record` writes down where it came from once the person took it.
-pub(crate) fn download(data: &Path, offered: &Offered) -> Result<PathBuf> {
+pub fn download(data: &Path, offered: &Offered) -> Result<PathBuf> {
     let here = platform();
     let Some(build) = offered.builds.get(&here) else {
         let built: Vec<&str> = offered.builds.keys().map(String::as_str).collect();
@@ -245,8 +245,8 @@ pub(crate) fn download(data: &Path, offered: &Offered) -> Result<PathBuf> {
             if built.is_empty() { "none".to_owned() } else { built.join(", ") }
         );
     };
-    if !unifyterm_plugin::manifest::is_name(&offered.name) {
-        bail!("the source names a plugin {:?}: {}", offered.name, unifyterm_config::PLUGIN_NAME_RULE);
+    if !crate::manifest::is_name(&offered.name) {
+        bail!("the source names a plugin {:?}: not small letters, digits and -", offered.name);
     }
     let version: String =
         offered.version.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.+".contains(*c)).collect();
@@ -279,19 +279,19 @@ pub(crate) fn download(data: &Path, offered: &Offered) -> Result<PathBuf> {
 }
 
 /// Writes down what is installed of `name`: once the person took it into the settings.
-pub(crate) fn record(data: &Path, name: &str, installed: &Installed) -> Result<()> {
+pub fn record(data: &Path, name: &str, installed: &Installed) -> Result<()> {
     let record = data.join(PROGRAMS).join(name).join(INSTALLED_FILE);
     std::fs::write(&record, serde_json::to_vec_pretty(installed)?).with_context(|| record.display().to_string())
 }
 
 /// What was installed of `name` from a source, if it was.
-pub(crate) fn installed(data: &Path, name: &str) -> Option<Installed> {
+pub fn installed(data: &Path, name: &str) -> Option<Installed> {
     let bytes = std::fs::read(data.join(PROGRAMS).join(name).join(INSTALLED_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 /// Takes away the versions of `name` other than the one `keep` is in.
-pub(crate) fn forget_other_versions(data: &Path, name: &str, keep: &Path) {
+pub fn forget_other_versions(data: &Path, name: &str, keep: &Path) {
     let Ok(entries) = std::fs::read_dir(data.join(PROGRAMS).join(name)) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -308,29 +308,39 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// A `file://` address of `path`.
+#[must_use]
+pub fn file_address(path: &Path) -> String {
+    let text = path.display().to_string().replace('\\', "/");
+    if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+}
+
+/// Writes a source in `folder` offering `name` at `version`, its program for this system the bytes
+/// given, and gives the address of its list (for tests, here and in the programs that install).
+pub fn write_test_source(folder: &Path, name: &str, version: &str, program: &[u8]) -> Result<String> {
+    let file = folder.join(format!("{name}-{version}.bin"));
+    std::fs::write(&file, program)?;
+    let catalog = serde_json::json!({"format": 1, "plugins": [{
+        "name": name, "title": "Pretend", "description": "a pretend plugin", "version": version,
+        "needs": ["lark-cli"],
+        "builds": {platform(): {"url": file_address(&file), "sha256": hex(&sha2::Sha256::digest(program))},
+                   "other-os": {"url": "https://example.com/x", "sha256": "00"}}
+    }]});
+    let list = folder.join("plugins.json");
+    std::fs::write(&list, serde_json::to_vec(&catalog)?)?;
+    Ok(file_address(&list))
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
-    /// A `file://` address of `path`.
-    pub(crate) fn address(path: &Path) -> String {
-        let text = path.display().to_string().replace('\\', "/");
-        if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+    fn address(path: &Path) -> String {
+        file_address(path)
     }
 
-    /// A source in `folder` offering `name` at `version`, its program for this system the bytes given.
-    pub(crate) fn source_with(folder: &Path, name: &str, version: &str, program: &[u8]) -> String {
-        let file = folder.join(format!("{name}-{version}.bin"));
-        std::fs::write(&file, program).expect("the program");
-        let catalog = serde_json::json!({"format": 1, "plugins": [{
-            "name": name, "title": "Pretend", "description": "a pretend plugin", "version": version,
-            "needs": ["lark-cli"],
-            "builds": {platform(): {"url": address(&file), "sha256": hex(&sha2::Sha256::digest(program))},
-                       "other-os": {"url": "https://example.com/x", "sha256": "00"}}
-        }]});
-        let list = folder.join("plugins.json");
-        std::fs::write(&list, serde_json::to_vec(&catalog).expect("written")).expect("the list");
-        address(&list)
+    fn source_with(folder: &Path, name: &str, version: &str, program: &[u8]) -> String {
+        write_test_source(folder, name, version, program).expect("a source")
     }
 
     #[test]

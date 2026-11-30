@@ -1,0 +1,776 @@
+//! The plugins' panel in the window (`docs/plan-plugins.md`, the plugins' panel): what it is
+//! shown ([`Workspace::panel_snapshot`]), what it asks done ([`Workspace::panel_event`]), and the
+//! keys of the plugins' views bound again when they change. What reaches the network or starts a
+//! program (the sources read, a plugin downloaded and greeted) is done in the background; what the
+//! settings file is told is done as `ut plugin` does it, and the file read again at once.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, anyhow};
+use gpui::{AppContext as _, Context, Entity, Window};
+use unifyterm_config::{Config, File, PluginFlag, ViewKey};
+use unifyterm_plugin::client::Looked;
+use unifyterm_plugin::host::Host;
+use unifyterm_plugin::source;
+use unifyterm_plugin::types::{InitializeParams, StartedFor};
+use unifyterm_secrets::Keeper;
+
+use crate::Workspace;
+use crate::plugin_panel::model::{
+    Ask, Asked, Catalog, Health, Installed, KeyMark, Mark, Offer, Origin, Place, Sheet, Snapshot, Target,
+};
+use crate::plugin_panel::{PanelEvent, PluginPanel};
+use crate::plugins::State;
+
+/// A plugin downloaded and greeted, waiting for the person's yes.
+#[derive(Debug, Clone)]
+pub(crate) struct Prepared {
+    name: String,
+    program: PathBuf,
+    source: String,
+    version: String,
+    /// The plugin's folder was made for this look: it goes when the install is not taken.
+    made_folder: Made,
+}
+
+/// Whether a plugin's folder was made for a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    Now,
+    Before,
+}
+
+fn health(state: &State) -> Health {
+    match state {
+        State::Up => Health::Up,
+        State::Starting => Health::Starting,
+        State::WithItsView => Health::NotStarted,
+        State::Elsewhere => Health::Elsewhere,
+        State::Down { why, .. } => Health::Down(why.clone()),
+    }
+}
+
+/// The lines of the question asked before a plugin is let in: what it offers that matters.
+fn asked_of(name: &str, looked: &Looked, needs: &[String]) -> Asked {
+    let m = &looked.manifest;
+    let mut lines = Vec::new();
+    let views: Vec<&str> = m.views.iter().map(|view| view.title.as_str()).collect();
+    lines.push(format!("Views: {}", if views.is_empty() { "none".to_owned() } else { views.join(", ") }));
+    for action in m.actions.iter().filter(|action| action.sends) {
+        let asks = action.confirm.clone().unwrap_or_default();
+        lines.push(format!("Sends: {} (asks \"{asks}\" each time)", action.title));
+    }
+    if !m.tools.is_empty() {
+        let sending = m.tools.iter().filter(|tool| tool.sends).count();
+        let text = if sending == 0 {
+            format!("Tools for agents: {} that read or draft", m.tools.len())
+        } else {
+            format!(
+                "Tools for agents: {} that read or draft, {sending} that send (given only with agents = \"send\")",
+                m.tools.len() - sending
+            )
+        };
+        lines.push(text);
+    }
+    if !needs.is_empty() {
+        lines.push(format!("Needs on your PATH: {}", needs.join(", ")));
+    }
+    if !looked.left_out.is_empty() {
+        lines.push(format!("Left out: {} things it gave (ut plugin check {name} names them)", looked.left_out.len()));
+    }
+    lines.push(format!("Said hello in {} ms", looked.millis));
+    Asked { name: name.to_owned(), title: m.title.clone(), version: m.version.clone(), lines }
+}
+
+/// Starts `command` as the plugin `name`, greets it, and ends it.
+fn look_at(name: &str, command: &[String], config: &Config, data: &Path) -> Result<(Looked, Made)> {
+    let folder = unifyterm_plugin::folder(data, name);
+    let made = if folder.exists() { Made::Before } else { Made::Now };
+    std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
+    let plugin = config.plugins.get(name).cloned().unwrap_or_default();
+    let params = InitializeParams {
+        started_for: StartedFor::Check,
+        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder.clone(), plugin.settings_json(), &plugin.proxy)
+    };
+    let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command);
+    match unifyterm_plugin::client::look(command, &params, Host::new(name, Some(secrets))) {
+        Ok(looked) => Ok((looked, made)),
+        Err(error) => {
+            if made == Made::Now {
+                let _ = std::fs::remove_dir_all(&folder);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Sources that could not be read, and why.
+type Unread = Vec<(String, String)>;
+
+/// Every source read: what each offers, and the ones that could not be read.
+fn read_sources(data: &Path) -> Result<(Vec<Offer>, Unread)> {
+    let mut offers = Vec::new();
+    let mut unread = Vec::new();
+    for kept in source::sources(data)? {
+        match source::catalog(&kept) {
+            Ok(catalog) => {
+                offers.extend(catalog.plugins.into_iter().map(|offered| Offer {
+                    source: kept.clone(),
+                    offered,
+                    installed: None,
+                }));
+            }
+            Err(error) => unread.push((kept, format!("{error:#}"))),
+        }
+    }
+    Ok((offers, unread))
+}
+
+impl Workspace {
+    /// `keys.plugins`, or the plugins' button: the panel shows (on its first page) and takes the
+    /// keys, or goes.
+    pub(crate) fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.panel_shown {
+            self.close_panel(window, cx);
+            return;
+        }
+        self.panel_shown = true;
+        let snapshot = self.panel_snapshot();
+        self.panel.update(cx, |panel, cx| {
+            panel.model.opened();
+            panel.use_snapshot(snapshot, cx);
+        });
+        window.focus(&self.panel.read(cx).focus);
+        cx.notify();
+    }
+
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.panel_shown = false;
+        self.keys_to_shown(window, cx);
+        cx.notify();
+    }
+
+    /// What there is, for the panel.
+    pub(crate) fn panel_snapshot(&self) -> Snapshot {
+        let config = &self.settings.config;
+        let shared = self.shared_view_keys();
+        let data = unifyterm_history::data_directory().ok();
+        let mut places = Vec::new();
+        if !config.mail.mailboxes().is_empty() {
+            places.push(Place {
+                target: Target::Mail,
+                icon: "✉".to_owned(),
+                accent: None,
+                title: "Mail".to_owned(),
+                view_title: String::new(),
+                keys: config.keys.mail.iter().map(|key| KeyMark { key: key.clone(), mark: Mark::Window }).collect(),
+                health: Health::Up,
+                unread: u32::try_from(self.mail.unread).unwrap_or(u32::MAX),
+            });
+        }
+        let catalog = self.catalog_with_installed();
+        let mut installed = Vec::new();
+        for one in self.plugins.shown() {
+            let Some(plugin) = config.plugins.get(&one.name) else { continue };
+            // The plugin's own `keys` open it: shown beside its first view, as the person's.
+            let own: Vec<KeyMark> =
+                plugin.keys.iter().map(|key| KeyMark { key: key.clone(), mark: Mark::Changed }).collect();
+            let mut views = Vec::new();
+            match &one.manifest {
+                Some(manifest) if !manifest.views.is_empty() => {
+                    for (at, view) in manifest.views.iter().enumerate() {
+                        let mut keys = if at == 0 { own.clone() } else { Vec::new() };
+                        keys.extend(KeyMark::of(&shared, &one.name, &view.id));
+                        let several = manifest.views.len() > 1;
+                        places.push(Place {
+                            target: Target::Plugin { name: one.name.clone(), view: Some(view.id.clone()) },
+                            icon: one.icon.clone(),
+                            accent: one.accent,
+                            title: one.title.clone(),
+                            view_title: if several { view.title.clone() } else { String::new() },
+                            keys: keys.clone(),
+                            health: health(&one.state),
+                            unread: one.unread_of(&view.id),
+                        });
+                        views.push((view.id.clone(), view.title.clone(), keys));
+                    }
+                }
+                _ => places.push(Place {
+                    target: Target::Plugin { name: one.name.clone(), view: None },
+                    icon: one.icon.clone(),
+                    accent: one.accent,
+                    title: one.title.clone(),
+                    view_title: String::new(),
+                    keys: own,
+                    health: health(&one.state),
+                    unread: one.unread(),
+                }),
+            }
+            let from_source = data.as_deref().and_then(|data| source::installed(data, &one.name));
+            let latest = match (&catalog, &from_source) {
+                (Catalog::Read { offers, .. }, Some(kept)) => offers
+                    .iter()
+                    .find(|offer| offer.offered.name == one.name && offer.source == kept.source)
+                    .filter(|offer| source::later(&offer.offered.version, &kept.version))
+                    .map(|offer| offer.offered.version.clone()),
+                _ => None,
+            };
+            installed.push(Installed {
+                name: one.name.clone(),
+                icon: one.icon.clone(),
+                accent: one.accent,
+                title: one.title.clone(),
+                version: one
+                    .manifest
+                    .as_ref()
+                    .map(|manifest| manifest.version.clone())
+                    .or(from_source.as_ref().map(|kept| kept.version.clone())),
+                origin: match from_source {
+                    Some(kept) => Origin::Source(kept.source),
+                    None => Origin::Program(plugin.command.join(" ")),
+                },
+                latest,
+                agents: plugin.agents,
+                background: plugin.background,
+                pinned: plugin.pinned,
+                views,
+                health: health(&one.state),
+            });
+        }
+        let sources = data.as_deref().and_then(|data| source::sources(data).ok()).unwrap_or_default();
+        Snapshot { places, installed, sources, catalog }
+    }
+
+    /// The catalog, each offer with the version installed of it.
+    fn catalog_with_installed(&self) -> Catalog {
+        let Catalog::Read { offers, unread } = &self.catalog else { return self.catalog.clone() };
+        let data = unifyterm_history::data_directory().ok();
+        let offers = offers
+            .iter()
+            .map(|offer| {
+                let installed = self.settings.config.plugins.contains_key(&offer.offered.name).then(|| {
+                    data.as_deref()
+                        .and_then(|data| source::installed(data, &offer.offered.name))
+                        .map(|kept| kept.version)
+                        .or_else(|| {
+                            self.plugins
+                                .one(&offer.offered.name)?
+                                .manifest
+                                .as_ref()
+                                .map(|manifest| manifest.version.clone())
+                        })
+                        .unwrap_or_else(|| "?".to_owned())
+                });
+                Offer { installed, ..offer.clone() }
+            })
+            .collect();
+        Catalog::Read { offers, unread: unread.clone() }
+    }
+
+    /// The panel is given what there is now, when it shows.
+    pub(crate) fn refresh_panel(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.panel_shown {
+            return;
+        }
+        let snapshot = self.panel_snapshot();
+        self.panel.update(cx, |panel, cx| panel.use_snapshot(snapshot, cx));
+    }
+
+    /// The keys of the plugins' views, with the plugins as they are now.
+    pub(crate) fn shared_view_keys(&self) -> Vec<ViewKey> {
+        self.settings
+            .config
+            .view_keys(&|name| self.plugins.one(name)?.manifest.as_ref().map(|manifest| manifest.views.clone()))
+    }
+
+    /// The window's keys bound again when the plugins' views' keys changed (a plugin said hello).
+    pub(crate) fn bind_view_keys_if_changed(&mut self, cx: &mut Context<'_, Self>) {
+        let shared = self.shared_view_keys();
+        if shared != self.view_keys_bound {
+            cx.clear_key_bindings();
+            cx.bind_keys(crate::window_bindings(&self.settings.config, &shared));
+            self.view_keys_bound = shared;
+        }
+    }
+
+    /// A plugin's view, from the panel or a view's key: shown (not hidden when it shows already),
+    /// at `view` when one is named.
+    pub(crate) fn open_plugin(
+        &mut self,
+        name: &str,
+        view: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let shown = self.plugin_view.as_ref().is_some_and(|one| one.shown && one.view.read(cx).name() == name);
+        if !shown {
+            self.show_plugin(name, window, cx);
+        }
+        if let (Some(view), Some(one)) = (view, &self.plugin_view) {
+            one.view.update(cx, |shown, cx| shown.open_view(view, cx));
+        }
+    }
+
+    /// A view's key: its view, or the terminal again when that view shows already.
+    pub(crate) fn plugin_key(
+        &mut self,
+        name: &str,
+        view: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(view) = view else {
+            self.show_plugin(name, window, cx);
+            return;
+        };
+        let same = self.plugin_view.as_ref().is_some_and(|one| {
+            let shown = one.view.read(cx);
+            one.shown && shown.name() == name && shown.shown_view().as_deref() == Some(view)
+        });
+        if same {
+            self.hide_plugin(window, cx);
+        } else {
+            self.open_plugin(name, Some(view), window, cx);
+        }
+    }
+
+    pub(crate) fn panel_event(
+        &mut self,
+        _: &Entity<PluginPanel>,
+        event: &PanelEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let PanelEvent::Ask(asked) = event;
+        match asked.clone() {
+            Ask::Nothing => {}
+            Ask::Close => self.close_panel(window, cx),
+            Ask::Open(target) => {
+                self.panel.update(cx, |panel, _| panel.model.remember(target.clone()));
+                self.panel_shown = false;
+                match target {
+                    Target::Mail => {
+                        if self.mail.shown {
+                            self.keys_to_shown(window, cx);
+                        } else {
+                            self.toggle_mail(window, cx);
+                        }
+                    }
+                    Target::Plugin { name, view } => self.open_plugin(&name, view.as_deref(), window, cx),
+                }
+            }
+            Ask::Pin(name) => self.change_settings(
+                &format!("{name}: "),
+                |file| {
+                    let on = file.toggle_plugin(&name, PluginFlag::Pinned)?;
+                    Ok(if on {
+                        "in the row of tabs now".to_owned()
+                    } else {
+                        "out of the row of tabs: in the panel".to_owned()
+                    })
+                },
+                cx,
+            ),
+            Ask::Background(name) => self.change_settings(
+                &format!("{name}: "),
+                |file| {
+                    let on = file.toggle_plugin(&name, PluginFlag::Background)?;
+                    Ok(if on {
+                        "starts with the window now".to_owned()
+                    } else {
+                        "starts when it is opened now".to_owned()
+                    })
+                },
+                cx,
+            ),
+            Ask::SetKeys { name, view, keys } => self.change_settings(
+                &format!("{name} › {view}: "),
+                |file| {
+                    file.set_view_keys(&name, &view, keys.as_deref())?;
+                    Ok(match keys.as_deref() {
+                        Some([]) => "no key now".to_owned(),
+                        Some(keys) => format!("{} now", keys.join(", ")),
+                        None => "the plugin's own key again".to_owned(),
+                    })
+                },
+                cx,
+            ),
+            Ask::Check(name) => self.check_plugin(name, cx),
+            Ask::PrepareUpdate(name) => self.prepare_update(name, cx),
+            Ask::PrepareInstall(offer) => self.prepare_install(offer, cx),
+            Ask::Install(_) | Ask::Update { .. } => self.take_prepared(window, cx),
+            Ask::Forget => self.forget_prepared(),
+            Ask::Remove(name) => self.remove_plugin(&name, cx),
+            Ask::AddSource(given) => self.add_source(&given, cx),
+            Ask::RemoveSource(given) => self.remove_source(&given, cx),
+            Ask::ReadCatalog => self.read_catalog(cx),
+        }
+        self.refresh_panel(cx);
+        cx.notify();
+    }
+
+    /// The settings file changed by `change`, saved and read again at once; what it says, or why
+    /// not, is said in the panel.
+    fn change_settings(
+        &mut self,
+        about: &str,
+        change: impl FnOnce(&mut File) -> Result<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let done = self.settings_path.clone().ok_or_else(|| anyhow!("no settings file")).and_then(|path| {
+            let mut file = File::open(&path)?;
+            let said = change(&mut file)?;
+            file.save()?;
+            Ok((said, Config::load(&path)?))
+        });
+        let said = match done {
+            Ok((said, config)) => {
+                self.use_settings(config, cx);
+                format!("{about}{said}")
+            }
+            Err(error) => format!("{about}{error:#}"),
+        };
+        self.panel.update(cx, |panel, cx| panel.say(said, cx));
+    }
+
+    fn say_in_panel(&self, text: String, cx: &mut Context<'_, Self>) {
+        self.panel.update(cx, |panel, cx| {
+            panel.busy(None, cx);
+            panel.say(text, cx);
+        });
+    }
+
+    fn busy(&self, text: String, cx: &mut Context<'_, Self>) {
+        self.panel.update(cx, |panel, cx| panel.busy(Some(text), cx));
+    }
+
+    fn read_catalog(&mut self, cx: &mut Context<'_, Self>) {
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        self.catalog = Catalog::Reading;
+        self.busy("Reading the sources…".to_owned(), cx);
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_spawn(async move { read_sources(&data) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match read {
+                    Ok((offers, unread)) => {
+                        this.catalog = Catalog::Read { offers, unread };
+                        this.panel.update(cx, |panel, cx| panel.busy(None, cx));
+                    }
+                    Err(error) => {
+                        this.catalog = Catalog::Read { offers: Vec::new(), unread: Vec::new() };
+                        this.say_in_panel(format!("{error:#}"), cx);
+                    }
+                }
+                this.refresh_panel(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn check_plugin(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        let (Ok(data), Some(plugin)) =
+            (unifyterm_history::data_directory(), self.settings.config.plugins.get(&name).cloned())
+        else {
+            return;
+        };
+        let config = self.settings.config.clone();
+        self.busy(format!("Greeting {name}…"), cx);
+        cx.spawn(async move |this, cx| {
+            let looked = cx
+                .background_spawn(async move {
+                    look_at(&name, &plugin.command, &config, &data).map(|(looked, _)| (name, looked))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let said = match looked {
+                    Ok((name, looked)) => {
+                        let left = if looked.left_out.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {} things left out", looked.left_out.len())
+                        };
+                        format!("{name} {} said hello in {} ms{left}", looked.manifest.version, looked.millis)
+                    }
+                    Err(error) => format!("{error:#}"),
+                };
+                this.say_in_panel(said, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn prepare_install(&mut self, offer: Offer, cx: &mut Context<'_, Self>) {
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let config = self.settings.config.clone();
+        self.busy(format!("Downloading {} {}, then greeting it…", offer.offered.title, offer.offered.version), cx);
+        cx.spawn(async move |this, cx| {
+            let ready = cx
+                .background_spawn(async move {
+                    let program = source::download(&data, &offer.offered)?;
+                    let command = [program.display().to_string()];
+                    match look_at(&offer.offered.name, &command, &config, &data) {
+                        Ok((looked, made)) => Ok((offer, program, looked, made)),
+                        Err(error) => {
+                            let _ = std::fs::remove_dir_all(data.join(source::PROGRAMS).join(&offer.offered.name));
+                            Err(error)
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match ready {
+                Ok((offer, program, looked, made)) => {
+                    let asked = asked_of(&offer.offered.name, &looked, &offer.offered.needs);
+                    this.prepared = Some(Prepared {
+                        name: offer.offered.name.clone(),
+                        program,
+                        source: offer.source.clone(),
+                        version: offer.offered.version.clone(),
+                        made_folder: made,
+                    });
+                    this.panel.update(cx, |panel, cx| {
+                        panel.busy(None, cx);
+                        panel.ask(Sheet::Install { offer, asked }, cx);
+                    });
+                }
+                Err(error) => this.say_in_panel(format!("{error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn prepare_update(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let Some(kept) = source::installed(&data, &name) else {
+            self.say_in_panel(format!("{name} was not installed from a source"), cx);
+            return;
+        };
+        let config = self.settings.config.clone();
+        self.busy(format!("Downloading the later {name}, then greeting it…"), cx);
+        cx.spawn(async move |this, cx| {
+            let ready = cx
+                .background_spawn(async move {
+                    let catalog = source::catalog(&kept.source)?;
+                    let offered = catalog
+                        .plugins
+                        .into_iter()
+                        .find(|offered| offered.name == name)
+                        .ok_or_else(|| anyhow!("{} no longer offers {name}", kept.source))?;
+                    if !source::later(&offered.version, &kept.version) {
+                        return Err(anyhow!("{name} {}: the latest", kept.version));
+                    }
+                    let program = source::download(&data, &offered)?;
+                    let command = [program.display().to_string()];
+                    let looked = look_at(&name, &command, &config, &data);
+                    let Ok((looked, _)) = looked else {
+                        if let Some(folder) = program.parent().filter(|folder| !kept.program.starts_with(folder)) {
+                            let _ = std::fs::remove_dir_all(folder);
+                        }
+                        return Err(looked.err().unwrap_or_else(|| anyhow!("no hello")));
+                    };
+                    Ok((name, kept, offered, program, looked))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match ready {
+                Ok((name, kept, offered, program, looked)) => {
+                    let asked = asked_of(&name, &looked, &offered.needs);
+                    this.prepared = Some(Prepared {
+                        name: name.clone(),
+                        program,
+                        source: kept.source.clone(),
+                        version: offered.version,
+                        made_folder: Made::Before,
+                    });
+                    this.panel.update(cx, |panel, cx| {
+                        panel.busy(None, cx);
+                        panel.ask(Sheet::Update { name, from: kept.version, asked }, cx);
+                    });
+                }
+                Err(error) => this.say_in_panel(format!("{error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The install or update the person said yes to: the program in the settings, written down
+    /// where it came from; for an update the version before goes.
+    fn take_prepared(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(prepared) = self.prepared.take() else { return };
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let was = source::installed(&data, &prepared.name).map(|kept| kept.version);
+        let command = [prepared.program.display().to_string()];
+        let name = prepared.name.clone();
+        self.change_settings(
+            &format!("{name}: "),
+            |file| {
+                file.set_plugin(&name, &command)?;
+                Ok(match &was {
+                    Some(was) => format!("{was} -> {}", prepared.version),
+                    None => format!("installed {}", prepared.version),
+                })
+            },
+            cx,
+        );
+        if self.settings.config.plugins.get(&name).is_some_and(|plugin| plugin.command == command) {
+            let record = source::Installed {
+                source: prepared.source.clone(),
+                version: prepared.version.clone(),
+                program: prepared.program.clone(),
+            };
+            if let Err(error) = source::record(&data, &name, &record) {
+                self.say_in_panel(format!("{name}: {error:#}"), cx);
+            }
+            source::forget_other_versions(&data, &name, &prepared.program);
+        } else {
+            self.prepared = Some(prepared);
+            self.forget_prepared();
+        }
+    }
+
+    /// What was downloaded for an install or update not taken goes.
+    fn forget_prepared(&mut self) {
+        let Some(prepared) = self.prepared.take() else { return };
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let in_use = source::installed(&data, &prepared.name).map(|kept| kept.program);
+        if let Some(folder) = prepared.program.parent()
+            && in_use.as_ref().is_none_or(|program| !program.starts_with(folder))
+        {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        if in_use.is_none() && !self.settings.config.plugins.contains_key(&prepared.name) {
+            let _ = std::fs::remove_dir_all(data.join(source::PROGRAMS).join(&prepared.name));
+            if prepared.made_folder == Made::Now {
+                let _ = std::fs::remove_dir_all(unifyterm_plugin::folder(&data, &prepared.name));
+            }
+        }
+    }
+
+    /// The plugin out of the settings (it stops), and what it keeps: its folder, its program from
+    /// a source, its secrets. As `ut plugin remove`.
+    fn remove_plugin(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        self.change_settings(
+            &format!("{name}: "),
+            |file| {
+                file.remove_plugin(name)?;
+                Ok("removed".to_owned())
+            },
+            cx,
+        );
+        if self.settings.config.plugins.contains_key(name) {
+            return;
+        }
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        for folder in [unifyterm_plugin::folder(&data, name), data.join(source::PROGRAMS).join(name)] {
+            if folder.exists()
+                && let Err(error) = std::fs::remove_dir_all(&folder)
+            {
+                log::warn!("plugins.{name}: {}: {error}", folder.display());
+            }
+        }
+        let secrets = data.join(unifyterm_secrets::FILE);
+        if secrets.exists()
+            && let Err(error) = Keeper::at(secrets, &self.settings.config.secrets.key_command)
+                .open()
+                .and_then(|secrets| secrets.forget_owner(&unifyterm_plugin::host::owner(name)))
+        {
+            self.say_in_panel(format!("{name}: removed; its secrets stay: {error:#}"), cx);
+        }
+    }
+
+    fn add_source(&mut self, given: &str, cx: &mut Context<'_, Self>) {
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let given = source::normal(given);
+        self.busy(format!("Reading {given}…"), cx);
+        cx.spawn(async move |this, cx| {
+            let added = cx
+                .background_spawn(async move {
+                    let mut kept = source::sources(&data)?;
+                    if kept.contains(&given) {
+                        return Ok(format!("{given} is a source already"));
+                    }
+                    let catalog = source::catalog(&given)?;
+                    kept.push(given.clone());
+                    source::keep_sources(&data, &kept)?;
+                    Ok::<_, anyhow::Error>(format!("added the source {given} ({} plugins)", catalog.plugins.len()))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let said = added.unwrap_or_else(|error| format!("{error:#}"));
+                this.say_in_panel(said, cx);
+                this.read_catalog(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn remove_source(&mut self, given: &str, cx: &mut Context<'_, Self>) {
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let done = source::sources(&data).and_then(|mut kept| {
+            kept.retain(|one| one != given);
+            source::keep_sources(&data, &kept)
+        });
+        let said = match done {
+            Ok(()) => format!("took away the source {given}"),
+            Err(error) => format!("{error:#}"),
+        };
+        self.say_in_panel(said, cx);
+        self.read_catalog(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn looked(json: serde_json::Value) -> Looked {
+        let manifest: unifyterm_plugin::manifest::Manifest = serde_json::from_value(json).expect("a manifest");
+        Looked { manifest, left_out: vec!["one".into()], said: vec![], millis: 12 }
+    }
+
+    #[test]
+    fn the_question_before_a_plugin_is_let_in_says_what_matters() {
+        let looked = looked(serde_json::json!({
+            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.2.1",
+            "views": [{"id": "chats", "kind": "inbox", "title": "Chats"}],
+            "actions": [{"id": "reply", "title": "Reply", "on": "thread", "sends": true, "confirm": "Send it?"}],
+            "tools": [{"name": "read", "title": "Read"}, {"name": "send", "title": "Send", "sends": true}]
+        }));
+        let asked = asked_of("feishu", &looked, &["lark-cli".to_owned()]);
+        assert_eq!((asked.title.as_str(), asked.version.as_str()), ("Feishu", "0.2.1"));
+        assert_eq!(
+            asked.lines,
+            [
+                "Views: Chats",
+                "Sends: Reply (asks \"Send it?\" each time)",
+                "Tools for agents: 1 that read or draft, 1 that send (given only with agents = \"send\")",
+                "Needs on your PATH: lark-cli",
+                "Left out: 1 things it gave (ut plugin check feishu names them)",
+                "Said hello in 12 ms",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plugin_s_state_is_said_as_the_panel_says_it() {
+        assert_eq!(health(&State::Up), Health::Up);
+        assert_eq!(health(&State::WithItsView), Health::NotStarted);
+        assert_eq!(health(&State::Elsewhere), Health::Elsewhere);
+        let down = State::Down { why: "gone".into(), again_at: std::time::Instant::now() };
+        assert_eq!(health(&down), Health::Down("gone".into()));
+    }
+
+    #[test]
+    fn the_sources_are_read_and_one_that_cannot_be_is_said() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let data = folder.path().join("data");
+        let list = source::write_test_source(folder.path(), "pretend", "0.1.0", b"program").expect("a source");
+        let gone = source::file_address(&folder.path().join("gone.json"));
+        source::keep_sources(&data, &[list.clone(), gone.clone()]).expect("kept");
+        let (offers, unread) = read_sources(&data).expect("read");
+        assert_eq!(
+            offers.iter().map(|offer| (offer.offered.name.as_str(), offer.source.as_str())).collect::<Vec<_>>(),
+            [("pretend", list.as_str())]
+        );
+        assert_eq!(unread.len(), 1);
+        assert_eq!(unread[0].0, gone);
+    }
+}

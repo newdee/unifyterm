@@ -20,10 +20,12 @@ pub mod providers;
 pub mod shell;
 pub mod themes;
 
-pub use edit::{File, default_of};
+pub use edit::{File, PluginFlag, default_of};
+mod view_keys;
 pub use keys::{Applies, KEYS, Key, Kind, key};
 pub use prompt::PromptConfig;
 pub use unifyterm_plugin::manifest::Agents;
+pub use view_keys::{KeyFrom, ViewKey};
 
 const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
 const LINE_HEIGHTS: std::ops::RangeInclusive<f32> = 1.0..=2.0;
@@ -172,7 +174,7 @@ pub struct WindowConfig {
 /// macOS. Ctrl-Shift on Windows and Linux, where Ctrl alone belongs to the
 /// program in the terminal; Cmd on macOS. Full screen: F11 and Alt-Enter as
 /// in Windows Terminal; Cmd-Enter and Ctrl-Cmd-F, the Mac's own key.
-pub const DEFAULT_KEYS: [(&str, &[&str], &[&str]); 14] = [
+pub const DEFAULT_KEYS: [(&str, &[&str], &[&str]); 15] = [
     ("new_tab", &["ctrl-shift-t"], &["cmd-t"]),
     ("close_tab", &["ctrl-shift-w"], &["cmd-w"]),
     ("next_tab", &["ctrl-tab"], &["ctrl-tab"]),
@@ -189,6 +191,8 @@ pub const DEFAULT_KEYS: [(&str, &[&str], &[&str]); 14] = [
     // Adding a mailbox is seldom done: a key no program is likely to want.
     ("mail_add", &["ctrl-alt-shift-m"], &["alt-cmd-shift-m"]),
     ("side", &["ctrl-shift-k"], &["cmd-shift-k"]),
+    // As the command palette of Windows Terminal and of editors: a list to choose from.
+    ("plugins", &["ctrl-shift-p"], &["cmd-shift-p"]),
 ];
 
 /// The keys of the window's own commands: each a list, so that a command
@@ -217,6 +221,8 @@ pub struct KeysConfig {
     pub mail_add: Vec<String>,
     /// The plugins' column at the terminal's right: shown and gone to, or hidden.
     pub side: Vec<String>,
+    /// The plugins' panel: every view to open, the plugins installed, those to install.
+    pub plugins: Vec<String>,
 }
 
 impl Default for KeysConfig {
@@ -242,6 +248,7 @@ impl Default for KeysConfig {
             mail: of("mail"),
             mail_add: of("mail_add"),
             side: of("side"),
+            plugins: of("plugins"),
         }
     }
 }
@@ -249,7 +256,7 @@ impl Default for KeysConfig {
 impl KeysConfig {
     /// Every command with its keys, by its name in `[keys]`, in the file's order.
     #[must_use]
-    pub fn all(&self) -> [(&'static str, &Vec<String>); 14] {
+    pub fn all(&self) -> [(&'static str, &Vec<String>); 15] {
         [
             ("new_tab", &self.new_tab),
             ("close_tab", &self.close_tab),
@@ -265,11 +272,12 @@ impl KeysConfig {
             ("mail", &self.mail),
             ("mail_add", &self.mail_add),
             ("side", &self.side),
+            ("plugins", &self.plugins),
         ]
     }
 
     /// Every command with its keys, to change them.
-    fn all_mut(&mut self) -> [(&'static str, &mut Vec<String>); 14] {
+    fn all_mut(&mut self) -> [(&'static str, &mut Vec<String>); 15] {
         [
             ("new_tab", &mut self.new_tab),
             ("close_tab", &mut self.close_tab),
@@ -285,6 +293,7 @@ impl KeysConfig {
             ("mail", &mut self.mail),
             ("mail_add", &mut self.mail_add),
             ("side", &mut self.side),
+            ("plugins", &mut self.plugins),
         ]
     }
 
@@ -642,6 +651,11 @@ pub struct Plugin {
     pub background: bool,
     /// The keys that show its view.
     pub keys: Vec<String>,
+    /// `[plugins.NAME.view_keys]`: the keys of its views, by the view's id, in place of the ones
+    /// the plugin gives them (`[]`: none).
+    pub view_keys: std::collections::BTreeMap<String, Vec<String>>,
+    /// Its own button in the row of tabs; without it, it is in the plugins' panel only.
+    pub pinned: bool,
     /// A program run for each new thing it tells of, as `mail.on_new`.
     pub on_new: Vec<String>,
     /// `socks5://host:port` or `http://host:port`: given to the plugin (`proxy` in its hello), for
@@ -1046,7 +1060,13 @@ impl Config {
         let plugin_keys: Vec<(String, String)> = config
             .plugins
             .iter()
-            .flat_map(|(name, plugin)| plugin.keys.iter().map(move |key| (format!("plugins.{name}.keys"), key.clone())))
+            .flat_map(|(name, plugin)| {
+                let keys = plugin.keys.iter().map(move |key| (format!("plugins.{name}.keys"), key.clone()));
+                let views = plugin.view_keys.iter().flat_map(move |(view, keys)| {
+                    keys.iter().map(move |key| (format!("plugins.{name}.view_keys.{view}"), key.clone()))
+                });
+                keys.chain(views)
+            })
             .collect();
         config.keys_given_way = config.keys.give_way(&written, &plugin_keys);
         if !FONT_SIZES.contains(&config.font.size) {
@@ -1146,17 +1166,19 @@ impl Config {
                     AGENTS_MOST.end()
                 );
             }
-            let owner = format!("plugins.{name}.keys");
-            for key in &plugin.keys {
-                match chord::chord(key) {
-                    Ok(kept) if kept == *key => {}
-                    Ok(kept) => bail!("{owner} has \"{key}\": write it \"{kept}\""),
-                    Err(why) => bail!("{owner} has \"{key}\": {why}"),
+            let views = plugin.view_keys.iter().map(|(view, keys)| (format!("plugins.{name}.view_keys.{view}"), keys));
+            for (owner, keys) in std::iter::once((format!("plugins.{name}.keys"), &plugin.keys)).chain(views) {
+                for key in keys {
+                    match chord::chord(key) {
+                        Ok(kept) if kept == *key => {}
+                        Ok(kept) => bail!("{owner} has \"{key}\": write it \"{kept}\""),
+                        Err(why) => bail!("{owner} has \"{key}\": {why}"),
+                    }
+                    if let Some((other, _)) = taken.iter().find(|(_, held)| *held == key.as_str()) {
+                        bail!("{other} and {owner} both have \"{key}\": a key does one thing");
+                    }
+                    taken.push((owner.clone(), key));
                 }
-                if let Some((other, _)) = taken.iter().find(|(_, held)| *held == key.as_str()) {
-                    bail!("{other} and {owner} both have \"{key}\": a key does one thing");
-                }
-                taken.push((owner.clone(), key));
             }
         }
         Ok(())
@@ -1325,6 +1347,33 @@ mod tests {
         let config = Config::parse(&taking).expect("the default gives way");
         assert!(!config.keys.agents.contains(&default));
         assert!(config.keys_given_way[0].contains("is plugins.feishu.keys's"), "{:?}", config.keys_given_way);
+        // A view's keys in the settings: in their one form, and no one else's.
+        let views =
+            "[plugins.a]\ncommand = [\"x\"]\npinned = true\n[plugins.a.view_keys]\nchats = [\"f8\"]\nagenda = []";
+        let config = Config::parse(views).expect("a view's keys, and none for another");
+        assert_eq!((config.plugins["a"].view_keys.len(), config.plugins["a"].pinned), (2, true));
+        let unkept = "[plugins.a]\ncommand = [\"x\"]\n[plugins.a.view_keys]\nchats = [\"Ctrl-Alt-F\"]";
+        assert!(
+            refused(unkept).contains("plugins.a.view_keys.chats has \"Ctrl-Alt-F\": write it \"ctrl-alt-f\""),
+            "{}",
+            refused(unkept)
+        );
+        let taken = "[plugins.a]\ncommand = [\"x\"]\nkeys = [\"f8\"]\n[plugins.b]\ncommand = [\"y\"]\n[plugins.b.view_keys]\nchats = [\"f8\"]";
+        assert!(
+            refused(taken).contains("plugins.a.keys and plugins.b.view_keys.chats both have"),
+            "{}",
+            refused(taken)
+        );
+        // The panel's default key gives way to a view's key the person wrote.
+        let panel = KeysConfig::default().plugins[0].clone();
+        let config =
+            Config::parse(&format!("[plugins.a]\ncommand = [\"x\"]\n[plugins.a.view_keys]\nchats = [\"{panel}\"]"))
+                .expect("gives way");
+        assert!(
+            config.keys.plugins.is_empty() && config.keys_given_way[0].contains("plugins.a.view_keys.chats"),
+            "{:?}",
+            config.keys_given_way
+        );
     }
 
     #[test]
