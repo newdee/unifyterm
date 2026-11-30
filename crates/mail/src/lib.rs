@@ -25,7 +25,7 @@ pub use message::{Address, Attachment, Parsed};
 pub use net::{Credential, Failure, NewMail};
 pub use store::{Added, Contact, Draft, Filter, Incoming, Mail, Status, Store, Summary, Thread};
 pub use sync::{Lock, Plan, Stopper};
-use unifyterm_config::{MailConfig, MailboxSettings};
+use unifyterm_config::{MailConfig, MailboxSettings, SecretsConfig};
 
 /// The mailbox's file in UnifyTerm's data directory.
 pub fn default_path() -> Result<PathBuf> {
@@ -43,8 +43,8 @@ pub fn open(settings: &MailConfig) -> Result<Store> {
     Ok(store)
 }
 
-/// The plan of one mailbox.
-pub fn plan(mailbox: &MailboxSettings, settings: &MailConfig) -> Result<Plan> {
+/// The plan of one mailbox; its password or sign-in is kept in the secrets `secrets` says.
+pub fn plan(mailbox: &MailboxSettings, settings: &MailConfig, secrets: &SecretsConfig) -> Result<Plan> {
     let account =
         Account::new(&mailbox.address, &mailbox.imap, &mailbox.smtp, &mailbox.login, &mailbox.proxy, mailbox.auth)?;
     Ok(Plan {
@@ -52,6 +52,7 @@ pub fn plan(mailbox: &MailboxSettings, settings: &MailConfig) -> Result<Plan> {
         account,
         password_command: mailbox.password_command.clone(),
         provider: oauth::Provider::microsoft(&settings.oauth_client_id),
+        secrets: unifyterm_secrets::Keeper::new(&secrets.key_command)?,
         store: default_path()?,
         days: mailbox.days,
         wait: sync::WAIT,
@@ -61,12 +62,12 @@ pub fn plan(mailbox: &MailboxSettings, settings: &MailConfig) -> Result<Plan> {
 
 /// Every mailbox the settings name, with its plan or why it has none (servers not known, a
 /// proxy that cannot be read): one that cannot be synced does not keep the others from it.
-pub fn plans(settings: &MailConfig) -> Vec<(MailboxSettings, Result<Plan>)> {
+pub fn plans(settings: &MailConfig, secrets: &SecretsConfig) -> Vec<(MailboxSettings, Result<Plan>)> {
     settings
         .mailboxes()
         .into_iter()
         .map(|mailbox| {
-            let plan = plan(&mailbox, settings);
+            let plan = plan(&mailbox, settings, secrets);
             (mailbox, plan)
         })
         .collect()
@@ -127,19 +128,20 @@ pub fn check(account: &Account, credential: &Credential, told: &mut dyn FnMut(St
     true
 }
 
-/// Keeps what lets the mailbox in: the password in the keychain, or the sign-in's tokens.
-pub fn keep_credential(account: &Account, credential: &Credential, tokens: Option<&oauth::Tokens>) -> Result<()> {
+/// Keeps what lets the mailbox of `plan` in: the password, or the sign-in's tokens, in the secrets.
+pub fn keep_credential(plan: &Plan, credential: &Credential, tokens: Option<&oauth::Tokens>) -> Result<()> {
     match (credential, tokens) {
-        (Credential::Password(password), _) => secret::keep(&account.login, password),
-        (Credential::Token(_), Some(tokens)) => oauth::remember(&account.login, tokens),
+        (Credential::Password(password), _) => secret::keep(&plan.account.login, password, &plan.secrets),
+        (Credential::Token(_), Some(tokens)) => oauth::remember(&plan.account.login, tokens, &plan.secrets),
         (Credential::Token(_), None) => Ok(()),
     }
 }
 
 /// Takes away what lets the mailbox in: a kept password and a kept sign-in.
-pub fn forget_credential(login: &str) -> Result<()> {
-    secret::forget(login)?;
-    oauth::forget(login)
+pub fn forget_credential(login: &str, secrets: &SecretsConfig) -> Result<()> {
+    let keeper = unifyterm_secrets::Keeper::new(&secrets.key_command)?;
+    secret::forget(login, &keeper)?;
+    oauth::forget(login, &keeper)
 }
 
 /// Who wrote a draft by hand: the person, not an agent.

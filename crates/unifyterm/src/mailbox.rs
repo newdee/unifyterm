@@ -24,7 +24,7 @@ use gpui::{
     App, Bounds, Context, EntityInputHandler, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
     Pixels, Point, ScrollHandle, SharedString, UTF16Selection, Window, anchored, deferred, div, prelude::*, px,
 };
-use unifyterm_config::{MailConfig, MailboxSettings};
+use unifyterm_config::{Config, MailboxSettings};
 use unifyterm_mail::{Filter, Plan, Status, Stopper, Store, Summary, Thread, message};
 
 use form::Form;
@@ -153,8 +153,8 @@ enum Tone {
 impl EventEmitter<MailEvent> for MailView {}
 
 /// The mailboxes of the settings, each with its plan or why it has none, in words for the view.
-fn plans_of(settings: &MailConfig) -> Vec<(MailboxSettings, Result<Plan, String>)> {
-    unifyterm_mail::plans(settings)
+fn plans_of(config: &Config) -> Vec<(MailboxSettings, Result<Plan, String>)> {
+    unifyterm_mail::plans(&config.mail, &config.secrets)
         .into_iter()
         .map(|(mailbox, plan)| (mailbox, plan.map_err(|error| format!("{error:#}"))))
         .collect()
@@ -162,7 +162,7 @@ fn plans_of(settings: &MailConfig) -> Vec<(MailboxSettings, Result<Plan, String>
 
 impl MailView {
     pub(crate) fn new(settings: Arc<Settings>, settings_path: Option<PathBuf>, cx: &mut Context<'_, Self>) -> Self {
-        let plans = plans_of(&settings.config.mail);
+        let plans = plans_of(&settings.config);
         let mut view = Self {
             focus: cx.focus_handle(),
             settings,
@@ -198,8 +198,9 @@ impl MailView {
 
     /// New settings: the colors, and the mailboxes when they changed.
     pub(crate) fn use_settings(&mut self, settings: Arc<Settings>, cx: &mut Context<'_, Self>) {
-        if settings.config.mail != self.settings.config.mail {
-            self.plans = plans_of(&settings.config.mail);
+        if settings.config.mail != self.settings.config.mail || settings.config.secrets != self.settings.config.secrets
+        {
+            self.plans = plans_of(&settings.config);
             self.store = None;
             self.version = -1;
             // A mailbox shown that is gone: all of them again.
@@ -1069,6 +1070,7 @@ impl MailView {
         else {
             return;
         };
+        let secrets = self.settings.config.secrets.clone();
         cx.spawn(async move |this, cx| {
             let removed = cx
                 .background_spawn(async move {
@@ -1076,7 +1078,7 @@ impl MailView {
                     file.remove_mailbox(&mailbox.name)?;
                     file.save()?;
                     let login = if mailbox.login.trim().is_empty() { &mailbox.address } else { mailbox.login.trim() };
-                    unifyterm_mail::forget_credential(login)?;
+                    unifyterm_mail::forget_credential(login, &secrets)?;
                     let store = unifyterm_mail::default_path()?;
                     if store.exists() {
                         Store::open(&store)?.forget_account(&mailbox.address)?;
@@ -1151,8 +1153,9 @@ impl Render for MailView {
 }
 
 /// Starts a sync for each mailbox the settings name that can be synced.
-pub(crate) fn start_syncs(settings: &MailConfig) -> Vec<Arc<Stopper>> {
-    unifyterm_mail::plans(settings)
+pub(crate) fn start_syncs(config: &Config) -> Vec<Arc<Stopper>> {
+    let settings = &config.mail;
+    unifyterm_mail::plans(settings, &config.secrets)
         .into_iter()
         .filter_map(|(mailbox, plan)| match plan {
             Ok(plan) => Some(start_sync(plan, settings.on_new.clone())),

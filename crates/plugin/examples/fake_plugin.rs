@@ -1,5 +1,8 @@
 //! A pretend plugin, for tests and for trying UnifyTerm's side by hand (as `fake_mailbox` is for
 //! the mail): one inbox view of three chats, a reply that asks first, and nothing real behind it.
+//! Its "Sign in" (`L`) keeps a pretend token with UnifyTerm (`secret/set`) and asks it to open a
+//! sign-in page (`host/open`); "Who am I" (`W`) reads the token back (`secret/get`), "Sign out"
+//! (`O`) takes it away (`secret/delete`).
 //! It can be told to go wrong, to see how UnifyTerm takes it:
 //!
 //!   `fake_plugin [OPTION...]`, each of these:
@@ -96,6 +99,9 @@ fn manifest(asked: &Asked) -> Value {
                "confirm": "Send this reply?", "input": "compose"}),
         json!({"id": "read", "title": "Mark read", "key": "U", "on": "item"}),
         json!({"id": "jump", "title": "Go to the mention", "key": "J", "on": "item", "views": ["chats"]}),
+        json!({"id": "login", "title": "Sign in", "key": "L", "on": "view"}),
+        json!({"id": "whoami", "title": "Who am I", "key": "W", "on": "view"}),
+        json!({"id": "logout", "title": "Sign out", "key": "O", "on": "view"}),
     ];
     if asked.is(Wrong::Sloppy) {
         actions.push(json!({"id": "send-now", "title": "Send now", "on": "thread", "sends": true}));
@@ -111,7 +117,48 @@ fn manifest(asked: &Asked) -> Value {
     })
 }
 
-fn answer(method: &str, params: &Value, asked: &Asked, data_dir: &Mutex<String>) -> Result<Value, (i64, String)> {
+/// What it reads: UnifyTerm's lines.
+type Lines<'a> = dyn Iterator<Item = std::io::Result<String>> + 'a;
+
+/// Asks UnifyTerm `method` and waits for its answer (UnifyTerm answers while it waits for ours).
+fn ask_host(
+    out: &Mutex<std::io::Stdout>,
+    lines: &mut Lines<'_>,
+    method: &str,
+    params: &Value,
+) -> Result<Value, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        .map_err(|error| error.to_string())?;
+    send(out, &line);
+    while let Some(Ok(line)) = lines.next() {
+        if let Ok(Incoming::Response { id: answered, outcome }) = wire::decode(&line)
+            && answered == id
+        {
+            return outcome.map_err(|error| format!("{} ({})", error.message, error.code));
+        }
+    }
+    Err("UnifyTerm closed".into())
+}
+
+/// The note of an ask of UnifyTerm: what came of it, or why nothing did.
+fn said(outcome: Result<Value, String>) -> String {
+    match outcome {
+        Ok(Value::Null) => "done".into(),
+        Ok(value) => value.to_string(),
+        Err(why) => format!("refused: {why}"),
+    }
+}
+
+fn answer(
+    method: &str,
+    params: &Value,
+    asked: &Asked,
+    data_dir: &Mutex<String>,
+    host: (&Mutex<std::io::Stdout>, &mut Lines<'_>),
+) -> Result<Value, (i64, String)> {
+    let (out, lines) = host;
     match method {
         "initialize" => {
             if let Some(dir) = params.get("dataDir").and_then(Value::as_str) {
@@ -157,6 +204,26 @@ fn answer(method: &str, params: &Value, asked: &Asked, data_dir: &Mutex<String>)
             }
             Some("read") => Ok(json!({"note": "read"})),
             Some("jump") => Ok(json!({"note": "there", "open": {"view": "mentions", "item": "m1"}})),
+            Some("login") => {
+                let kept = said(ask_host(out, lines, "secret/set", &json!({"name": "token", "value": "fake-token-1"})));
+                let opened =
+                    said(ask_host(out, lines, "host/open", &json!({"url": "https://example.com/fake-sign-in"})));
+                Ok(json!({"note": format!("token kept: {kept}; sign-in page: {opened}")}))
+            }
+            Some("whoami") => {
+                let got = ask_host(out, lines, "secret/get", &json!({"name": "token"}));
+                let note = match got {
+                    Ok(value) => match value.get("value").and_then(Value::as_str) {
+                        Some(token) => format!("signed in with {token}"),
+                        None => "not signed in".to_owned(),
+                    },
+                    Err(why) => format!("refused: {why}"),
+                };
+                Ok(json!({"note": note}))
+            }
+            Some("logout") => Ok(
+                json!({"note": format!("signed out: {}", said(ask_host(out, lines, "secret/delete", &json!({"name": "token"}))))}),
+            ),
             other => Err((wire::INVALID_PARAMS, format!("no action {other:?}"))),
         },
         "shutdown" => Ok(Value::Null),
@@ -197,7 +264,9 @@ fn main() {
         });
     }
     let mut answered = 0;
-    for line in std::io::stdin().lock().lines() {
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    while let Some(line) = lines.next() {
         let Ok(line) = line else { break };
         let Ok(Incoming::Request { id, method, params }) = wire::decode(&line) else { continue };
         if let Some(slow) = asked.slow {
@@ -215,7 +284,7 @@ fn main() {
                 ),
             );
         }
-        let reply = match answer(&method, &params, &asked, &data_dir) {
+        let reply = match answer(&method, &params, &asked, &data_dir, (&out, &mut lines)) {
             Ok(result) => wire::response(&id, &result),
             Err((code, message)) => wire::error_response(&id, code, &message),
         };

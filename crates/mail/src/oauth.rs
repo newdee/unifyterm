@@ -1,7 +1,8 @@
 //! Signing in with `OAuth2`, as Microsoft's mail wants: the device code flow (RFC 8628). UnifyTerm
 //! asks for a short code, the person enters it in a browser and signs in there, and UnifyTerm is
 //! given tokens: an access token that lasts about an hour, and a refresh token that gets new ones.
-//! The refresh token is kept in the system's keychain; no password is ever seen here.
+//! The refresh token is kept in UnifyTerm's secrets (moved there from the keychain, where it was
+//! kept before 0.11, the first time it is read); no password is ever seen here.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -10,7 +11,10 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
+use unifyterm_secrets::{Keeper, Secrets};
+
 use crate::account::Proxy;
+use crate::secret::Before;
 
 /// UnifyTerm's application at Microsoft: a public client (no secret), allowed the device code
 /// flow, for work and personal accounts (Microsoft Entra: any organization's directory and
@@ -22,10 +26,10 @@ pub const AUTHORITY: &str = "https://login.microsoftonline.com/common/oauth2/v2.
 /// IMAP and SMTP at Outlook, and a refresh token.
 const SCOPES: &str =
     "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
-/// The keychain's name for the refresh tokens; the login is the entry's user.
+/// The secrets' owner of the refresh tokens; the login is the name.
+const OWNER: &str = "mail-oauth";
+/// The keychain's name for the refresh tokens kept before the secrets; the login is the entry's user.
 const SERVICE: &str = "unifyterm-mail-oauth";
-/// A token is longer than some keychains take in one entry (Windows': 2560 bytes): kept in pieces.
-const PIECE: usize = 1000;
 /// A token this close to its end is not used: one is got anew.
 const EARLY_MS: i64 = 120_000;
 /// How long one request to Microsoft may take.
@@ -220,7 +224,13 @@ static ACCESS: Mutex<Option<HashMap<String, (String, i64)>>> = Mutex::new(None);
 
 /// An access token for `login`: the one got before while it lasts, else one from the kept refresh
 /// token (the new refresh token is kept in its place).
-pub fn access_token(login: &str, provider: &Provider, proxy: Option<&Proxy>, now_ms: i64) -> Result<String, Refusal> {
+pub fn access_token(
+    login: &str,
+    provider: &Provider,
+    proxy: Option<&Proxy>,
+    now_ms: i64,
+    keeper: &Keeper,
+) -> Result<String, Refusal> {
     {
         let cache = ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((token, until)) = cache.as_ref().and_then(|cache| cache.get(login))
@@ -229,76 +239,91 @@ pub fn access_token(login: &str, provider: &Provider, proxy: Option<&Proxy>, now
             return Ok(token.clone());
         }
     }
-    let kept = kept(login).map_err(Refusal::Other)?.ok_or_else(|| {
+    let secrets = keeper.open().map_err(Refusal::Other)?;
+    let kept = crate::secret::kept(&secrets, OWNER, login, &Pieces).map_err(Refusal::Other)?.ok_or_else(|| {
         Refusal::SignInAgain(format!("{login} has not signed in: run ut mail login, or sign in from the mail view"))
     })?;
     let fresh = refresh(provider, proxy, &kept, now_ms)?;
-    remember(login, &fresh).map_err(Refusal::Other)?;
+    remembered(login, &fresh, &secrets).map_err(Refusal::Other)?;
     Ok(fresh.access)
 }
 
-/// Keeps what a sign-in gave: the refresh token in the keychain, the access token for this process.
-pub fn remember(login: &str, tokens: &Tokens) -> Result<()> {
-    if let Some(refresh) = &tokens.refresh {
-        keep(login, refresh)?;
+/// Keeps what a sign-in gave: the refresh token in the secrets, the access token for this process.
+pub fn remember(login: &str, tokens: &Tokens, keeper: &Keeper) -> Result<()> {
+    if tokens.refresh.is_some() {
+        return remembered(login, tokens, &keeper.open()?);
     }
+    remembered_here(login, tokens);
+    Ok(())
+}
+
+fn remembered(login: &str, tokens: &Tokens, secrets: &Secrets) -> Result<()> {
+    if let Some(refresh) = &tokens.refresh {
+        secrets.set(OWNER, login, refresh)?;
+        // One kept before is no longer the one used.
+        if let Err(error) = Pieces.delete(login) {
+            log::warn!("secrets: {login}'s old sign-in stays in the keychain: {error:#}");
+        }
+    }
+    remembered_here(login, tokens);
+    Ok(())
+}
+
+/// The access token, for this process.
+fn remembered_here(login: &str, tokens: &Tokens) {
     ACCESS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_with(HashMap::new)
         .insert(login.to_owned(), (tokens.access.clone(), tokens.expires_at_ms));
-    Ok(())
 }
 
 fn entry(user: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, user).context("the keychain")
 }
 
-/// The refresh token kept for `login`: the count of pieces under `login`, the pieces under `login#n`.
-fn kept(login: &str) -> Result<Option<String>> {
-    let count = match entry(login)?.get_password() {
-        Ok(count) => count,
-        Err(keyring::Error::NoEntry) => return Ok(None),
-        Err(error) => bail!("the keychain: {error}"),
-    };
-    let count: usize = count.parse().context("the keychain's entry for the sign-in")?;
-    let mut token = String::new();
-    for at in 0..count {
-        token.push_str(&entry(&format!("{login}#{at}"))?.get_password().context("the keychain")?);
-    }
-    Ok(Some(token))
-}
+/// The refresh tokens as kept before the secrets: the count of pieces under `login`, the pieces
+/// under `login#n` (a token is longer than some keychains take in one entry).
+struct Pieces;
 
-fn keep(login: &str, token: &str) -> Result<()> {
-    forget(login)?;
-    let pieces: Vec<String> =
-        token.chars().collect::<Vec<_>>().chunks(PIECE).map(|piece| piece.iter().collect()).collect();
-    for (at, piece) in pieces.iter().enumerate() {
-        entry(&format!("{login}#{at}"))?.set_password(piece).context("the keychain")?;
+impl Before for Pieces {
+    fn get(&self, login: &str) -> Result<Option<String>> {
+        let count = match entry(login)?.get_password() {
+            Ok(count) => count,
+            Err(error) => return crate::secret::none_or_error(error),
+        };
+        let count: usize = count.parse().context("the keychain's entry for the sign-in")?;
+        let mut token = String::new();
+        for at in 0..count {
+            token.push_str(&entry(&format!("{login}#{at}"))?.get_password().context("the keychain")?);
+        }
+        Ok(Some(token))
     }
-    entry(login)?.set_password(&pieces.len().to_string()).context("the keychain")
-}
 
-/// Takes the kept sign-in away; none kept is not an error.
-pub fn forget(login: &str) -> Result<()> {
-    ACCESS.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map(|cache| cache.remove(login));
-    let count = match entry(login)?.get_password() {
-        Ok(count) => count.parse::<usize>().unwrap_or(0),
-        Err(keyring::Error::NoEntry) => return Ok(()),
-        Err(error) => bail!("the keychain: {error}"),
-    };
-    for at in 0..count {
-        match entry(&format!("{login}#{at}"))?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
+    fn delete(&self, login: &str) -> Result<()> {
+        let count = match entry(login)?.get_password() {
+            Ok(count) => count.parse::<usize>().unwrap_or(0),
+            Err(error) => return crate::secret::none_or_error(error).map(|_| ()),
+        };
+        for at in 0..count {
+            match entry(&format!("{login}#{at}"))?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(error) => bail!("the keychain: {error}"),
+            }
+        }
+        match entry(login)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => bail!("the keychain: {error}"),
         }
     }
-    match entry(login)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => bail!("the keychain: {error}"),
-    }
 }
 
+/// Takes the kept sign-in away, here and where it was kept before; none kept is not an error.
+pub fn forget(login: &str, keeper: &Keeper) -> Result<()> {
+    ACCESS.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map(|cache| cache.remove(login));
+    crate::secret::forget_kept(OWNER, login, keeper)?;
+    Pieces.delete(login)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

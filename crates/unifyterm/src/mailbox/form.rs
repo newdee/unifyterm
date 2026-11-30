@@ -3,7 +3,7 @@
 //! way of logging in are likely (an authorization code for QQ, a sign-in in the browser for
 //! Outlook); the person may choose another. "Test" tries the mailbox the way its sync will
 //! (connect, log in, find the sent folder, log in to SMTP), step by step, and only when all
-//! went is anything kept: the settings file, and the password or sign-in in the keychain.
+//! went is anything kept: the settings file, and the password or sign-in in UnifyTerm's secrets.
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -642,7 +642,7 @@ fn prepare(form: &Form, name: &str, path: Option<&std::path::Path>) -> Result<(u
         .into_iter()
         .find(|mailbox| mailbox.name == name)
         .ok_or_else(|| format!("there is no mailbox {name}"))?;
-    let plan = unifyterm_mail::plan(&mailbox, &config.mail).map_err(|error| format!("{error:#}"))?;
+    let plan = unifyterm_mail::plan(&mailbox, &config.mail, &config.secrets).map_err(|error| format!("{error:#}"))?;
     Ok((file, plan))
 }
 
@@ -675,8 +675,7 @@ fn try_and_keep(
         });
     }
     if keep {
-        unifyterm_mail::keep_credential(&plan.account, &credential, tokens.as_ref())
-            .map_err(|error| format!("{error:#}"))?;
+        unifyterm_mail::keep_credential(plan, &credential, tokens.as_ref()).map_err(|error| format!("{error:#}"))?;
     }
     if save == Save::File {
         file.save().map_err(|error| format!("{error:#}"))?;
@@ -919,7 +918,7 @@ impl MailView {
                 .child(self.field(form, Field::Secret, cx))
                 .children(secret_note.map(|note| div().text_size(px(11.5)).text_color(colors.muted).child(SharedString::from(note)))),
             Way::Browser => panel.child(hint(
-                "Microsoft's page opens in the browser: sign in there and enter the code shown here. UnifyTerm keeps the token Microsoft gives (in the system's keychain), never your password.".to_owned(),
+                "Microsoft's page opens in the browser: sign in there and enter the code shown here. UnifyTerm keeps the token Microsoft gives (sealed, in its secrets), never your password.".to_owned(),
             )).child(self.sign_in_box(form, width)),
             Way::Manual if form.signing_in() => panel.child(self.field(form, Field::Secret, cx)),
             Way::Manual => panel

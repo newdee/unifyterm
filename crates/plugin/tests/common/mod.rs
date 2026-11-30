@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use unifyterm_plugin::host::Host;
 use unifyterm_plugin::types::{HostInfo, InitializeParams};
 
 /// The pretend plugin (`examples/fake_plugin.rs`) and `args`: it is beside this test's own
@@ -24,4 +25,10 @@ pub(crate) fn hello(data_dir: PathBuf) -> InitializeParams {
         proxy: None,
         locale: "en".into(),
     }
+}
+
+/// What answers the pretend plugin's asks: its secrets in `folder`, sealed with a test's key.
+pub(crate) fn host(folder: &std::path::Path) -> Host {
+    let key = unifyterm_secrets::Key::from_text("a long enough key text").expect("a key");
+    Host::new("fake", Some(unifyterm_secrets::Keeper::given(folder.join(unifyterm_secrets::FILE), key)))
 }

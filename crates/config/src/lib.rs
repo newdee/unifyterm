@@ -89,6 +89,7 @@ pub struct Config {
     pub agents: AgentsConfig,
     pub updates: UpdatesConfig,
     pub mail: MailConfig,
+    pub secrets: SecretsConfig,
     /// The plugins, by name: `[plugins.NAME]`.
     pub plugins: std::collections::BTreeMap<String, Plugin>,
     /// Default keys that gave way to a key the file gives another command
@@ -508,8 +509,27 @@ impl Default for UpdatesConfig {
     }
 }
 
+/// Where UnifyTerm's secrets (the mailboxes' passwords and sign-ins, the plugins' tokens) get the
+/// key they are sealed with: the system's keychain, or a program of the person's.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecretsConfig {
+    /// A program that prints the master key (a password manager); empty: the system's keychain
+    /// keeps it.
+    pub key_command: Vec<String>,
+}
+
+impl SecretsConfig {
+    fn check(&self) -> Result<()> {
+        if self.key_command.first().is_some_and(|program| program.trim().is_empty()) {
+            bail!("secrets.key_command begins with an empty word: it is a program and its arguments");
+        }
+        Ok(())
+    }
+}
+
 /// The mailbox UnifyTerm reads (`Ctrl-Shift-M`): none until `address` is set. The password is
-/// never here: a program prints it (`password_command`), or `ut mail login` keeps it in the system's keychain.
+/// never here: a program prints it (`password_command`), or `ut mail login` keeps it, sealed, in UnifyTerm's secrets.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MailConfig {
@@ -1012,6 +1032,7 @@ impl Config {
         config.keys.check()?;
         config.check_plugins()?;
         config.mail.check()?;
+        config.secrets.check()?;
         config.theme.check()?;
         config.prompt.check(prompt::Layer::Settings)?;
         Ok(config)

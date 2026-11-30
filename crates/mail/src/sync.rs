@@ -53,6 +53,8 @@ pub struct Plan {
     pub password_command: Vec<String>,
     /// Where a mailbox that signs in with `OAuth2` gets its tokens.
     pub provider: Provider,
+    /// Where its password or sign-in is kept.
+    pub secrets: unifyterm_secrets::Keeper,
     pub store: PathBuf,
     pub days: u32,
     /// How long one wait for new mail lasts ([`WAIT`]).
@@ -67,7 +69,7 @@ impl Plan {
     /// [`Failure::Refused`]: trying again soon will not help.
     pub fn credential(&self) -> Result<Credential, Failure> {
         match self.account.auth {
-            Auth::Password => crate::secret::password(&self.account.login, &self.password_command)
+            Auth::Password => crate::secret::password(&self.account.login, &self.password_command, &self.secrets)
                 .map(Credential::Password)
                 .map_err(|error| Failure::Refused(format!("{error:#}"))),
             Auth::OAuth2 => oauth::access_token(
@@ -75,6 +77,7 @@ impl Plan {
                 &self.provider,
                 self.account.proxy.as_ref(),
                 unifyterm_history::now_ms(),
+                &self.secrets,
             )
             .map(Credential::Token)
             .map_err(|refusal| match refusal {

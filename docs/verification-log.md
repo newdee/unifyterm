@@ -1,5 +1,27 @@
 # 验收记录
 
+## 2026-11-30 · 插件第二期·一（2a）：加密的密码库、`secret/*`、`host/open`、邮箱密码迁移（未发版）
+
+- 新 crate `crates/secrets`（`unifyterm-secrets`）：数据目录里的 `secrets.db`，每条用 XChaCha20-Poly1305 加密（每条随机 nonce；主人和名字作为附加数据，挪到别人名下解不开）。
+  - 主钥匙：设了 `secrets.key_command` 就只用它（打印至少 16 个字符，BLAKE3 `derive_key` 成 32 字节）；没设就用钥匙串里的 `unifyterm/master-key`，第一次用时随机生成，机器锁 `secrets.lock` 保证只生成一把。
+  - 库里第一行是用主钥匙加密的固定文字：钥匙换了会明确报错。钥匙串里的钥匙丢了、库里又有东西时，不重新生成，说明删掉 `secrets.db`。
+  - 和设计稿的差别（已写进 `docs/plan-plugins.md`）：原稿是钥匙串优先、再 `key_command`。现在设了就只用它，和 `password_command` 一致。"口令加密文件"没做（原稿就是可选）。
+- 设置新增 `secrets.key_command`（设置项 92 → 93），改了马上生效：邮件同步、邮件视图、插件都用新钥匙重开。
+- 邮箱密码和 OAuth 令牌改存加密库。钥匙串列不出所有项，所以按邮箱迁移：每个邮箱第一次读时，从钥匙串读出旧项，存进库，读回一致后删掉旧项。删不掉只记日志，不影响使用。
+  - 删邮箱时，如果没有 `secrets.db`（从没存过），就不去要钥匙。这样没钥匙串的机器上，用 `password_command` 的邮箱也能删掉。
+  - 钥匙串用不了时，邮箱的报错同时给出 `secrets.key_command` 和 `password_command` 两条路。
+- 插件协议：`secret/get|set|delete`（主人 `plugin:设置里的名字`，名字 ≤ 256 字节、值 ≤ 64 KiB）和 `host/open`（只开 http/https，用户按过插件动作后 10 秒内、一次动作一个）。插件在宿主等它回答时也能问，宿主当场回答。拒绝时错误码 `-32000`。
+  - 窗口：插件的 `Event::Open` 交给 `cx.open_url`。`ut plugin check` 也回答 `secret/*`。`ut plugin remove` 一并删掉插件的密码。
+- `password_command` 和 `key_command` 共用 `unifyterm_process::first_line`（原来是邮件里自己写的一份）。
+- 假插件新增 `L` 登录（存令牌并请求打开登录页）、`W` 我是谁、`O` 登出。
+
+验收（共 4 轮，第 2–4 轮连续干净）：
+
+1. 静态一致性 + 测试（有发现，不计数）：clippy 0；相关 crate 测试全过；Linux（WSL）clippy 0、测试全过。发现两处：`THIRD-PARTY-NOTICES` 过期（新增 chacha20poly1305 等），已重新生成；网页印章仍写 "92 SETTINGS"，邮件一段仍写"存在系统钥匙串里"，按事实改成 93 和"加密保存、钥匙在钥匙串"（中英两处）。另外补了窗口把 `Event::Open` 转成 `came.opens` 的测试，原来没人测。
+2. 机制通路（计数，干净 1）：7 个变异全部被测试抓到，分别是：开浏览器的许可不消耗、主人不进附加数据、迁移后不删旧项、动作不给许可、插件请求一律拒绝、窗口丢掉 open、`remove` 不删密码。恢复后哈希一致，重跑相关测试全过（ut 128、unifyterm 197、mail 31、config 52 等，0 失败）。
+3. 边界与退化输入（计数，干净 2）：损坏的库文件报错并带文件名；空值存为空字符串而不是"没有"；Unicode 和含 `\0` 的值能原样读回；4 个线程同时第一次打开同一个新库，检查行只有 1 行，连跑 15 次 0 失败；参数类型不对时返回 `INVALID_PARAMS`；地址恰好 8 KiB 能开，多 1 字节被拒。
+4. 错误路径 + 真实环境（计数，干净 3）：审读钥匙生成竞争、OAuth 缓存先于开库、`refresh` 为空时不开库、钥匙换了时插件重启，没有发现问题。Linux clippy 0、测试全过。Windows 真实凭据管理器（临时条目 `unifyterm-mail/unifyterm-test-PID@example.com`，钥匙用 `key_command` 打印，不碰主钥匙）：读到密码，旧条目已删，库里有这条。
+- 遗留：macOS 的 clippy 和测试交给 CI（`aarch64-apple-darwin` 交叉编译 SQLite 需要 C 编译器，本机没有）。OAuth 令牌分段迁移和邮箱密码迁移走同一个 `kept()`，没有用真实钥匙串单独测。
 ## 2026-11-30 · 0.10.0：插件第一期
 
 用户看过插件视图的 12 张截图后说"发吧"。内容是从 v0.9.7 起的 19 个提交：插件协议和 `ut plugin`、窗口里的插件按钮和提示、插件视图和在里面写、`ut` 自己的命令清单、窗口启动的程序统一查找和结束、没有钥匙串时的提示。每项的验收记录在下面各节。

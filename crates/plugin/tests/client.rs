@@ -9,12 +9,13 @@ use unifyterm_plugin::wire::{GetFile, GetThread, ListItems, Notice, RunAction};
 
 mod common;
 
-use common::{fake, hello};
+use common::{fake, hello, host};
 
 #[test]
 fn a_plugin_is_greeted_asked_and_ended() {
     let data = tempfile::tempdir().expect("a folder");
-    let (mut client, left_out) = Client::start(&fake(&[]), &hello(data.path().to_owned())).expect("started");
+    let (mut client, left_out) =
+        Client::start(&fake(&[]), &hello(data.path().to_owned()), host(data.path())).expect("started");
     assert!(left_out.is_empty(), "{left_out:?}");
     assert_eq!((client.manifest.name.as_str(), client.manifest.icon.as_str()), ("fake", "F"));
     let page = client
@@ -48,9 +49,11 @@ fn a_plugin_is_greeted_asked_and_ended() {
 #[test]
 fn a_plugin_of_another_protocol_is_not_used_and_one_that_breaks_a_rule_is_used_less_it() {
     let data = tempfile::tempdir().expect("a folder");
-    let error = Client::start(&fake(&["--protocol", "2"]), &hello(data.path().to_owned())).expect_err("refused");
+    let error = Client::start(&fake(&["--protocol", "2"]), &hello(data.path().to_owned()), host(data.path()))
+        .expect_err("refused");
     assert!(format!("{error:#}").contains("protocol 2"), "{error:#}");
-    let (client, left_out) = Client::start(&fake(&["--sloppy"]), &hello(data.path().to_owned())).expect("used");
+    let (client, left_out) =
+        Client::start(&fake(&["--sloppy"]), &hello(data.path().to_owned()), host(data.path())).expect("used");
     assert!(
         left_out.iter().any(|line| line.contains("send-now") && line.contains("asks nothing first")),
         "{left_out:?}"
@@ -59,8 +62,11 @@ fn a_plugin_of_another_protocol_is_not_used_and_one_that_breaks_a_rule_is_used_l
     client.shutdown();
     let missing = vec!["unifyterm-no-such-plugin".to_owned()];
     assert!(
-        format!("{:#}", Client::start(&missing, &hello(data.path().to_owned())).expect_err("no program"))
-            .contains("start")
+        format!(
+            "{:#}",
+            Client::start(&missing, &hello(data.path().to_owned()), host(data.path())).expect_err("no program")
+        )
+        .contains("start")
     );
 }
 
@@ -68,7 +74,8 @@ fn a_plugin_of_another_protocol_is_not_used_and_one_that_breaks_a_rule_is_used_l
 fn lines_that_are_no_message_and_what_it_says_on_standard_error_are_kept_and_passed_over() {
     let data = tempfile::tempdir().expect("a folder");
     let (mut client, _) =
-        Client::start(&fake(&["--garbage", "--stderr"]), &hello(data.path().to_owned())).expect("started");
+        Client::start(&fake(&["--garbage", "--stderr"]), &hello(data.path().to_owned()), host(data.path()))
+            .expect("started");
     let page = client.call::<ListItems>(&ItemsListParams { view: "chats".into(), ..ItemsListParams::default() });
     assert_eq!(page.expect("answered all the same").items.len(), 3);
     std::thread::sleep(Duration::from_millis(200));
@@ -81,7 +88,8 @@ fn lines_that_are_no_message_and_what_it_says_on_standard_error_are_kept_and_pas
 #[test]
 fn a_line_longer_than_a_message_may_be_is_not_read_and_the_next_one_is() {
     let data = tempfile::tempdir().expect("a folder");
-    let (mut client, _) = Client::start(&fake(&["--long"]), &hello(data.path().to_owned())).expect("started");
+    let (mut client, _) =
+        Client::start(&fake(&["--long"]), &hello(data.path().to_owned()), host(data.path())).expect("started");
     let page = client.call::<ListItems>(&ItemsListParams { view: "chats".into(), ..ItemsListParams::default() });
     assert_eq!(page.expect("the answer after it is read").items.len(), 3);
     let said = client.said();
@@ -96,7 +104,8 @@ fn a_line_longer_than_a_message_may_be_is_not_read_and_the_next_one_is() {
 #[test]
 fn a_plugin_that_reads_nothing_makes_a_long_call_time_out_not_hang() {
     let data = tempfile::tempdir().expect("a folder");
-    let (mut client, _) = Client::start(&fake(&["--deaf"]), &hello(data.path().to_owned())).expect("started");
+    let (mut client, _) =
+        Client::start(&fake(&["--deaf"]), &hello(data.path().to_owned()), host(data.path())).expect("started");
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // Far more than a pipe holds: written by a thread of its own, the call still waits only so long.
@@ -118,7 +127,8 @@ fn a_plugin_that_reads_nothing_makes_a_long_call_time_out_not_hang() {
 #[test]
 fn a_plugin_that_ends_when_its_input_closes_is_not_kept_waiting() {
     let data = tempfile::tempdir().expect("a folder");
-    let (client, _) = Client::start(&fake(&["--till-eof"]), &hello(data.path().to_owned())).expect("started");
+    let (client, _) =
+        Client::start(&fake(&["--till-eof"]), &hello(data.path().to_owned()), host(data.path())).expect("started");
     let started = std::time::Instant::now();
     client.shutdown();
     assert!(started.elapsed() < Duration::from_millis(1500), "{:?}: its input closed, it ended", started.elapsed());
@@ -127,7 +137,8 @@ fn a_plugin_that_ends_when_its_input_closes_is_not_kept_waiting() {
 #[test]
 fn a_plugin_that_does_not_end_when_asked_is_ended_within_the_one_wait() {
     let data = tempfile::tempdir().expect("a folder");
-    let (client, _) = Client::start(&fake(&["--deaf"]), &hello(data.path().to_owned())).expect("started");
+    let (client, _) =
+        Client::start(&fake(&["--deaf"]), &hello(data.path().to_owned()), host(data.path())).expect("started");
     let started = std::time::Instant::now();
     client.shutdown();
     let took = started.elapsed();
@@ -138,15 +149,15 @@ fn a_plugin_that_does_not_end_when_asked_is_ended_within_the_one_wait() {
 fn a_plugin_that_is_not_used_is_ended_at_once_not_after_a_wait() {
     let data = tempfile::tempdir().expect("a folder");
     let started = std::time::Instant::now();
-    assert!(Client::start(&fake(&["--protocol", "2"]), &hello(data.path().to_owned())).is_err());
+    assert!(Client::start(&fake(&["--protocol", "2"]), &hello(data.path().to_owned()), host(data.path())).is_err());
     assert!(started.elapsed() < Duration::from_millis(1500), "{:?}: asked to end, it ended", started.elapsed());
 }
 
 #[test]
 fn a_plugin_that_does_not_answer_in_time_or_ends_is_an_error_not_a_hang() {
     let data = tempfile::tempdir().expect("a folder");
-    let (mut slow, _) =
-        Client::start(&fake(&["--slow", "1500"]), &hello(data.path().to_owned())).expect("started, slowly");
+    let (mut slow, _) = Client::start(&fake(&["--slow", "1500"]), &hello(data.path().to_owned()), host(data.path()))
+        .expect("started, slowly");
     let late = slow.call_waiting::<ListItems>(
         &ItemsListParams { view: "chats".into(), ..ItemsListParams::default() },
         Duration::from_millis(200),
@@ -157,7 +168,8 @@ fn a_plugin_that_does_not_answer_in_time_or_ends_is_an_error_not_a_hang() {
     drop(slow);
     // Initialize and one answer; it ends before the third.
     let (mut short, _) =
-        Client::start(&fake(&["--crash-after", "2"]), &hello(data.path().to_owned())).expect("started");
+        Client::start(&fake(&["--crash-after", "2"]), &hello(data.path().to_owned()), host(data.path()))
+            .expect("started");
     let params = ItemsListParams { view: "chats".into(), ..ItemsListParams::default() };
     assert!(short.call::<ListItems>(&params).is_ok(), "the second answer comes");
     assert!(format!("{:#}", short.call::<ListItems>(&params).expect_err("ended")).contains("ended"));
@@ -168,7 +180,8 @@ fn a_plugin_that_does_not_answer_in_time_or_ends_is_an_error_not_a_hang() {
 fn what_a_plugin_says_unasked_is_kept_until_asked_for() {
     let data = tempfile::tempdir().expect("a folder");
     let (mut client, _) =
-        Client::start(&fake(&["--notify-every", "100"]), &hello(data.path().to_owned())).expect("started");
+        Client::start(&fake(&["--notify-every", "100"]), &hello(data.path().to_owned()), host(data.path()))
+            .expect("started");
     let mut notices = Vec::new();
     for _ in 0..20 {
         notices.extend(client.notices(Duration::from_millis(200)));

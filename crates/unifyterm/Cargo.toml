@@ -58,6 +58,8 @@ unifyterm-mail = { path = "../mail" }
 unifyterm-process = { path = "../process" }
 # Plugins: kept running for the window, their counts and notes shown, on_new run.
 unifyterm-plugin = { path = "../plugin" }
+# A plugin's secrets: where they are kept, with the settings' secrets.key_command.
+unifyterm-secrets = { path = "../secrets" }
 # The mail's times, in the local time zone (already in the tree through imap).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"

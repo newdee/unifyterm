@@ -327,6 +327,37 @@ pub struct Log {
     pub text: String,
 }
 
+/// `secret/get`, `secret/delete`: one of the plugin's own secrets, by its name.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretName {
+    pub name: String,
+}
+
+/// `secret/get`'s answer: the secret, none when none is kept.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretGot {
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// `secret/set`: keeps `value` as the plugin's secret `name` (sealed, apart from other plugins').
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretSet {
+    pub name: String,
+    pub value: String,
+}
+
+/// `host/open`: an address for the system's browser (a sign-in page), shortly after the person
+/// ran one of the plugin's actions.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HostOpen {
+    pub url: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

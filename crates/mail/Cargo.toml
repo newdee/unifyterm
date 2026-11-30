@@ -20,6 +20,8 @@ unifyterm-history = { path = "../history" }
 unifyterm-config = { path = "../config" }
 # on_new and password_command started as the person would: found by the login shell's PATH, no console window.
 unifyterm-process = { path = "../process" }
+# The passwords and sign-ins, sealed (moved from the keychain, where they were before 0.11).
+unifyterm-secrets = { path = "../secrets" }
 # IMAP, blocking, over a stream of our own (TLS below).
 imap = { version = "3.0.0-alpha.15", default-features = false }
 # TLS for IMAP: the same rustls, with ring and Mozilla's roots, that ureq already brings.

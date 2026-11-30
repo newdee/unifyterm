@@ -12,8 +12,10 @@ use anyhow::{Context as _, Result, bail};
 use unifyterm_config::{Config, File};
 use unifyterm_plugin::client::Client;
 use unifyterm_plugin::folder;
+use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::{Input, Manifest, Scope};
 use unifyterm_plugin::types::InitializeParams;
+use unifyterm_secrets::Keeper;
 
 pub(crate) const USAGE: &str = "usage: ut plugin                    the plugins in the settings
        ut plugin list               the same
@@ -42,13 +44,14 @@ pub(crate) struct Looked {
     pub(crate) millis: u128,
 }
 
-/// Starts `command` as plugin `name`, greets it with `settings`, and ends it.
-fn look(name: &str, command: &[String], settings: &serde_json::Value, data: &Path) -> Result<Looked> {
+/// Starts `command` as plugin `name`, greets it with `settings`, and ends it; `host` answers what
+/// it asks meanwhile (its secrets).
+fn look(name: &str, command: &[String], settings: &serde_json::Value, data: &Path, host: Host) -> Result<Looked> {
     let folder = folder(data, name);
     std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
     let params = InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, settings.clone());
     let started = Instant::now();
-    let (mut client, left_out) = Client::start(command, &params)?;
+    let (mut client, left_out) = Client::start(command, &params, host)?;
     let millis = started.elapsed().as_millis();
     let said = client.said();
     let manifest = client.manifest.clone();
@@ -189,7 +192,7 @@ fn add(
     // is given the settings it has.
     let config = Config::load(settings)?;
     let given = config.plugins.get(name).cloned().unwrap_or_default().settings_json();
-    let looked = look(name, command, &given, data)?;
+    let looked = look(name, command, &given, data, host_of(name, &config, data))?;
     write!(out, "{}", describe(name, &looked))?;
     // What it offers is seen before it is let in: it may ask to run with the window and give
     // agents tools.
@@ -213,8 +216,16 @@ fn after_dashes(words: &[String], form: &str) -> Result<Vec<String>> {
     }
 }
 
-/// Starts and greets a plugin: its name here, its program, its settings, the data directory.
-type Look = dyn Fn(&str, &[String], &serde_json::Value, &Path) -> Result<Looked>;
+/// Starts and greets a plugin: its name here, its program, its settings, the data directory, what
+/// answers its asks.
+type Look = dyn Fn(&str, &[String], &serde_json::Value, &Path, Host) -> Result<Looked>;
+
+/// What answers the asks of the plugin `name` of the settings `config`: its secrets are the data
+/// directory's, under its name.
+fn host_of(name: &str, config: &Config, data: &Path) -> Host {
+    let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command);
+    Host::new(name, Some(secrets))
+}
 
 /// Runs `ut plugin` with the settings file `settings` and the data directory `data`; `look` starts
 /// and greets a plugin (the tests give their own).
@@ -245,7 +256,8 @@ pub(crate) fn run(
             let command = after_dashes(&args[1..], "ut plugin check -- PROGRAM [ARGUMENT...]")?;
             // A program not in the settings has no folder of its own: a passing one, gone after.
             let scratch = std::env::temp_dir().join(format!("unifyterm-plugin-check-{}", std::process::id()));
-            let looked = look("check", &command, &serde_json::json!({}), &scratch);
+            // Nor secrets: it keeps none.
+            let looked = look("check", &command, &serde_json::json!({}), &scratch, Host::new("check", None));
             let _ = std::fs::remove_dir_all(&scratch);
             let looked = looked?;
             write!(out, "{}", describe(&looked.manifest.name, &looked))?;
@@ -256,7 +268,7 @@ pub(crate) fn run(
             let Some(plugin) = config.plugins.get(*name) else {
                 bail!("no plugin {name} in the settings: 'ut plugin' lists them");
             };
-            let looked = look(name, &plugin.command, &plugin.settings_json(), data)?;
+            let looked = look(name, &plugin.command, &plugin.settings_json(), data, host_of(name, &config, data))?;
             write!(out, "{}", describe(name, &looked))?;
             Ok(0)
         }
@@ -278,12 +290,15 @@ pub(crate) fn run(
             let consent = if rest.is_empty() { Consent::Ask } else { Consent::Given };
             // Only a name in the settings is taken, so its folder is one of a name that keeps the
             // rules: nothing outside `plugins/` can be named.
-            if !Config::load(settings)?.plugins.contains_key(*name) {
+            let config = Config::load(settings)?;
+            if !config.plugins.contains_key(*name) {
                 bail!("there is no plugin {name} in the settings: 'ut plugin' lists them");
             }
             let own = folder(data, name);
-            let question =
-                format!("take {name} out of UnifyTerm: its settings and what it keeps in {}?", own.display());
+            let question = format!(
+                "take {name} out of UnifyTerm: its settings, its secrets and what it keeps in {}?",
+                own.display()
+            );
             if !consent.sure(&question, &format!("remove {name}"), input, out)? {
                 writeln!(out, "not removed")?;
                 return Ok(TROUBLE);
@@ -293,6 +308,14 @@ pub(crate) fn run(
             file.save()?;
             if own.exists() {
                 std::fs::remove_dir_all(&own).with_context(|| own.display().to_string())?;
+            }
+            let secrets = data.join(unifyterm_secrets::FILE);
+            if secrets.exists()
+                && let Err(error) = Keeper::at(secrets, &config.secrets.key_command)
+                    .open()
+                    .and_then(|secrets| secrets.forget_owner(&unifyterm_plugin::host::owner(name)))
+            {
+                writeln!(out, "its secrets stay: {error:#}")?;
             }
             writeln!(out, "removed the plugin {name}")?;
             Ok(0)
@@ -342,7 +365,7 @@ mod tests {
         .expect("a manifest")
     }
 
-    fn pretend(name: &str, command: &[String], _: &serde_json::Value, data: &Path) -> Result<Looked> {
+    fn pretend(name: &str, command: &[String], _: &serde_json::Value, data: &Path, _: Host) -> Result<Looked> {
         // As a plugin does: something of its own in its folder, from its hello on.
         let own = folder(data, name);
         std::fs::create_dir_all(&own)?;
@@ -423,13 +446,31 @@ mod tests {
     fn a_plugin_is_removed_with_what_it_keeps_once_the_person_says_yes() {
         let folder = tempfile::tempdir().expect("a folder");
         let settings = folder.path().join("config.toml");
-        std::fs::write(&settings, "# mine\n[font]\nsize = 15\n\n[plugins.fake]\ncommand = [\"x\"]\n")
-            .expect("a settings file");
+        let key: &[&str] = if cfg!(windows) {
+            &["cmd", "/c", "echo a key printed for the test"]
+        } else {
+            &["echo", "a key printed for the test"]
+        };
+        let key: Vec<String> = key.iter().map(|&word| word.to_owned()).collect();
+        std::fs::write(
+            &settings,
+            format!(
+                "# mine\n[font]\nsize = 15\n\n[secrets]\nkey_command = {}\n\n[plugins.fake]\ncommand = [\"x\"]\n",
+                serde_json::to_string(&key).expect("written")
+            ),
+        )
+        .expect("a settings file");
+        let secrets = Keeper::at(folder.path().join(unifyterm_secrets::FILE), &key);
+        secrets.open().expect("open").set("plugin:fake", "token", "t").expect("its secret");
+        secrets.open().expect("open").set("plugin:other", "token", "o").expect("another's");
         let own = super::folder(folder.path(), "fake");
         std::fs::create_dir_all(&own).and_then(|()| std::fs::write(own.join("token"), "secret")).expect("its own");
         let (code, out) = answering("n\n", &["remove", "fake"], &settings, folder.path());
         assert_eq!(code.expect("runs"), TROUBLE);
-        assert!(out.contains("its settings and what it keeps in") && out.ends_with("not removed\n"), "{out}");
+        assert!(
+            out.contains("its settings, its secrets and what it keeps in") && out.ends_with("not removed\n"),
+            "{out}"
+        );
         assert!(Config::load(&settings).expect("settings").plugins.contains_key("fake") && own.join("token").exists());
         let error =
             format!("{:#}", running(None, &["remove", "fake"], &settings, folder.path()).0.expect_err("no one"));
@@ -438,6 +479,9 @@ mod tests {
         assert_eq!((code.expect("removed"), out.ends_with("removed the plugin fake\n")), (0, true), "{out}");
         assert!(Config::load(&settings).expect("settings").plugins.is_empty());
         assert!(!own.exists(), "what it kept goes with it");
+        let left = secrets.open().expect("open");
+        assert_eq!(left.get("plugin:fake", "token").expect("read"), None, "its secrets too");
+        assert_eq!(left.get("plugin:other", "token").expect("read").as_deref(), Some("o"), "not another plugin's");
         assert!(folder.path().join("plugins").exists(), "and only that");
         assert!(std::fs::read_to_string(&settings).expect("read").starts_with("# mine"), "the owner's lines stay");
         std::fs::write(&settings, "[plugins.fake]\ncommand = [\"x\"]\n").expect("again, with no folder");

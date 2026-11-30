@@ -56,6 +56,10 @@ fn plan_of(address: &str, fake: &Fake, folder: &std::path::Path, password: &str,
         .expect("account"),
         password_command: echo(password),
         provider: Provider { client_id: "test".into(), authority: String::new() },
+        secrets: unifyterm_secrets::Keeper::given(
+            folder.join("secrets.db"),
+            unifyterm_secrets::Key::from_text("a long enough key text").expect("a key"),
+        ),
         store: folder.join("mail.db"),
         days: 30,
         wait: Duration::from_secs(60),
@@ -328,12 +332,16 @@ fn oauth2_signs_in_with_a_code_and_its_token_lets_in_to_both_servers() {
     assert!(matches!(oauth::refresh(&provider, None, "r1", 0), Err(Refusal::SignInAgain(_))), "used once");
     authority.revoke();
     assert!(matches!(oauth::refresh(&provider, None, "r2", 0), Err(Refusal::SignInAgain(_))));
-    // A sync with a token held (no refresh token: nothing in the keychain).
+    // A sync with a token held (no refresh token: nothing kept).
     let folder = tempfile::tempdir().expect("folder");
     let plan = plan_of(ME, &fake, folder.path(), "unused", "", MailAuth::Oauth2);
     fake.deliver("INBOX", &mail("a1@example.com", "lin@example.com", ME, "hello", "", "token"), Read::Unseen);
-    oauth::remember(ME, &oauth::Tokens { access: PASSWORD.into(), refresh: None, expires_at_ms: i64::MAX / 2 })
-        .expect("held");
+    oauth::remember(
+        ME,
+        &oauth::Tokens { access: PASSWORD.into(), refresh: None, expires_at_ms: i64::MAX / 2 },
+        &plan.secrets,
+    )
+    .expect("held");
     sync::once(&plan).expect("synced with the token");
     assert_eq!(Store::open(&plan.store).expect("store").threads(5, Filter::Inbox, Some(ME)).expect("list").len(), 1);
 }

@@ -273,6 +273,32 @@ pub fn hand_off(command: &[String], input: &[u8], label: &str) -> Result<(), Str
     Ok(())
 }
 
+/// The first line `command` prints (found by [`place`], no console window, nothing on its input),
+/// as a password manager prints a password: `password_command`, `secrets.key_command`. `label`
+/// begins what is said when it fails.
+///
+/// # Errors
+/// When the program is not found, does not start, fails, or prints nothing.
+pub fn first_line(command: &[String], label: &str) -> Result<String, String> {
+    let Some((program, arguments)) = command.split_first().filter(|(program, _)| !program.trim().is_empty()) else {
+        return Err(format!("{label}: no program named"));
+    };
+    let Some(place) = place(program) else { return Err(format!("{label}: {program} was not found")) };
+    let mut run = place.command();
+    run.args(arguments).stdin(Stdio::null());
+    no_window(&mut run);
+    let output = run.output().map_err(|error| format!("{label}: run {program}: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("{label}: {program} ended with {}", output.status));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next().unwrap_or_default().trim_end_matches('\r');
+    if first.is_empty() {
+        return Err(format!("{label}: {program} printed nothing"));
+    }
+    Ok(first.to_owned())
+}
+
 /// Starts `command` with no console window: on Windows a console program started by a window
 /// program would otherwise get one. Elsewhere nothing changes.
 pub fn no_window(command: &mut Command) {

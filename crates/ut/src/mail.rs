@@ -94,7 +94,7 @@ fn mailbox(config: &Config, name: Option<&str>) -> Result<MailboxSettings> {
 
 /// The plan of the mailbox named `name` (or the only one).
 fn plan(config: &Config, name: Option<&str>) -> Result<Plan> {
-    unifyterm_mail::plan(&mailbox(config, name)?, &config.mail)
+    unifyterm_mail::plan(&mailbox(config, name)?, &config.mail, &config.secrets)
 }
 
 /// The mail kept here, opened; an error when no mail was ever read (nothing is made then).
@@ -291,7 +291,8 @@ fn send(thread: &str) -> Result<()> {
     if !io::stdin().is_terminal() {
         bail!("ut mail send asks before it sends, on a terminal: run it in one");
     }
-    let plans: Vec<Plan> = unifyterm_mail::plans(&config.mail).into_iter().filter_map(|(_, plan)| plan.ok()).collect();
+    let plans: Vec<Plan> =
+        unifyterm_mail::plans(&config.mail, &config.secrets).into_iter().filter_map(|(_, plan)| plan.ok()).collect();
     let answer = unifyterm_mail::send::answer(&conversation, &conversation.summary.account, &draft.text)?;
     let mut out = io::stdout().lock();
     writeln!(out, "From: {}", conversation.summary.account)?;
@@ -322,7 +323,7 @@ fn sync(rest: &[&str]) -> Result<()> {
     let config = config()?;
     let directory = unifyterm_mail::default_path()?.parent().context("the mail's file has no folder")?.to_path_buf();
     let mut failed = 0;
-    for (mailbox, plan) in unifyterm_mail::plans(&config.mail) {
+    for (mailbox, plan) in unifyterm_mail::plans(&config.mail, &config.secrets) {
         if name.is_some_and(|name| name != mailbox.name) {
             continue;
         }
@@ -352,7 +353,7 @@ fn sync(rest: &[&str]) -> Result<()> {
 
 fn status() -> Result<()> {
     let config = config()?;
-    let plans = unifyterm_mail::plans(&config.mail);
+    let plans = unifyterm_mail::plans(&config.mail, &config.secrets);
     if plans.is_empty() {
         bail!("no mailbox is set: ut mail account add NAME ADDRESS");
     }
@@ -437,7 +438,7 @@ fn add(name: &str, address: &str, rest: &[&str]) -> Result<()> {
     if !tried(&plan, &credential) {
         bail!("not added: nothing was kept");
     }
-    unifyterm_mail::keep_credential(&plan.account, &credential, tokens.as_ref())?;
+    unifyterm_mail::keep_credential(&plan, &credential, tokens.as_ref())?;
     file.save()?;
     writeln!(io::stdout(), "added the mailbox {name}: a UnifyTerm window reads its mail now; ut mail sync does too")?;
     Ok(())
@@ -471,7 +472,7 @@ fn remove(name: &str, rest: &[&str]) -> Result<()> {
     file.remove_mailbox(name)?;
     file.save()?;
     let login = if mailbox.login.trim().is_empty() { mailbox.address.clone() } else { mailbox.login.trim().to_owned() };
-    unifyterm_mail::forget_credential(&login)?;
+    unifyterm_mail::forget_credential(&login, &config.secrets)?;
     if unifyterm_mail::default_path()?.exists() {
         Store::open(&unifyterm_mail::default_path()?)?.forget_account(&mailbox.address)?;
     }
@@ -548,15 +549,19 @@ fn login(rest: &[&str]) -> Result<()> {
     if !tried(&plan, &credential) {
         bail!("not kept");
     }
-    unifyterm_mail::keep_credential(&plan.account, &credential, tokens.as_ref())?;
-    writeln!(io::stdout(), "{} is let in; what lets it in is kept in the system's keychain", plan.account.login)?;
+    unifyterm_mail::keep_credential(&plan, &credential, tokens.as_ref())?;
+    writeln!(
+        io::stdout(),
+        "{} is let in; what lets it in is kept, sealed, in UnifyTerm's secrets",
+        plan.account.login
+    )?;
     Ok(())
 }
 
 fn logout(rest: &[&str]) -> Result<()> {
     let config = config()?;
     let plan = plan(&config, account_flag(rest)?)?;
-    unifyterm_mail::forget_credential(&plan.account.login)?;
+    unifyterm_mail::forget_credential(&plan.account.login, &config.secrets)?;
     writeln!(io::stdout(), "what let {} in is no longer kept", plan.account.login)?;
     Ok(())
 }

@@ -6,9 +6,9 @@ mod common;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use common::{fake, hello};
+use common::{fake, hello, host};
 use unifyterm_plugin::runtime::{self, Answer, Ask, Event, Request, Restart, Spec, Stop};
-use unifyterm_plugin::types::ItemsListParams;
+use unifyterm_plugin::types::{ActionRunParams, ItemsListParams};
 use unifyterm_plugin::wire::Notice;
 
 /// Short waits, for the tests; the first longer than a run of a plugin that ends at once takes
@@ -28,7 +28,13 @@ struct Running {
 
 fn running(command: Vec<String>) -> Running {
     let data = tempfile::tempdir().expect("a folder");
-    let spec = Spec { command, params: hello(data.path().to_owned()), restart: QUICK, answer_within: ANSWER_WITHIN };
+    let spec = Spec {
+        command,
+        params: hello(data.path().to_owned()),
+        restart: QUICK,
+        answer_within: ANSWER_WITHIN,
+        host: host(data.path()),
+    };
     let (stop, events) = (Arc::new(Stop::default()), Arc::new(Mutex::new(Vec::new())));
     let (stopping, told) = (Arc::clone(&stop), Arc::clone(&events));
     let (asks, asked) = std::sync::mpsc::channel();
@@ -138,6 +144,7 @@ fn no_program_is_said_and_tried_again_and_one_stopped_before_it_starts_is_never_
         params: hello(data.path().to_owned()),
         restart: QUICK,
         answer_within: ANSWER_WITHIN,
+        host: host(data.path()),
     };
     let stop = Stop::default();
     stop.stop();
@@ -191,4 +198,30 @@ fn a_plugin_that_does_not_answer_is_ended_and_started_again() {
         all.iter()
             .any(|event| matches!(event, Event::Down { why, again_in: Some(_) } if why.contains("did not answer")))
     );
+}
+
+fn run(action: &str) -> Ask {
+    Ask::Action(ActionRunParams { action: action.into(), view: "chats".into(), ..ActionRunParams::default() })
+}
+
+fn note(answer: Result<Answer, String>) -> String {
+    match answer {
+        Ok(Answer::Action(done)) => done.note.unwrap_or_default(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_plugin_keeps_its_token_and_opens_the_browser_while_it_runs_an_action() {
+    let plugin = running(fake(&[]));
+    plugin.until(|events| ups(events) == 1);
+    assert_eq!(note(plugin.ask(run("whoami"))), "not signed in");
+    assert_eq!(note(plugin.ask(run("login"))), "token kept: done; sign-in page: done", "asked while it was waited for");
+    let seen = plugin.until(|events| events.iter().any(|event| matches!(event, Event::Open(_))));
+    let opened: Vec<&Event> = seen.iter().filter(|event| matches!(event, Event::Open(_))).collect();
+    assert_eq!(opened, [&Event::Open("https://example.com/fake-sign-in".into())], "{seen:?}");
+    assert_eq!(note(plugin.ask(run("whoami"))), "signed in with fake-token-1");
+    assert_eq!(note(plugin.ask(run("logout"))), "signed out: done");
+    assert_eq!(note(plugin.ask(run("whoami"))), "not signed in");
+    let _ = plugin.stop();
 }

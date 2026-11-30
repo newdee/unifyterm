@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
+use crate::host::Host;
 use crate::manifest::Manifest;
 use crate::types::InitializeParams;
 use crate::wire::{self, Call, Incoming, Initialize, LINE_MOST, Notice, Shutdown};
@@ -67,12 +68,15 @@ pub struct Client {
     notices: Vec<Notice>,
     said: Vec<String>,
     ended: bool,
+    /// Answers what the plugin asks: its secrets, the browser.
+    host: Host,
 }
 
 impl Client {
     /// Starts `command` (a program and its arguments, run as it is: no shell between), greets it
-    /// with `params`, and checks what it offers. Also gives what of it was left out, and why.
-    pub fn start(command: &[String], params: &InitializeParams) -> Result<(Self, Vec<String>)> {
+    /// with `params`, and checks what it offers; `host` answers what it asks. Also gives what of
+    /// it was left out, and why.
+    pub fn start(command: &[String], params: &InitializeParams, host: Host) -> Result<(Self, Vec<String>)> {
         let Some((program, arguments)) = command.split_first() else { bail!("no program to start") };
         // Found as the person's shell finds it (UnifyTerm opened from the Dock has a short PATH),
         // with no console window, and stopped with what it starts.
@@ -84,7 +88,7 @@ impl Client {
         unifyterm_process::apart(&mut start);
         let mut child = start.spawn().with_context(|| format!("start {program}"))?;
         match Self::pipes(&mut child) {
-            Ok((to_plugin, events)) => Self::greet(child, to_plugin, events, program, params),
+            Ok((to_plugin, events)) => Self::greet(child, to_plugin, events, program, params, host),
             Err(error) => {
                 // Not left running with no one to end it.
                 unifyterm_process::stop(&mut child);
@@ -136,6 +140,7 @@ impl Client {
         events: Receiver<Event>,
         program: &str,
         params: &InitializeParams,
+        host: Host,
     ) -> Result<(Self, Vec<String>)> {
         let mut client = Self {
             child,
@@ -146,6 +151,7 @@ impl Client {
             notices: Vec::new(),
             said: Vec::new(),
             ended: false,
+            host,
         };
         let offered = match client.call_waiting::<Initialize>(params, HELLO_WAIT) {
             Ok(offered) => offered,
@@ -220,10 +226,14 @@ impl Client {
                 Ok(notice) => self.notices.push(notice),
                 Err(error) => self.said.push(format!("{error:#}")),
             },
-            // Nothing a plugin may ask yet (secrets and the browser come later): it is told so.
-            Event::Message(Incoming::Request { id, method, .. }) => {
-                let refused = wire::error_response(&id, wire::METHOD_NOT_FOUND, &format!("{method}: not offered"));
-                if let Ok(line) = refused {
+            // Its secrets, the browser: answered at once, also while it is waited for (it may need
+            // its token to answer).
+            Event::Message(Incoming::Request { id, method, params }) => {
+                let line = match self.host.serve(&method, params) {
+                    Ok(result) => wire::response(&id, &result),
+                    Err(error) => wire::error_response(&id, error.code, &error.message),
+                };
+                if let Ok(line) = line {
                     self.write(line);
                 }
             }

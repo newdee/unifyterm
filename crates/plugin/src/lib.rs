@@ -4,11 +4,13 @@
 //! standard input and output, one message a line. The plugin gives data and actions; UnifyTerm
 //! draws them, with the keys of the mail. Here: the messages ([`types`]), what a plugin says it
 //! offers and the rules that holds to ([`manifest`]), the lines on the wire ([`wire`]), UnifyTerm's
-//! side of a plugin ([`client`]), keeping one running ([`runtime`]) and `on_new` ([`hook`]).
+//! side of a plugin ([`client`]) and what it may ask of UnifyTerm ([`host`]), keeping one running
+//! ([`runtime`]) and `on_new` ([`hook`]).
 //! Drawing a plugin's views is the window's.
 
 pub mod client;
 pub mod hook;
+pub mod host;
 pub mod manifest;
 pub mod runtime;
 pub mod types;

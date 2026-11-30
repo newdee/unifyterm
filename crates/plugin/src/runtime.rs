@@ -9,6 +9,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::client::{Client, NoAnswer};
+use crate::host::Host;
 use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, FileGetParams, FileGot, InitializeParams, ItemsList, ItemsListParams, Thread,
@@ -34,6 +35,8 @@ pub struct Spec {
     pub restart: Restart,
     /// How long it may take to answer what the window asks ([`crate::client::CALL_WAIT`]).
     pub answer_within: Duration,
+    /// Answers what it asks: its secrets, the browser.
+    pub host: Host,
 }
 
 /// The waits before a plugin that ended is started again.
@@ -90,6 +93,8 @@ pub enum Event {
     Log(String),
     /// It is not running: why, and how long until it is started again (`None`: it was stopped).
     Down { why: String, again_in: Option<Duration> },
+    /// An address to open in the system's browser: asked just after the person ran an action.
+    Open(String),
 }
 
 /// What the window asks of a plugin.
@@ -151,12 +156,12 @@ impl Stop {
 pub fn run(spec: &Spec, stop: &Stop, asks: &Receiver<Request>, tell: &mut dyn FnMut(Event)) {
     let mut backoff = Backoff::new(spec.restart);
     while !stop.stopped() {
-        let why = match Client::start(&spec.command, &spec.params) {
+        let why = match Client::start(&spec.command, &spec.params, spec.host.clone()) {
             Ok((client, left_out)) => {
                 tell(Event::Up { manifest: client.manifest.clone(), left_out });
                 // How long it was up, from its hello on: a slow start is no good run.
                 let up = Instant::now();
-                let ran = listen(client, spec.answer_within, stop, asks, tell);
+                let ran = listen(client, spec, stop, asks, tell);
                 backoff.ran(up.elapsed());
                 match ran {
                     Ran::Stopped => {
@@ -215,16 +220,18 @@ enum Ran {
 }
 
 /// Passes on what the running plugin says until it ends or is stopped (then it is asked to end).
-fn listen(
-    mut client: Client,
-    within: Duration,
-    stop: &Stop,
-    asks: &Receiver<Request>,
-    tell: &mut dyn FnMut(Event),
-) -> Ran {
+fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>, tell: &mut dyn FnMut(Event)) -> Ran {
     loop {
         while let Ok(request) = asks.try_recv() {
-            match ask(&mut client, request.ask, within) {
+            if matches!(request.ask, Ask::Action(_)) {
+                // The person ran one of its actions: it may open the browser for a moment.
+                spec.host.acted();
+            }
+            let asked = ask(&mut client, request.ask, spec.answer_within);
+            for url in spec.host.opens() {
+                tell(Event::Open(url));
+            }
+            match asked {
                 Ok(answer) => {
                     let _ = request.reply.send(Ok(answer));
                 }
@@ -247,6 +254,9 @@ fn listen(
         }
         for line in client.said() {
             tell(Event::Log(line));
+        }
+        for url in spec.host.opens() {
+            tell(Event::Open(url));
         }
         if stop.stopped() {
             client.shutdown();

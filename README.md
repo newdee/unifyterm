@@ -64,7 +64,7 @@ irm https://raw.githubusercontent.com/newdee/unifyterm/main/install.ps1 | iex
 
 On Linux the window needs Vulkan and xkbcommon (on Debian and Ubuntu: `mesa-vulkan-drivers libxkbcommon-x11-0`). Updating: `brew upgrade unifyterm`, `scoop update unifyterm`, or the same one line again.
 
-The macOS builds are signed with a Developer ID, so the system keychain's "Always Allow" for the mail's passwords lasts from one update to the next. They are not notarized yet: a `.dmg` downloaded in a browser is still checked once (right-click the app, then "Open"); `install.sh` and Homebrew are not. The Windows builds are not signed yet: SmartScreen may ask once ("More info", then "Run anyway").
+The macOS builds are signed with a Developer ID, so the system keychain's "Always Allow" for UnifyTerm's master key (see [Secrets](#secrets)) lasts from one update to the next. They are not notarized yet: a `.dmg` downloaded in a browser is still checked once (right-click the app, then "Open"); `install.sh` and Homebrew are not. The Windows builds are not signed yet: SmartScreen may ask once ("More info", then "Run anyway").
 
 Uninstalling keeps your settings, history and log (see [Where things are](#where-things-are)).
 
@@ -195,7 +195,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `mail.imap` | the domain's | The IMAP server, `host:port` (993, TLS) |
 | `mail.smtp` | the domain's | The SMTP server, `host:port` (465 with TLS, or 587 with STARTTLS) |
 | `mail.login` | the address | The name logged in with |
-| `mail.password_command` | `[]` | A program, with its arguments, that prints the password. Empty: the one `ut mail login` keeps in the system's keychain |
+| `mail.password_command` | `[]` | A program, with its arguments, that prints the password. Empty: the one `ut mail login` keeps in UnifyTerm's [secrets](#secrets) |
 | `mail.proxy` | | `socks5://host:port` or `http://host:port`: both servers are reached through it. Not set: directly |
 | `mail.days` | `30` | How many days of mail the first sync reads, 1 to 3650; a mailbox in `[mail.accounts]` without its own takes this |
 | `mail.on_new` | `[]` | A program run for each new mail from someone else: `{thread}`, `{from}`, `{subject}`, `{snippet}`, `{account}` in its words, the mail as JSON on its input |
@@ -204,6 +204,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `mail.accounts` | | More mailboxes: `[mail.accounts.NAME]`, each a table with the keys above from `address` to `auth` (see [Mail](#mail)) |
 | `plugins` | | Plugins: `[plugins.NAME]`, each a table of `command`, `background`, `keys`, `on_new` and `settings` (see [Plugins](#plugins)) |
 | `mail.oauth_client_id` | UnifyTerm's | The application the browser sign-in uses at Microsoft, for an organization that registered its own |
+| `secrets.key_command` | `[]` | A program, with its arguments, that prints the key the [secrets](#secrets) are sealed with (a password manager: `pass`, `op`, `keepassxc-cli`). Empty: the system's keychain keeps it |
 
 **Keys.** A key in `[keys]` may be written as you would say it (`Ctrl+Shift+G`): `ut setting` keeps it as `ctrl-shift-g`. The keys held are `ctrl`, `alt`, `shift` and `cmd` (the Windows key on a PC). A letter, a digit or a sign needs Ctrl, Alt or Cmd with it, and so do Enter, Tab, Esc and the arrows: alone, or with Shift only, they are what the shell is typed to with, and are refused. A function key and Insert may stand alone. A key cannot be given to two commands. A key you give one command is taken from a command that has it only as its default (as a later version may give a new command a key you had already given another): that command keeps its other keys, and the first tab says so. A key another program has taken for the whole system (a screenshot key) never reaches UnifyTerm: give the command another one, as `ut setting set keys.agents ctrl-alt-a`.
 
@@ -291,7 +292,7 @@ Ctrl-Shift-M (Cmd-Shift-M on macOS) shows your mailboxes in the window, in place
 
 **Files.** t in a conversation lists the files of the mail the keys are on. Enter opens one with the system's program, s saves it to Downloads (under a new name when that one is taken), p shows a picture or a text in the window. A file is fetched from the server the first time, and kept beside the mail (`mail-files/`) after.
 
-**Adding a mailbox.** Press `+` at the top left, or Ctrl-Alt-Shift-M; with no mailbox yet, the mail opens on the form. Type the address: UnifyTerm says which servers the domain uses and which way in is likely, and you may choose another: an authorization code or app password, a sign-in in the browser, servers by hand, or a program that prints the password. Choose Directly or Through a proxy. "Test and add" connects, logs in, finds the sent folder and logs in to SMTP, and says each step; only when all went is the mailbox written to the settings and the password (or the sign-in) kept in the system's keychain (Windows' Credential Manager, the macOS Keychain, the Secret Service on Linux). A step that fails says why, and nothing is kept. The right button on a mailbox's name signs it in again, changes it, or removes it (its settings, its kept password and the mail kept here; the server keeps its mail).
+**Adding a mailbox.** Press `+` at the top left, or Ctrl-Alt-Shift-M; with no mailbox yet, the mail opens on the form. Type the address: UnifyTerm says which servers the domain uses and which way in is likely, and you may choose another: an authorization code or app password, a sign-in in the browser, servers by hand, or a program that prints the password. Choose Directly or Through a proxy. "Test and add" connects, logs in, finds the sent folder and logs in to SMTP, and says each step; only when all went is the mailbox written to the settings and the password (or the sign-in) kept in UnifyTerm's [secrets](#secrets). A step that fails says why, and nothing is kept. The right button on a mailbox's name signs it in again, changes it, or removes it (its settings, its kept password and the mail kept here; the server keeps its mail).
 
 The same in a tab:
 
@@ -326,7 +327,7 @@ When mail comes, ✉ in the row of tabs counts what is unread, and a note shows 
 
 ### Plugins
 
-A plugin is a program of its own that UnifyTerm starts and talks with on its standard input and output (JSON-RPC, one message a line; `docs/plan-plugins.md` is the protocol). It gives data and actions, chats or a calendar say, and UnifyTerm draws them with the keys and the theme of the mail. Being made: the window starts the plugins with `background = true`, shows each one's mark and unread count beside ✉ (faint while it does not run; its tip says why), a note at its foot for each new thing, and runs `on_new`; a plugin that ends is started again after 30 s, then twice as long each time, at most 10 minutes. A plugin's key, or a click on its mark, shows its view in place of the terminal (as `Ctrl-Shift-M` shows the mail), and starts it first when it does not start with the window: its views and filters at the left, the list, the conversation, the same keys as the mail, its own actions on their keys (one that sends asks first), its files opened from its own folder only. Esc goes back to the terminal. A plugin's action that takes what is written (an answer on `r`, say) opens a box under the conversation: Ctrl+Enter sends what is written, asking first as the plugin says to; `>` quotes a message, or words selected, into it; `c` writes something new where the plugin has an action for it. Only the words are written for now: whom to, as the mail's To and Cc, comes with the plugin's list of people. With more than one window open, a plugin runs in one of them; the others show its mark faint.
+A plugin is a program of its own that UnifyTerm starts and talks with on its standard input and output (JSON-RPC, one message a line; `docs/plan-plugins.md` is the protocol). It gives data and actions, chats or a calendar say, and UnifyTerm draws them with the keys and the theme of the mail. Being made: the window starts the plugins with `background = true`, shows each one's mark and unread count beside ✉ (faint while it does not run; its tip says why), a note at its foot for each new thing, and runs `on_new`; a plugin that ends is started again after 30 s, then twice as long each time, at most 10 minutes. A plugin's key, or a click on its mark, shows its view in place of the terminal (as `Ctrl-Shift-M` shows the mail), and starts it first when it does not start with the window: its views and filters at the left, the list, the conversation, the same keys as the mail, its own actions on their keys (one that sends asks first), its files opened from its own folder only. Esc goes back to the terminal. A plugin's action that takes what is written (an answer on `r`, say) opens a box under the conversation: Ctrl+Enter sends what is written, asking first as the plugin says to; `>` quotes a message, or words selected, into it; `c` writes something new where the plugin has an action for it. Only the words are written for now: whom to, as the mail's To and Cc, comes with the plugin's list of people. A plugin keeps its tokens with UnifyTerm (`secret/get`, `secret/set`, `secret/delete`), sealed as the mail's passwords are and apart from every other plugin's; it may open a page in the browser (a sign-in) only within 10 seconds of your running one of its actions, once for each. With more than one window open, a plugin runs in one of them; the others show its mark faint.
 
 ```toml
 [plugins.feishu]
@@ -341,7 +342,11 @@ app_id = "cli_xxx"
 
 `on_new` runs once for each new thing a plugin tells of, with `{title}` (who or what, as `Lin`), `{body}`, `{view}`, `{item}` and `{plugin}` (its name here) in its words, and the mail's names in the same places (`{from}` is the title, `{subject}` the body); the notice is JSON on its input. No shell is between.
 
-NAME is small letters, digits and `-`, not starting with `-`: two of one program (two accounts) are two names. `ut plugin check NAME` starts it, says hello and prints what it offers: its views, its actions (one that sends something must ask first, or it is left out), the tools it gives agents (only those that read or draft), and what it wrote on standard error. `ut plugin add NAME -- PROGRAM` checks it the same way, prints what it offers, and puts it in the settings once it has said hello and you say yes. `ut plugin remove NAME` takes it out with what it keeps in its folder in the data directory. Not on a terminal, both need `--yes`.
+NAME is small letters, digits and `-`, not starting with `-`: two of one program (two accounts) are two names. `ut plugin check NAME` starts it, says hello and prints what it offers: its views, its actions (one that sends something must ask first, or it is left out), the tools it gives agents (only those that read or draft), and what it wrote on standard error. `ut plugin add NAME -- PROGRAM` checks it the same way, prints what it offers, and puts it in the settings once it has said hello and you say yes. `ut plugin remove NAME` takes it out with its secrets and what it keeps in its folder in the data directory. Not on a terminal, both need `--yes`.
+
+### Secrets
+
+The mailboxes' passwords and sign-ins and the plugins' tokens are kept in `secrets.db` in the data directory, each sealed (XChaCha20-Poly1305) with one master key, as a browser keeps passwords: the file alone, copied or read by another program, gives nothing. The system's keychain (Windows' Credential Manager, the macOS Keychain, the Secret Service on Linux) holds that key, one entry for the machine however many mailboxes and plugins there are. Where no keychain can be used (a Linux with no desktop), set `secrets.key_command` to a program that prints a long random key, at least 16 characters, kept in your password manager: the same key each time opens the same secrets. Neither: nothing is kept, and the error says so; a mailbox's `password_command` still works, and UnifyTerm then keeps nothing for it. Passwords that versions before 0.11 kept in the keychain, one entry each, are moved into the secrets the first time they are read, and taken out of the keychain.
 
 ## Environment variables
 
@@ -383,7 +388,7 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut plugin` | The plugins in the settings (see [Plugins](#plugins)) |
 | `ut plugin check NAME` | Start a plugin, say hello, print what it offers and what of it is left out (`check -- PROGRAM` for one not in the settings) |
 | `ut plugin add NAME [--yes] -- PROGRAM [ARGUMENT...]` | Check a plugin, print what it offers, and put it in the settings as `[plugins.NAME]` once you say yes |
-| `ut plugin remove NAME [--yes]` | Take a plugin out: `[plugins.NAME]` and what it keeps in the data directory |
+| `ut plugin remove NAME [--yes]` | Take a plugin out: `[plugins.NAME]`, its secrets, and what it keeps in the data directory |
 | `ut theme` | The themes there are, with a sample of each one's colors; `*` marks the one in use |
 | `ut theme NAME` | Use the theme NAME: it is read first, and one that is wrong is not written |
 | `ut theme show NAME` | Print a theme's file |
@@ -400,7 +405,7 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut mail account list` | The mailboxes, by name |
 | `ut mail account add NAME ADDRESS [--imap H:P] [--smtp H:P] [--login NAME] [--proxy URL] [--auth password\|oauth2]` | Try a mailbox, sign in, and keep it in the settings |
 | `ut mail account remove NAME [--yes]` | Take a mailbox out: its settings, its kept password, the mail kept here |
-| `ut mail login [--account NAME]`, `ut mail logout [--account NAME]` | Keep the password or the sign-in in the system's keychain (tried on the server first), or take it away |
+| `ut mail login [--account NAME]`, `ut mail logout [--account NAME]` | Keep the password or the sign-in in UnifyTerm's [secrets](#secrets) (tried on the server first), or take it away |
 | `ut prompt preview` | The prompt UnifyTerm writes, with the settings and the theme in use (see [The prompt](#the-prompt)) |
 | `ut prompt --shell NAME ...` | The prompt for a shell's hook: what UnifyTerm's tabs run at every prompt |
 
@@ -416,7 +421,7 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 |---|---|---|---|
 | Settings | `%APPDATA%\unifyterm\config.toml` | `~/Library/Application Support/unifyterm/config.toml` | `~/.config/unifyterm/config.toml` |
 | Your own themes | `%APPDATA%\unifyterm\themes` | `~/Library/Application Support/unifyterm/themes` | `~/.config/unifyterm/themes` |
-| History, mail (`mail.db`, its files in `mail-files/`), log, links, command lists (`programs/`) | `%LOCALAPPDATA%\unifyterm` | `~/Library/Application Support/unifyterm` | `~/.local/share/unifyterm` |
+| History, mail (`mail.db`, its files in `mail-files/`), secrets (`secrets.db`), log, links, command lists (`programs/`) | `%LOCALAPPDATA%\unifyterm` | `~/Library/Application Support/unifyterm` | `~/.local/share/unifyterm` |
 
 The history is one SQLite file, `history.db`; a copy works on every system. `update.json` beside it keeps what GitHub last said about the latest version (`updates.check`): once a day the window asks `api.github.com` for it, telling it only `unifyterm/VERSION`.
 

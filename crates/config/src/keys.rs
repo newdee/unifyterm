@@ -93,8 +93,9 @@ impl Key {
             // A tab's shell is told when it starts whether UnifyTerm writes its prompt; how the
             // prompt looks is read again at every prompt (below).
             ("shell", _) | ("terminal", "scrollback") | ("prompt", "enabled") => Applies::NextTab,
-            // The window starts its mail sync again with new mail settings.
-            ("font" | "theme" | "keys" | "prompt" | "mail", _)
+            // The window starts its mail sync again with new mail settings; the secrets' key is
+            // got from where the settings say each time they are opened.
+            ("font" | "theme" | "keys" | "prompt" | "mail" | "secrets", _)
             | ("terminal", "padding")
             | ("window", "tab_bar")
             | ("history", "candidates" | "limit")
@@ -119,7 +120,7 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 92] = [
+pub const KEYS: [Key; 93] = [
     setting("font.family", Kind::Text, "The font."),
     setting("font.size", Kind::Number { least: 6.0, most: 72.0 }, "The font's size, in pixels."),
     setting("font.line_height", Kind::Number { least: 1.0, most: 2.0 }, "A line's height as a multiple of the size."),
@@ -344,7 +345,7 @@ pub const KEYS: [Key; 92] = [
     setting(
         "mail.password_command",
         Kind::Words,
-        "A program that prints the password (an app password or authorization code). Empty: the one ut mail login keeps in the keychain.",
+        "A program that prints the password (an app password or authorization code). Empty: the one ut mail login keeps in UnifyTerm's secrets.",
     ),
     setting(
         "mail.proxy",
@@ -367,5 +368,10 @@ pub const KEYS: [Key; 92] = [
         "mail.oauth_client_id",
         Kind::Text,
         "The application id the browser sign-in uses, for an organization that registered its own. Empty: UnifyTerm's.",
+    ),
+    setting(
+        "secrets.key_command",
+        Kind::Words,
+        "A program that prints the key the passwords and tokens are sealed with (a password manager). Empty: the system's keychain keeps it.",
     ),
 ];

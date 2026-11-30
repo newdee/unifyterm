@@ -582,7 +582,7 @@ impl Workspace {
         let settings_path = file.as_ref().map(|file| file.path.clone());
         let mail_view = cx.new(|cx| mailbox::MailView::new(Arc::clone(&settings), settings_path, cx));
         let mail_events = cx.subscribe_in(&mail_view, window, Self::mail_event);
-        let mail_sync = mailbox::start_syncs(&settings.config.mail);
+        let mail_sync = mailbox::start_syncs(&settings.config);
         let plugins = start_plugins(&settings.config);
         let mut workspace = Self {
             tabs: Vec::new(),
@@ -738,7 +738,7 @@ impl Workspace {
         for old in self.mail.sync.drain(..) {
             old.stop();
         }
-        self.mail.sync = mailbox::start_syncs(&config.mail);
+        self.mail.sync = mailbox::start_syncs(config);
     }
 
     /// The note of new mail was clicked: the mail, at that conversation.
@@ -761,6 +761,10 @@ impl Workspace {
                         this.note = Some((Note::Plugin(note), std::time::Instant::now()));
                     }
                     this.tell_plugin_view(&came.views_changed, cx);
+                    // A sign-in page a plugin asked for, just after the person ran its action.
+                    for url in &came.opens {
+                        cx.open_url(url);
+                    }
                     if came.changed || came.note.is_some() {
                         cx.notify();
                     }
@@ -985,14 +989,14 @@ impl Workspace {
         }
         // Another plugin, or other settings of one: that one starts (again); the others run on.
         if config.plugins != self.settings.config.plugins {
-            self.plugins.update(&config.plugins);
+            self.plugins.update(&config.plugins, &config.secrets.key_command);
         }
         // The setting changed: it is what holds again, not what the key asked before.
         if config.window.tab_bar != self.settings.config.window.tab_bar {
             self.bar.asked = None;
         }
-        // Another mailbox, or another way to it: the sync starts again with it.
-        if config.mail != self.settings.config.mail {
+        // Another mailbox, or another way to it (or to its password): the sync starts again with it.
+        if config.mail != self.settings.config.mail || config.secrets != self.settings.config.secrets {
             self.restart_mail(&config);
             (self.mail.unread, self.mail.newest) = (0, None);
         }
@@ -1962,7 +1966,7 @@ fn window_bindings(config: &Config) -> Vec<KeyBinding> {
 /// The plugins of `config`, the ones that start with the window started.
 fn start_plugins(config: &Config) -> plugins::Plugins {
     let data = unifyterm_history::data_directory().inspect_err(|error| log::warn!("plugins: {error:#}")).ok();
-    plugins::Plugins::start(&config.plugins, data.as_deref(), env!("CARGO_PKG_VERSION"))
+    plugins::Plugins::start(&config.plugins, &config.secrets.key_command, data.as_deref(), env!("CARGO_PKG_VERSION"))
 }
 
 /// Lets a release build print to the console it was started from. It is a
