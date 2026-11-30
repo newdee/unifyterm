@@ -204,7 +204,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `mail.notify` | `true` | A note at the window's foot when mail comes |
 | `mail.auth` | `auto` | How the mailbox logs in: `password`, or `oauth2` (a sign-in in the browser, Microsoft). `auto`: `oauth2` for outlook.com, hotmail.com, live.com and msn.com |
 | `mail.accounts` | | More mailboxes: `[mail.accounts.NAME]`, each a table with the keys above from `address` to `auth` (see [Mail](#mail)) |
-| `plugins` | | Plugins: `[plugins.NAME]`, each a table of `command`, `background`, `keys`, `on_new` and `settings` (see [Plugins](#plugins)) |
+| `plugins` | | Plugins: `[plugins.NAME]`, each a table of `command`, `background`, `keys`, `on_new`, `proxy` and `settings` (see [Plugins](#plugins)) |
 | `mail.oauth_client_id` | UnifyTerm's | The application the browser sign-in uses at Microsoft, for an organization that registered its own |
 | `secrets.key_command` | `[]` | A program, with its arguments, that prints the key the [secrets](#secrets) are sealed with (a password manager: `pass`, `op`, `keepassxc-cli`). Empty: the system's keychain keeps it |
 
@@ -337,12 +337,13 @@ command = ["unifyterm-feishu"]   # the program and its arguments, run with no sh
 background = true                # started with the window, to tell of new messages
 keys = ["ctrl-alt-f"]            # show its view; a default key of the window's gives way to it
 on_new = ["keepane", "send-message", "--to", "%3", "Feishu {title}: {body}"]
+proxy = "socks5://127.0.0.1:7890"  # told to the plugin, for what it reaches; empty: none
 
 [plugins.feishu.settings]        # given to the plugin as they are; UnifyTerm reads none of it
 app_id = "cli_xxx"
 ```
 
-`on_new` runs once for each new thing a plugin tells of, with `{title}` (who or what, as `Lin`), `{body}`, `{view}`, `{item}` and `{plugin}` (its name here) in its words, and the mail's names in the same places (`{from}` is the title, `{subject}` the body); the notice is JSON on its input. No shell is between.
+`on_new` runs once for each new thing a plugin tells of, with `{title}` (who or what, as `Lin`), `{body}`, `{view}`, `{item}` and `{plugin}` (its name here) in its words, and the mail's names in the same places (`{from}` is the title, `{subject}` the body); the notice is JSON on its input. No shell is between. A plugin is told the system's language (as `zh-CN`) and the `proxy` set here. It has 10 seconds to answer what the window asks, and a minute for an action (sending can be slow): an action not answered in time is said to have maybe been done, so that it is looked at before it is done again.
 
 NAME is small letters, digits and `-`, not starting with `-`: two of one program (two accounts) are two names. `ut plugin check NAME` starts it, says hello and prints what it offers: its views, its actions (one that sends something must ask first, or it is left out), the tools it gives agents (only those that read or draft), and what it wrote on standard error. `ut plugin add NAME -- PROGRAM` checks it the same way, prints what it offers, and puts it in the settings once it has said hello and you say yes. `ut plugin remove NAME` takes it out with its secrets and what it keeps in its folder in the data directory. Not on a terminal, both need `--yes`.
 

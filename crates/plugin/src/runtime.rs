@@ -20,6 +20,9 @@ use crate::wire::{GetFile, GetThread, ListEvents, ListItems, Notice, RunAction, 
 /// The first wait after a plugin ends, and the longest.
 pub const RESTART_FIRST: Duration = Duration::from_secs(30);
 pub const RESTART_MOST: Duration = Duration::from_mins(10);
+/// How long an action may take to answer: one that sends reaches a service on the network, and is
+/// not taken for stuck while it may still be sending.
+pub const ACTION_WAIT: Duration = Duration::from_mins(1);
 /// How long a wait for what a plugin says lasts before the stop, and what the window asks, are
 /// looked at again.
 const LISTEN: Duration = Duration::from_millis(50);
@@ -35,6 +38,8 @@ pub struct Spec {
     pub restart: Restart,
     /// How long it may take to answer what the window asks ([`crate::client::CALL_WAIT`]).
     pub answer_within: Duration,
+    /// How long it may take to answer an action ([`ACTION_WAIT`]).
+    pub act_within: Duration,
     /// Answers what it asks: its secrets, the browser.
     pub host: Host,
 }
@@ -233,7 +238,9 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
                 // The person ran one of its actions: it may open the browser for a moment.
                 spec.host.acted();
             }
-            let asked = ask(&mut client, request.ask, spec.answer_within);
+            let within = if matches!(request.ask, Ask::Action(_)) { spec.act_within } else { spec.answer_within };
+            let action = matches!(request.ask, Ask::Action(_));
+            let asked = ask(&mut client, request.ask, within);
             for url in spec.host.opens() {
                 tell(Event::Open(url));
             }
@@ -242,7 +249,11 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
                     let _ = request.reply.send(Ok(answer));
                 }
                 Err(error) => {
-                    let said = format!("{error:#}");
+                    let mut said = format!("{error:#}");
+                    if action && error.downcast_ref::<NoAnswer>().is_some() {
+                        // It may have done it (sent the message) and not said so: the person looks first.
+                        said.push_str(": it may have been done all the same; look before doing it again");
+                    }
                     let _ = request.reply.send(Err(said.clone()));
                     // Stuck, or no longer reading: what it was asked waits in vain; it is ended.
                     if error.downcast_ref::<NoAnswer>().is_some() {

@@ -329,6 +329,7 @@ fn plugins_of(config: &unifyterm_config::Config, data: &std::path::Path) -> Vec<
                 env!("CARGO_PKG_VERSION"),
                 unifyterm_plugin::folder(data, name),
                 plugin.settings_json(),
+                &plugin.proxy,
             ),
             host: Host::new(name, Some(Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command))),
         })

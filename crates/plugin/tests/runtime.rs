@@ -37,6 +37,7 @@ fn running_with(command: Vec<String>, restart: Restart) -> Running {
         params: hello(data.path().to_owned()),
         restart,
         answer_within: ANSWER_WITHIN,
+        act_within: ANSWER_WITHIN * 4,
         host: host(data.path()),
     };
     let (stop, events) = (Arc::new(Stop::default()), Arc::new(Mutex::new(Vec::new())));
@@ -150,6 +151,7 @@ fn no_program_is_said_and_tried_again_and_one_stopped_before_it_starts_is_never_
         params: hello(data.path().to_owned()),
         restart: QUICK,
         answer_within: ANSWER_WITHIN,
+        act_within: ANSWER_WITHIN * 4,
         host: host(data.path()),
     };
     let stop = Stop::default();
@@ -230,4 +232,18 @@ fn a_plugin_keeps_its_token_and_opens_the_browser_while_it_runs_an_action() {
     assert_eq!(note(plugin.ask(run("logout"))), "signed out: done");
     assert_eq!(note(plugin.ask(run("whoami"))), "not signed in");
     let _ = plugin.stop();
+}
+
+#[test]
+fn an_action_is_given_longer_and_one_given_up_on_says_it_may_be_done() {
+    // Each answer takes 600 ms: more than a list may take here (300 ms), less than an action (1.2 s).
+    let plugin = running(fake(&["--slow", "600"]));
+    plugin.until(|events| ups(events) == 1);
+    assert_eq!(note(plugin.ask(run("whoami"))), "not signed in", "an action has longer");
+    let _ = plugin.stop();
+    let slower = running(fake(&["--slow", "2000"]));
+    slower.until(|events| ups(events) == 1);
+    let given_up = slower.ask(run("whoami")).expect_err("no answer in time");
+    assert!(given_up.contains("may have been done"), "{given_up}");
+    let _ = slower.stop();
 }

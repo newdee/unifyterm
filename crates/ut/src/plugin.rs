@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, bail};
-use unifyterm_config::{Config, File};
+use unifyterm_config::{Config, File, Plugin};
 use unifyterm_plugin::client::Client;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
@@ -44,14 +44,14 @@ pub(crate) struct Looked {
     pub(crate) millis: u128,
 }
 
-/// Starts `command` as plugin `name`, greets it with `settings`, and ends it; `host` answers what
-/// it asks meanwhile (its secrets).
-fn look(name: &str, command: &[String], settings: &serde_json::Value, data: &Path, host: Host) -> Result<Looked> {
+/// Starts `command` as plugin `name`, greets it with what `plugin` gives it (its settings, its
+/// proxy), and ends it; `host` answers what it asks meanwhile (its secrets).
+fn look(name: &str, command: &[String], plugin: &Plugin, data: &Path, host: Host) -> Result<Looked> {
     let folder = folder(data, name);
     std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
     let params = InitializeParams {
         started_for: StartedFor::Check,
-        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, settings.clone())
+        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, plugin.settings_json(), &plugin.proxy)
     };
     let started = Instant::now();
     let (mut client, left_out) = Client::start(command, &params, host)?;
@@ -201,7 +201,7 @@ fn add(
     // Only what starts, says hello and keeps the rules is put in the settings. One put in again
     // is given the settings it has.
     let config = Config::load(settings)?;
-    let given = config.plugins.get(name).cloned().unwrap_or_default().settings_json();
+    let given = config.plugins.get(name).cloned().unwrap_or_default();
     let looked = look(name, command, &given, data, host_of(name, &config, data))?;
     write!(out, "{}", describe(name, &looked))?;
     // What it offers is seen before it is let in: it may ask to run with the window and give
@@ -228,7 +228,7 @@ fn after_dashes(words: &[String], form: &str) -> Result<Vec<String>> {
 
 /// Starts and greets a plugin: its name here, its program, its settings, the data directory, what
 /// answers its asks.
-type Look = dyn Fn(&str, &[String], &serde_json::Value, &Path, Host) -> Result<Looked>;
+type Look = dyn Fn(&str, &[String], &Plugin, &Path, Host) -> Result<Looked>;
 
 /// What answers the asks of the plugin `name` of the settings `config`: its secrets are the data
 /// directory's, under its name.
@@ -267,7 +267,7 @@ pub(crate) fn run(
             // A program not in the settings has no folder of its own: a passing one, gone after.
             let scratch = std::env::temp_dir().join(format!("unifyterm-plugin-check-{}", std::process::id()));
             // Nor secrets: it keeps none.
-            let looked = look("check", &command, &serde_json::json!({}), &scratch, Host::new("check", None));
+            let looked = look("check", &command, &Plugin::default(), &scratch, Host::new("check", None));
             let _ = std::fs::remove_dir_all(&scratch);
             let looked = looked?;
             write!(out, "{}", describe(&looked.manifest.name, &looked))?;
@@ -278,7 +278,7 @@ pub(crate) fn run(
             let Some(plugin) = config.plugins.get(*name) else {
                 bail!("no plugin {name} in the settings: 'ut plugin' lists them");
             };
-            let looked = look(name, &plugin.command, &plugin.settings_json(), data, host_of(name, &config, data))?;
+            let looked = look(name, &plugin.command, plugin, data, host_of(name, &config, data))?;
             write!(out, "{}", describe(name, &looked))?;
             Ok(0)
         }
@@ -375,7 +375,7 @@ mod tests {
         .expect("a manifest")
     }
 
-    fn pretend(name: &str, command: &[String], _: &serde_json::Value, data: &Path, _: Host) -> Result<Looked> {
+    fn pretend(name: &str, command: &[String], _: &Plugin, data: &Path, _: Host) -> Result<Looked> {
         // As a plugin does: something of its own in its folder, from its hello on.
         let own = folder(data, name);
         std::fs::create_dir_all(&own)?;

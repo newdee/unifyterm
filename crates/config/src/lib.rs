@@ -632,6 +632,9 @@ pub struct Plugin {
     pub keys: Vec<String>,
     /// A program run for each new thing it tells of, as `mail.on_new`.
     pub on_new: Vec<String>,
+    /// `socks5://host:port` or `http://host:port`: given to the plugin (`proxy` in its hello), for
+    /// what it reaches on the network. Empty: none given.
+    pub proxy: String,
     /// `[plugins.NAME.settings]`: given to the plugin as they are; UnifyTerm reads none of it.
     pub settings: toml::Table,
 }
@@ -750,6 +753,21 @@ impl MailConfig {
     }
 }
 
+/// A proxy as the settings give it (`prefix` names where): empty, or `socks5://host:port`,
+/// `socks5h://…` or `http://host:port`.
+fn check_proxy(prefix: &str, proxy: &str) -> Result<()> {
+    let proxy = proxy.trim();
+    if !proxy.is_empty() {
+        let (scheme, place) = proxy.split_once("://").unwrap_or(("", proxy));
+        let known = matches!(scheme.to_ascii_lowercase().as_str(), "socks5" | "socks5h" | "http");
+        let port = place.trim_end_matches('/').rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        if !known || !port {
+            bail!("{prefix}.proxy is \"{proxy}\": write it as socks5://127.0.0.1:7890 or http://127.0.0.1:7890");
+        }
+    }
+    Ok(())
+}
+
 /// One mailbox's text checked: `prefix` names it in what is said (`mail`, `mail.accounts.qq`).
 fn check_mailbox(prefix: &str, address: &str, imap: &str, smtp: &str, proxy: &str, days: u32) -> Result<()> {
     let address = address.trim();
@@ -766,15 +784,7 @@ fn check_mailbox(prefix: &str, address: &str, imap: &str, smtp: &str, proxy: &st
             bail!("{prefix}.{key} is \"{text}\": write it as host:port, as imap.example.com:993");
         }
     }
-    let proxy = proxy.trim();
-    if !proxy.is_empty() {
-        let (scheme, place) = proxy.split_once("://").unwrap_or(("", proxy));
-        let known = matches!(scheme.to_ascii_lowercase().as_str(), "socks5" | "socks5h" | "http");
-        let port = place.trim_end_matches('/').rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-        if !known || !port {
-            bail!("{prefix}.proxy is \"{proxy}\": write it as socks5://127.0.0.1:7890 or http://127.0.0.1:7890");
-        }
-    }
+    check_proxy(prefix, proxy)?;
     if !MAIL_DAYS.contains(&days) {
         bail!("{prefix}.days is {days}: it must be from {} to {}", MAIL_DAYS.start(), MAIL_DAYS.end());
     }
@@ -1092,6 +1102,7 @@ impl Config {
             if !plugin.on_new.is_empty() && plugin.on_new[0].trim().is_empty() {
                 bail!("plugins.{name}.on_new names no program");
             }
+            check_proxy(&format!("plugins.{name}"), &plugin.proxy)?;
             let owner = format!("plugins.{name}.keys");
             for key in &plugin.keys {
                 match chord::chord(key) {
@@ -1219,6 +1230,21 @@ mod tests {
             refused("[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"Ctrl+Alt+F\"]").contains("write it \"ctrl-alt-f\"")
         );
         assert!(refused("[plugins.feishu]\ncommand = [\"x\"]\ncolour = \"red\"").contains("unknown field"));
+        assert!(
+            refused("[plugins.feishu]\ncommand = [\"x\"]\nproxy = \"127.0.0.1:7890\"")
+                .contains("plugins.feishu.proxy is")
+        );
+        let proxied =
+            Config::parse("[plugins.feishu]\ncommand = [\"x\"]\nproxy = \"socks5://127.0.0.1:7890\"").expect("a proxy");
+        assert_eq!(proxied.plugins["feishu"].proxy, "socks5://127.0.0.1:7890");
+        for bad in ["http://proxy", "ftp://x:21", "socks5://x:99999"] {
+            let text = format!("[plugins.feishu]\ncommand = [\"x\"]\nproxy = \"{bad}\"");
+            assert!(refused(&text).contains("plugins.feishu.proxy is"), "{bad}");
+        }
+        for fine in ["  ", "HTTP://127.0.0.1:8080", "socks5h://localhost:1080/"] {
+            let text = format!("[plugins.feishu]\ncommand = [\"x\"]\nproxy = \"{fine}\"");
+            assert!(Config::parse(&text).is_ok(), "{fine:?}");
+        }
         let clash = "[keys]\ncopy = [\"ctrl-alt-f\"]\n[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"ctrl-alt-f\"]";
         assert!(refused(clash).contains("keys.copy and plugins.feishu.keys both have"), "{}", refused(clash));
         let two = "[plugins.a]\ncommand = [\"x\"]\nkeys = [\"f9\"]\n[plugins.b]\ncommand = [\"y\"]\nkeys = [\"f9\"]";

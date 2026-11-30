@@ -36,8 +36,10 @@ use crate::plugins::{Shown, State};
 use crate::terminal::{Backdrop, Settings};
 use crate::{seen_through, solid};
 
-/// The longest the view waits for an answer before it says there is none.
+/// The longest the view waits for an answer before it says there is none: longer than the plugin
+/// is given, so that what the plugin's thread says of it (stuck, maybe done) is what is shown.
 const ANSWER_MOST: Duration = Duration::from_secs(30);
+const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runtime::ACTION_WAIT.as_secs() + 15);
 
 /// What the view tells the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +262,7 @@ impl PluginView {
             let why = format!("{} is not started", self.name);
             return then(self, Err(why), cx);
         };
+        let wait = if matches!(ask, Ask::Action(_)) { ACTION_ANSWER_MOST } else { ANSWER_MOST };
         let (reply, answer) = std::sync::mpsc::channel();
         if asks.send(Request { ask, reply }).is_err() {
             let why = format!("{} has ended", self.name);
@@ -268,7 +271,7 @@ impl PluginView {
         cx.spawn(async move |this, cx| {
             let got = cx
                 .background_spawn(async move {
-                    answer.recv_timeout(ANSWER_MOST).unwrap_or_else(|_| Err("no answer came".to_owned()))
+                    answer.recv_timeout(wait).unwrap_or_else(|_| Err("no answer came".to_owned()))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

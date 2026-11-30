@@ -284,7 +284,8 @@ fn answer(
                 dir.clone_into(&mut data_dir.lock().expect("lock poisoned"));
             }
             if let Some(started) = params.get("startedFor").and_then(Value::as_str) {
-                started.clone_into(&mut started_for.lock().expect("lock poisoned"));
+                let locale = params.get("locale").and_then(Value::as_str).unwrap_or("none");
+                format!("{started}, in {locale}").clone_into(&mut started_for.lock().expect("lock poisoned"));
             }
             Ok(manifest(asked))
         }

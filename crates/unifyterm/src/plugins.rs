@@ -239,8 +239,12 @@ impl Plugins {
             one.state = State::Down { why: "no data directory".into(), again_at: Instant::now() };
             return;
         };
-        let params =
-            InitializeParams::from_host(&self.version, unifyterm_plugin::folder(&data, name), plugin.settings_json());
+        let params = InitializeParams::from_host(
+            &self.version,
+            unifyterm_plugin::folder(&data, name),
+            plugin.settings_json(),
+            &plugin.proxy,
+        );
         // Its secrets: sealed in the data directory's, under its name in the settings.
         let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &self.key_command);
         let spec = Spec {
@@ -248,6 +252,7 @@ impl Plugins {
             params,
             restart: Restart::default(),
             answer_within: unifyterm_plugin::client::CALL_WAIT,
+            act_within: runtime::ACTION_WAIT,
             host: Host::new(name, Some(secrets)),
         };
         match keep(name.to_owned(), spec, data, self.send.clone()) {

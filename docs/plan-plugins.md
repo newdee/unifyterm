@@ -75,6 +75,10 @@
 
 宿主只认它知道的协议版本；`protocol` 对不上时视图里说明版本不合，不启动。
 
+`locale` 是系统的语言（`zh-CN`；Unix 的 `zh_CN.UTF-8` 也读成这样；读不出时 `en`），`proxy` 是设置里 `[plugins.NAME] proxy`（写法同邮箱的，空则不给）。（0.11 改：0.10 固定发 `en`、不发 proxy，ut-plugins 的飞书插件反馈。）
+
+等多久：`initialize` 和别的调用 10 秒，`action/run` 1 分钟（发送要经网络）；超时就当插件卡死、重启它，`action/run` 超时的说明里写"可能已经做了，再做之前先看一眼"。宿主一次只问插件一件事，按顺序。
+
 `startedFor`（第二期加，旧插件不认识会跳过）：`window` 窗口（视图、计数、提示）、`check` 是 `ut plugin check`/`add`（打个招呼就结束）、`tools` 是 `ut mcp` 为 agent 启动的（只用它的工具，不必收新消息）。
 
 ## 五、视图类型（宿主来画）
@@ -115,7 +119,7 @@
   - message：`{id, author, mine, time, text, quoted, files:[{name, bytes}]}`
   - `text` 是纯文本，宿主照纯文本显示（不执行、不加载任何外部内容）
 - 附件：`file/get` `{view, item, message, index}` → `{path}`（插件把文件写进自己的 `dataDir`）
-- 已读：`thread/get` 就是"用户打开看了这条"。标不标已读、何时标，由插件决定（聊天通常打开即读）；未读数变了，插件发 `badge` 和 `view/changed`。UnifyTerm 不另发"标已读"。
+- 已读：`thread/get` 就是"用户打开看了这条"。服务没有"标已读"接口时（飞书），插件可以在自己的 `dataDir` 里记"在 UnifyTerm 里打开过"。标不标已读、何时标，由插件决定（聊天通常打开即读）；未读数变了，插件发 `badge` 和 `view/changed`。UnifyTerm 不另发"标已读"。
 
 ### `agenda`：日历
 
