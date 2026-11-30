@@ -49,6 +49,15 @@ foreach ($message in 'Start the notes', 'Add the release table', 'Say which shel
 $drive = @('U', 'V', 'W', 'X', 'Y', 'Z') | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
 if (-not $drive) { throw 'promo: no free drive letter (U to Z) for the demo folder' }
 subst "${drive}:" $demo
+# ut and the agents' fixture on the demo drive too: a scene's settings name no path of this machine (see Record).
+# In a folder whose name begins with a dot: ls in a scene does not list it.
+$hidden = New-Item -ItemType Directory -Force (Join-Path $demo '.promo')
+# Nor does git: the prompt's count of untracked files stays as it was.
+Add-Content (Join-Path $demo '.git/info/exclude') '.promo/'
+Copy-Item (Join-Path (Split-Path $Exe) 'ut.exe') $hidden
+Copy-Item (Join-Path $root 'crates/unifyterm/tests/fixtures/agents.json') $hidden
+$demoUt = "${drive}:/.promo/ut.exe"
+$demoFixture = "${drive}:/.promo/agents.json"
 # Larger letters than the default: the window is shown smaller in the video and the GIF.
 $big = "[font]`nsize = 20`n"
 # The words on the cards, one line a scene (written by an agent from the README, checked against it).
@@ -279,6 +288,13 @@ function Shots([string]$scene, [int]$count, [int]$every = 80) {
 # is $config when given (on the demo drive: a scene that shows its name shows no path of this machine).
 # No scene asks GitHub for a newer version unless its settings say so: the pictures do not depend on the network.
 function Record([string]$scene, [string]$toml, [string]$keys, [hashtable]$data = @{}, [string]$config = '') {
+    # What the settings hold, the window may show (a plugin's program in the plugins' panel): no path of
+    # this machine, its user's folder or this repository, goes in; what a scene needs is on the demo drive.
+    foreach ($mine in @($HOME, $root) | Where-Object { $_ }) {
+        foreach ($written in $mine, ($mine -replace '\\', '\\'), ($mine -replace '\\', '/')) {
+            if ($toml.IndexOf($written, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "promo: the settings of $scene name a path of this machine ($written): put it on the demo drive" }
+        }
+    }
     $dir = Join-Path $work "data-$scene"; New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($file in $data.Keys) { [IO.File]::WriteAllText((Join-Path $dir $file), $data[$file]) }
     if (-not $toml.Contains('[updates]')) { $toml += "`n[updates]`ncheck = false`n" }
@@ -395,8 +411,8 @@ Save-Still 's5' 'explain' 300
 
 # 6. The agents beside the terminal (made-up agents, from the tests' fixture).
 $script:frame = 0
-$fixture = (Join-Path $root 'crates/unifyterm/tests/fixtures/agents.json') -replace '\\', '/'
-$ut = (Join-Path (Split-Path $Exe) 'ut.exe') -replace '\\', '/'
+$fixture = $demoFixture
+$ut = $demoUt
 $agents = "[agents]`nsidebar = true`ncommand = ['$ut', 'cat', '$fixture']"
 $keys = (Shots 's6' 4 200) + (Typed 's6' "cat notes.md | head -4") + "{ENTER}" + (Shots 's6' 8)
 Record 's6' $agents $keys
@@ -464,8 +480,8 @@ function Record-Second([string]$scene, [string]$toml, [string]$keys, [hashtable]
     finally { if ($null -ne $noColor) { $env:NO_COLOR = $noColor }; Remove-Item $config -ErrorAction SilentlyContinue }
 }
 function Theme([string]$name) { "[theme]`nname = `"$name`"`n" }
-$fixture = (Join-Path $root 'crates/unifyterm/tests/fixtures/agents.json') -replace '\\', '/'
-$ut = (Join-Path (Split-Path $Exe) 'ut.exe') -replace '\\', '/'
+$fixture = $demoFixture
+$ut = $demoUt
 $agents = "[agents]`ncommand = ['$ut', 'cat', '$fixture']`n"
 
 # 2. The themes: the list with each one's colors, then two of them put to use.
@@ -549,8 +565,8 @@ function Record-Third([string]$scene, [string]$toml, [string]$keys, [hashtable]$
     finally { if ($null -ne $noColor) { $env:NO_COLOR = $noColor }; Remove-Item $config -ErrorAction SilentlyContinue }
 }
 function Theme([string]$name) { "[theme]`nname = `"$name`"`n" }
-$fixture = (Join-Path $root 'crates/unifyterm/tests/fixtures/agents.json') -replace '\\', '/'
-$ut = (Join-Path (Split-Path $Exe) 'ut.exe') -replace '\\', '/'
+$fixture = $demoFixture
+$ut = $demoUt
 $agents = "[agents]`nsidebar = true`ncommand = ['$ut', 'cat', '$fixture']`n"
 $fakeMailbox = Join-Path (Split-Path $Exe) 'examples\fake_mailbox.exe'
 # A pretend mailbox for one scene (another mail after `$later` seconds, when given), and the [mail] settings that read it.
@@ -669,7 +685,7 @@ $catalog = @{ format = 1; plugins = @(
 ) } | ConvertTo-Json -Depth 6
 [IO.File]::WriteAllText("$plugins\plugins.json", $catalog)
 $source = @{ 'plugin-sources.json' = "[`"file:///${drive}:/plugins/plugins.json`"]" }
-$calendar = "[plugins.calendar]`ncommand = [`"$($fakePlugin -replace '\\', '\\')`"]`nbackground = true`npinned = true`n"
+$calendar = "[plugins.calendar]`ncommand = [`"${drive}:\\plugins\\calendar.exe`"]`nbackground = true`npinned = true`n"
 # A pretend mailbox, as the third video has it.
 function Start-Mailbox([string]$scene) {
     $port = Get-Random -Minimum 20000 -Maximum 40000
@@ -734,11 +750,12 @@ if (Wanted 'mail') {
 $feishu = $env:PROMO_FEISHU
 $feishuRepo = $env:PROMO_FEISHU_DEMO
 if ($feishu -and $feishuRepo -and ((Wanted 'feishu') -or (Wanted 'side'))) {
-    $fakeLark = Join-Path $feishuRepo 'target\debug\examples\fake_lark.exe'
-    $world = Join-Path $work 'feishu-demo'; New-Item -ItemType Directory -Force $world | Out-Null
-    $escape = { param([string]$path) $path -replace '\\', '\\' }
-    $feishuToml = "[plugins.feishu]`ncommand = [`"$(& $escape $feishu)`"]`nbackground = true`npinned = true`n" +
-        "[plugins.feishu.settings]`nlark_cli = [`"$(& $escape $fakeLark)`", `"--fake-dir`", `"$(& $escape $world)`"]`nlocale = `"zh-CN`"`n"
+    # The plugin, the pretend lark-cli and the chats on the demo drive: the settings name no path of this machine.
+    $world = "${drive}:\feishu-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+    Copy-Item $feishu "$plugins\unifyterm-feishu.exe"
+    Copy-Item (Join-Path $feishuRepo 'target\debug\examples\fake_lark.exe') "$plugins\fake_lark.exe"
+    $feishuToml = "[plugins.feishu]`ncommand = [`"${drive}:\\plugins\\unifyterm-feishu.exe`"]`nbackground = true`npinned = true`n" +
+        "[plugins.feishu.settings]`nlark_cli = [`"${drive}:\\plugins\\fake_lark.exe`", `"--fake-dir`", `"${drive}:\\feishu-demo`"]`nlocale = `"zh-CN`"`n"
     # Each scene starts from the same chats: a reply changes the copy.
     function Reset-World { Copy-Item (Join-Path $feishuRepo 'feishu\demo\world.json') $world -Force; Remove-Item (Join-Path $world 'calls.jsonl') -ErrorAction SilentlyContinue }
     if (Wanted 'feishu') {
@@ -759,7 +776,7 @@ if ($feishu -and $feishuRepo -and ((Wanted 'feishu') -or (Wanted 'side'))) {
 } elseif (-not $Only) {
     Write-Warning 'promo: PROMO_FEISHU and PROMO_FEISHU_DEMO name no Feishu plugin: its two scenes are left out'
 }
-Remove-Item $plugins -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item $plugins, "${drive}:\feishu-demo" -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # 7. How to get it.
