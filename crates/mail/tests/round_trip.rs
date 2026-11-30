@@ -68,6 +68,26 @@ fn plan_of(address: &str, fake: &Fake, folder: &std::path::Path, password: &str,
 }
 
 #[test]
+fn a_mailbox_with_its_password_in_the_secrets_syncs_and_sends() {
+    // What `ut mail login` keeps (and what a password moved from the keychain becomes): no
+    // password_command, the password in the secrets.
+    let fake = Fake::start(ME, PASSWORD).expect("servers");
+    let folder = tempfile::tempdir().expect("folder");
+    let plan = Plan { password_command: Vec::new(), ..plan(&fake, folder.path(), PASSWORD) };
+    assert!(sync::once(&plan).is_err(), "nothing kept yet: refused");
+    unifyterm_mail::keep_credential(&plan, &Credential::Password(PASSWORD.into()), None).expect("kept");
+    fake.deliver("INBOX", &mail("k1@example.com", "Lin <lin@example.com>", ME, "Kept", "", "hello"), Read::Unseen);
+    sync::once(&plan).expect("synced with the password from the secrets");
+    let store = Store::open(&plan.store).expect("store");
+    let thread = store.threads(10, Filter::Inbox, None).expect("list")[0].id;
+    unifyterm_mail::send_answer(std::slice::from_ref(&plan), thread, "Got it.").expect("sent with it too");
+    let went = fake.sent().iter().any(|(_, _, data)| String::from_utf8_lossy(data).contains("Got it."));
+    assert!(went, "the answer went out");
+    let file = std::fs::read(folder.path().join("secrets.db")).expect("the secrets");
+    assert!(!file.windows(PASSWORD.len()).any(|window| window == PASSWORD.as_bytes()), "sealed in the file");
+}
+
+#[test]
 fn mail_comes_is_read_answered_and_kept() {
     let fake = Fake::start("me@example.com", PASSWORD).expect("servers");
     let folder = tempfile::tempdir().expect("folder");
