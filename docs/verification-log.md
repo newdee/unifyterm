@@ -1,5 +1,8 @@
 # 验收记录
 
+## 2026-11-30 · 0.13.0：插件源；macOS 改用 cask
+
+内容是 `c06ac7a`（插件源）和 `23223a3`（Homebrew cask），验收记录在下面两节；两个提交的 CI 三平台都通过（`46374536424`、`46371623118`）。发版前：版本号 0.12.0 → 0.13.0（`Cargo.toml`、网页 5 处）；许可证清单重新生成，`-Check` 通过；site 检查 0 失败。发布说明按用户能感知的变化写，单独写明了默认源还没有 `plugins.json`。
 ## 2026-11-30 · 插件第三期：插件源（`ut plugin source|search|install|update`）
 
 - 做了什么：`crates/ut/src/plugin/source.rs`（源、`plugins.json` 格式 1、下载和 sha256 校验、`plugin-programs/NAME/VERSION/`、`installed.json`、semver 比较）；`ut plugin` 新增 `search`、`install`、`update`、`source list|add|remove`；`remove` 连同下载的程序一起删。`ut.json`（随程序发布的命令描述）重新生成。设计写在 `docs/plan-plugins.md` 第十三节"插件源"，README 插件一节和命令表都加上了。新依赖 `ureq`、`sha2` 原来就在依赖树里，`notices.ps1 -Check` 没有变化。
