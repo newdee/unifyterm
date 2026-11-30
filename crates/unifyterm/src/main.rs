@@ -815,8 +815,8 @@ impl Workspace {
                     let plugins = &this.plugins;
                     this.side.update(cx, |side, cx| {
                         side.use_plugins(plugins, cx);
-                        for (plugin, view) in &came.views_changed {
-                            side.view_changed(plugin, view, cx);
+                        for changed in &came.views_changed {
+                            side.view_changed(&changed.plugin, &changed.view, cx);
                         }
                     });
                     // A sign-in page a plugin asked for, just after the person ran its action.
@@ -934,7 +934,7 @@ impl Workspace {
     }
 
     /// Tells the plugin's view how its plugin is now, and which views changed.
-    fn tell_plugin_view(&mut self, changed: &[(String, String)], cx: &mut Context<'_, Self>) {
+    fn tell_plugin_view(&mut self, changed: &[plugins::Changed], cx: &mut Context<'_, Self>) {
         let Some(one) = &self.plugin_view else { return };
         let view = one.view.clone();
         let name = view.read(cx).name().to_owned();
@@ -947,10 +947,8 @@ impl Workspace {
         let (asks, folder) = (self.plugins.asker(&name), self.plugins.folder(&name));
         view.update(cx, |view, cx| {
             view.use_plugin(&shown, asks, folder, cx);
-            for (plugin, changed) in changed {
-                if *plugin == name {
-                    view.view_changed(changed, cx);
-                }
+            for changed in changed.iter().filter(|changed| changed.plugin == name) {
+                view.view_changed(&changed.view, changed.items.as_deref(), cx);
             }
         });
     }

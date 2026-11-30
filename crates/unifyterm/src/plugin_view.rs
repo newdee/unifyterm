@@ -226,11 +226,39 @@ impl PluginView {
         cx.notify();
     }
 
-    /// The plugin said `view`'s items changed: read again when it is the one shown.
-    pub(crate) fn view_changed(&mut self, view: &str, cx: &mut Context<'_, Self>) {
-        if self.current_view().is_some_and(|shown| shown.id == view) {
-            self.read_list(cx);
+    /// The plugin said `view`'s items changed (`items`; none: any): when it is the one shown its list
+    /// is read again, and the conversation open when it is among them (a new message, a draft an
+    /// agent wrote), the cursor kept on the message it was on.
+    pub(crate) fn view_changed(&mut self, view: &str, items: Option<&[String]>, cx: &mut Context<'_, Self>) {
+        if self.current_view().is_none_or(|shown| shown.id != view) {
+            return;
         }
+        self.read_list(cx);
+        if let Some(open) = self.chosen.clone()
+            && opened_changed(&open, items)
+            && !self.is_agenda()
+        {
+            self.read_thread_again(open, cx);
+        }
+    }
+
+    /// Reads the conversation `id` again in place: the message at the cursor stays the one it was.
+    fn read_thread_again(&mut self, id: String, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view().map(|view| view.id.clone()) else { return };
+        let was = self.current_message().map(|message| message.id.clone());
+        self.threads_asked += 1;
+        let asked = self.threads_asked;
+        self.ask(Ask::Thread(ThreadGetParams { view, id }), cx, move |this, got, _| match got {
+            _ if asked != this.threads_asked => {}
+            Ok(Answer::Thread(thread)) => {
+                let last = thread.messages.len().saturating_sub(1);
+                this.nav.message_at =
+                    was.and_then(|was| thread.messages.iter().position(|message| message.id == was)).unwrap_or(last);
+                this.thread = Some(thread);
+            }
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
     }
 
     fn views(&self) -> &[View] {
@@ -550,6 +578,12 @@ impl PluginView {
             let ask = send_question(action);
             self.writing = Some(Writing { to, title: action.title.clone(), ask, body: String::new() });
         }
+        // An answer begins with the draft waiting in its conversation (an agent's, the plugin's),
+        // whichever key began it.
+        let draft = self.thread.as_ref().filter(|_| action.on == Scope::Thread).and_then(|thread| thread.draft.clone());
+        if let (Some(writing), Some(draft)) = (&mut self.writing, draft) {
+            begin_with_draft(writing, &draft);
+        }
         self.nav.zone = Zone::Compose;
         self.nav.mode = Mode::Insert;
     }
@@ -865,6 +899,19 @@ fn action_params(action: &Action, view: &str, chosen: Option<&str>, message: Opt
         compose: None,
         form: None,
     }
+}
+
+/// An answer begun with nothing written begins with the conversation's draft; one with words
+/// written keeps them.
+fn begin_with_draft(writing: &mut Writing, draft: &str) {
+    if writing.body.trim().is_empty() {
+        draft.trim_end().clone_into(&mut writing.body);
+    }
+}
+
+/// Whether the conversation `open` is among the items a `view/changed` names (none named: any).
+fn opened_changed(open: &str, items: Option<&[String]>) -> bool {
+    items.is_none_or(|items| items.iter().any(|item| item == open))
 }
 
 /// `text` quoted (each line after "> ") at the head of `body`, a line between.
@@ -1736,6 +1783,20 @@ mod tests {
         let action = |id: &str| manifest.actions.iter().find(|action| action.id == id).expect("in the manifest");
         assert_eq!(send_question(action("reply")), "Send?");
         assert_eq!(send_question(action("read")), "Mark read?", "no words of its own: its title asked");
+    }
+
+    #[test]
+    fn an_answer_begins_with_the_draft_and_a_changed_open_conversation_is_read_again() {
+        let mut empty = writing(Some("c2"), "");
+        begin_with_draft(&mut empty, "Thanks: the page is back.\n");
+        assert_eq!(empty.body, "Thanks: the page is back.", "nothing written: the draft");
+        let mut begun = writing(Some("c2"), "my own words");
+        begin_with_draft(&mut begun, "the draft");
+        assert_eq!(begun.body, "my own words", "words written are kept");
+        assert!(opened_changed("c1", None), "none named: any, the open one too");
+        assert!(opened_changed("c1", Some(&["c3".into(), "c1".into()])));
+        assert!(!opened_changed("c1", Some(&["c3".into()])), "another changed");
+        assert!(!opened_changed("c1", Some(&[])), "none changed");
     }
 
     #[test]

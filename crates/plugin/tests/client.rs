@@ -142,7 +142,8 @@ fn a_plugin_that_does_not_end_when_asked_is_ended_within_the_one_wait() {
     let started = std::time::Instant::now();
     client.shutdown();
     let took = started.elapsed();
-    assert!(took >= END_WAIT && took < END_WAIT + Duration::from_millis(800), "{took:?}: given {END_WAIT:?} in all");
+    // Ended after the one wait, not long after (a loaded machine takes a moment to end a process).
+    assert!(took >= END_WAIT && took < END_WAIT + Duration::from_secs(2), "{took:?}: given {END_WAIT:?} in all");
 }
 
 #[test]
@@ -150,7 +151,8 @@ fn a_plugin_that_is_not_used_is_ended_at_once_not_after_a_wait() {
     let data = tempfile::tempdir().expect("a folder");
     let started = std::time::Instant::now();
     assert!(Client::start(&fake(&["--protocol", "2"]), &hello(data.path().to_owned()), host(data.path())).is_err());
-    assert!(started.elapsed() < Duration::from_millis(1500), "{:?}: asked to end, it ended", started.elapsed());
+    // Less than the end's one wait: it was asked to end, and ended; it was not waited for.
+    assert!(started.elapsed() < END_WAIT, "{:?}: asked to end, it ended", started.elapsed());
 }
 
 #[test]

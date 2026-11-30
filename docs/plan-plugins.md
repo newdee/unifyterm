@@ -146,7 +146,7 @@
 
 - `key` 是在那个区里按的键；和宿主自己的键冲突时，宿主的键优先，帮助里写明哪个没生效。
 - `confirm`：宿主先弹确认框，按 `y` 才执行。**会发出东西的动作必须带 `confirm`**（宿主检查：动作有 `sends: true` 却没有 `confirm` 的，宿主拒绝这个动作）。
-- `input: "compose"`：宿主打开写的区（收件人、正文，和邮件一样；第一期只有正文，收件人等 `people/suggest` 一起做）；`input: {form}`：宿主打开这张表单。
+- `input: "compose"`：宿主打开写的区（收件人、正文，和邮件一样；第一期只有正文，收件人等 `people/suggest` 一起做）；会话有 `draft` 时，开始回复就把草稿放进写的区（0.12）；`input: {form}`：宿主打开这张表单。
 - 执行：宿主 → 插件 `action/run` `{action, view, item, message, compose}` → `{note, open}`
   - `compose`：`{to, cc, subject, body}`，只有写的动作才带。发到哪里（`view` `item` `message`）按开始写的那一刻定，之后换了选中的会话也不变；换会话时没发出去的回复丢掉（和邮件一样），新写的留着。
 
@@ -154,7 +154,7 @@
 
 | 方法 | 参数 | 宿主做什么 |
 |---|---|---|
-| `view/changed` | `{view, items?}` | 视图开着就重新取（只取变了的 `items`） |
+| `view/changed` | `{view, items?}` | 视图开着就重新取列表；打开着的会话在 `items` 里（没给 `items` 就是都变了）时也重读这个会话，光标留在原来那条消息上（0.12） |
 | `badge` | `{view, count}` | 标签栏上这个插件的图标显示数字 |
 | `notify` | `{view, item, title, body}` | 窗口底部一条提示（和新邮件共用一个位置，新的替换旧的）；跑 `on_new`：占位符 `{title}` `{body}` `{view}` `{item}` `{plugin}`，邮件的名字按位置也认（`{from}` 是 title，`{subject}`/`{snippet}` 是 body，`{thread}` 是 item，`{account}` 是插件名）；notify 本身以 JSON 写到它的标准输入 |
 | `status` | `{text, tone}` | 视图顶部的状态行（"已同步 10:42"、"登录过期"） |

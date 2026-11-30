@@ -136,6 +136,15 @@ pub(crate) struct Note {
     pub(crate) body: String,
 }
 
+/// A plugin's view whose items changed (`view/changed`): which items, when it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Changed {
+    pub(crate) plugin: String,
+    pub(crate) view: String,
+    /// The items that changed; none: any of them.
+    pub(crate) items: Option<Vec<String>>,
+}
+
 /// What came from the plugins since the window last looked.
 #[derive(Debug, Default)]
 pub(crate) struct Came {
@@ -143,8 +152,8 @@ pub(crate) struct Came {
     pub(crate) changed: bool,
     /// The newest new thing, for the note.
     pub(crate) note: Option<Note>,
-    /// The views whose items changed: the plugin, the view.
-    pub(crate) views_changed: Vec<(String, String)>,
+    /// The views whose items changed.
+    pub(crate) views_changed: Vec<Changed>,
     /// Addresses to open in the browser: a plugin asked, just after the person ran its action.
     pub(crate) opens: Vec<String>,
 }
@@ -340,7 +349,11 @@ impl Plugins {
                         came.changed |= one.status.as_deref() != Some(status.text.as_str());
                         one.status = Some(status.text);
                     }
-                    Notice::ViewChanged(changed) => came.views_changed.push((name.clone(), changed.view)),
+                    Notice::ViewChanged(changed) => came.views_changed.push(Changed {
+                        plugin: name.clone(),
+                        view: changed.view,
+                        items: changed.items,
+                    }),
                     Notice::Log(_) | Notice::Unknown(_) => {}
                 },
             }

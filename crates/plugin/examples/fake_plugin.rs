@@ -14,6 +14,7 @@
 //! --slow MS          wait this long before each answer
 //! --crash-after N    end, unasked, after N answers
 //! --notify-every MS  tell of a new message (and the unread count) this often
+//! --change-every MS  add a message to Lin's conversation (c1) this often, and say it changed (view/changed)
 //! --stderr           write a line on standard error first, and one for the log (`host/log`)
 //! --sloppy           offer an action that sends and asks nothing first
 //! --long             write a line longer than a message may be before each answer
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use unifyterm_plugin::types::{Badge, Log, Notify};
+use unifyterm_plugin::types::{Badge, Log, Notify, ViewChanged};
 use unifyterm_plugin::wire::{self, Incoming, Notice};
 
 /// How long `--deaf` reads nothing before it ends.
@@ -54,6 +55,7 @@ struct Asked {
     slow: Option<u64>,
     crash_after: Option<u64>,
     notify_every: Option<u64>,
+    change_every: Option<u64>,
     wrong: Vec<Wrong>,
 }
 
@@ -73,6 +75,7 @@ fn asked() -> Asked {
             "--slow" => asked.slow = number(),
             "--crash-after" => asked.crash_after = number(),
             "--notify-every" => asked.notify_every = number(),
+            "--change-every" => asked.change_every = number(),
             "--garbage" => asked.wrong.push(Wrong::Garbage),
             "--stderr" => asked.wrong.push(Wrong::Stderr),
             "--sloppy" => asked.wrong.push(Wrong::Sloppy),
@@ -87,6 +90,9 @@ fn asked() -> Asked {
     }
     asked
 }
+
+/// How many messages `--change-every` has added to Lin's conversation.
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// One line out; the lines of the thread that tells of new messages are not mixed into it.
 fn send(out: &Mutex<std::io::Stdout>, line: &str) {
@@ -302,11 +308,18 @@ fn answer(
             let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
             // Ops' conversation has an answer waiting, written but not sent.
             let draft = (id == "c2").then_some("Thanks: the page is back on our side too.");
-            Ok(json!({"id": id, "title": "Lin", "people": ["Lin"], "draft": draft, "messages": [
-                {"id": "m1", "author": "Lin", "time": LIN_BEFORE, "text": "The release was Friday; marketing asks for Thursday morning."},
-                {"id": "m2", "author": "Lin", "time": LIN_ASKED, "text": "Can the build and the tests make it?",
-                 "files": [{"name": "plan.txt", "bytes": 12}]}
-            ]}))
+            let mut messages = vec![
+                json!({"id": "m1", "author": "Lin", "time": LIN_BEFORE, "text": "The release was Friday; marketing asks for Thursday morning."}),
+                json!({"id": "m2", "author": "Lin", "time": LIN_ASKED, "text": "Can the build and the tests make it?",
+                       "files": [{"name": "plan.txt", "bytes": 12}]}),
+            ];
+            if id == "c1" {
+                for n in 1..=CHANGES.load(std::sync::atomic::Ordering::Relaxed) {
+                    let at = LIN_ASKED + i64::try_from(n).unwrap_or(0) * 60_000;
+                    messages.push(json!({"id": format!("u{n}"), "author": "Lin", "time": at, "text": format!("One more thing ({n})")}));
+                }
+            }
+            Ok(json!({"id": id, "title": "Lin", "people": ["Lin"], "draft": draft, "messages": messages}))
         }
         "file/get" => {
             let folder = data_dir.lock().expect("lock poisoned").clone();
@@ -390,6 +403,19 @@ fn main() {
                     if let Ok(line) = notice.line() {
                         send(&out, &line);
                     }
+                }
+            }
+        });
+    }
+    if let Some(every) = asked.change_every {
+        let out = Arc::clone(&out);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(every));
+                CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let changed = Notice::ViewChanged(ViewChanged { view: "chats".into(), items: Some(vec!["c1".into()]) });
+                if let Ok(line) = changed.line() {
+                    send(&out, &line);
                 }
             }
         });
