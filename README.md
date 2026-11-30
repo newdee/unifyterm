@@ -40,12 +40,14 @@ Then take the old icon out of the Dock and put UnifyTerm in from `/Applications`
 brew install newdee/tap/unifyterm
 ```
 
-Homebrew 6 and later load a cask or formula of a tap that is not their own only once it is trusted. The full name above installs it; before `brew upgrade unifyterm` or any other use of the short name, trust it once (`--cask` or `--formula` trusts this one, not the whole tap):
+Homebrew 6 and later load a cask or formula of a tap that is not their own only once it is trusted. The full name above installs it; before `brew upgrade` or any other use of the short name, trust it once (`--cask` or `--formula` trusts this one, not the whole tap):
 
 ```bash
 brew trust --cask newdee/tap/unifyterm      # macOS; on Linux: brew trust --formula newdee/tap/unifyterm
-brew upgrade unifyterm
+brew upgrade --cask unifyterm               # macOS; on Linux: brew upgrade unifyterm
 ```
+
+The tap has a cask and a formula of the same name: on macOS say `--cask`, or Homebrew may take the name for the formula.
 
 Or with one line, for you alone (no root): it puts `unifyterm` and `ut` in `~/.local/bin`, UnifyTerm.app in `~/Applications` on macOS, a menu entry on Linux.
 
@@ -77,7 +79,7 @@ irm https://raw.githubusercontent.com/newdee/unifyterm/main/install.ps1 | iex
 | Debian, Ubuntu | `unifyterm_VERSION-1_amd64.deb`: `sudo apt install ./unifyterm_VERSION-1_amd64.deb` |
 | Other Linux | `unifyterm-VERSION-x86_64.AppImage`, or the `.tar.gz` |
 
-On Linux the window needs Vulkan and xkbcommon (on Debian and Ubuntu: `mesa-vulkan-drivers libxkbcommon-x11-0`). Updating: `brew upgrade unifyterm`, `scoop update unifyterm`, or the same one line again.
+On Linux the window needs Vulkan and xkbcommon (on Debian and Ubuntu: `mesa-vulkan-drivers libxkbcommon-x11-0`). Updating: `brew upgrade --cask unifyterm` (macOS), `brew upgrade unifyterm` (Linux), `scoop update unifyterm`, or the same one line again.
 
 The macOS builds are signed with a Developer ID, so the system keychain's "Always Allow" for UnifyTerm's master key (see [Secrets](#secrets)) lasts from one update to the next. They are not notarized yet: a `.dmg` downloaded in a browser, and the cask, may be checked once when first opened (right-click the app, then "Open"); `install.sh` is not. The Windows builds are not signed yet: SmartScreen may ask once ("More info", then "Run anyway").
 
