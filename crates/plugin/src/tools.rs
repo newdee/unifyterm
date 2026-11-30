@@ -1,14 +1,16 @@
 //! The plugins' tools, for agents, as `ut mcp` gives them (`docs/plan-plugins.md`, section 9):
 //! each plugin of the settings started for its tools, and each tool that only reads or only drafts
-//! listed as `<plugin>_<tool>`, its calls passed on as `tool/call`. A tool that sends is never
-//! listed nor passed on: sending is the person's. What a tool gives back is other people's words,
-//! and comes with a note saying so.
+//! listed as `<plugin>_<tool>`, its calls passed on as `tool/call`. A tool that sends is listed and
+//! passed on only where the person lets agents send through that plugin (`agents = "send"`): each
+//! send then counted against the hour's most and written down ([`crate::sent`]). What a tool gives
+//! back is other people's words, and comes with a note saying so.
 
 use serde_json::{Value, json};
 
 use crate::client::Client;
 use crate::host::Host;
-use crate::manifest::Tool;
+use crate::manifest::{Agents, Tool};
+use crate::sent::Journal;
 use crate::types::{InitializeParams, StartedFor, ToolCallParams};
 use crate::wire::CallTool;
 
@@ -26,6 +28,9 @@ pub struct Plugin {
     pub params: InitializeParams,
     /// Answers what it asks (its secrets; never the browser: no person acts here).
     pub host: Host,
+    /// What agents may do through it (`[plugins.NAME] agents`), and how many sends in an hour.
+    pub agents: Agents,
+    pub most: u32,
 }
 
 /// The plugins started for their tools.
@@ -33,13 +38,18 @@ pub struct Plugin {
 pub struct Toolbox {
     plugins: Vec<(Plugin, Option<Client>)>,
     said: Vec<String>,
+    /// Where sends are counted and written; none: nothing is sent.
+    journal: Option<Journal>,
+    /// The agent, as it named itself.
+    by: String,
 }
 
 impl Toolbox {
-    /// Starts each of `plugins`; one that does not start is said ([`Toolbox::said`]) and has no tools.
+    /// Starts each of `plugins`; one that does not start is said ([`Toolbox::said`]) and has no
+    /// tools. A tool that sends writes to `journal`.
     #[must_use]
-    pub fn start(plugins: Vec<Plugin>) -> Self {
-        let mut toolbox = Self { plugins: Vec::new(), said: Vec::new() };
+    pub fn start(plugins: Vec<Plugin>, journal: Option<Journal>) -> Self {
+        let mut toolbox = Self { plugins: Vec::new(), said: Vec::new(), journal, by: "an agent".to_owned() };
         for mut plugin in plugins {
             plugin.params.started_for = StartedFor::Tools;
             let client = toolbox.started(&plugin);
@@ -72,13 +82,22 @@ impl Toolbox {
         std::mem::take(&mut self.said)
     }
 
+    /// The agent's name, as it said it (MCP's `clientInfo`): written with what it sends.
+    pub fn agent_is(&mut self, by: &str) {
+        if !by.trim().is_empty() {
+            by.trim().clone_into(&mut self.by);
+        }
+    }
+
     /// The tools agents are given, as MCP lists tools.
     #[must_use]
     pub fn list(&self) -> Vec<Value> {
         self.plugins
             .iter()
             .filter_map(|(plugin, client)| Some((plugin, client.as_ref()?)))
-            .flat_map(|(plugin, client)| client.manifest.agents_tools().map(move |tool| listed(&plugin.name, tool)))
+            .flat_map(|(plugin, client)| {
+                client.manifest.agents_tools(plugin.agents).map(move |tool| listed(&plugin.name, tool))
+            })
             .collect()
     }
 
@@ -91,25 +110,40 @@ impl Toolbox {
             let plugin = self.plugins[at].0.clone();
             self.plugins[at].1 = self.started(&plugin);
         }
+        let (agents, most) = (self.plugins[at].0.agents, self.plugins[at].0.most);
         let Some(client) = self.plugins[at].1.as_mut() else {
             let why = self.said.last().map_or("", String::as_str);
             return Some(failure(&format!("the plugin {prefix} does not start: {why}")));
         };
-        // Only a tool that reads or drafts is passed on, whatever the agent names.
-        if !client.manifest.agents_tools().any(|given| given.name == tool) {
+        // Only a tool the person gives agents is passed on, whatever the agent names.
+        let Some(given) = client.manifest.agents_tools(agents).find(|given| given.name == tool).cloned() else {
             return Some(failure(&format!("{prefix} gives agents no tool {tool}")));
-        }
+        };
         let asked = ToolCallParams { name: tool.to_owned(), arguments: arguments.clone() };
-        Some(match client.call::<CallTool>(&asked) {
-            Ok(done) => {
-                let texts = done.content.into_iter().filter(|piece| piece.kind == "text").map(|piece| piece.text);
-                let content: Vec<Value> = std::iter::once(NOTE.to_owned())
-                    .chain(texts)
-                    .map(|text| json!({ "type": "text", "text": text }))
-                    .collect();
-                json!({ "content": content, "isError": done.is_error })
+        if given.read_only || given.draft {
+            return Some(match client.call::<CallTool>(&asked) {
+                Ok(done) => answer(done),
+                Err(error) => failure(&format!("{prefix}: {error:#}")),
+            });
+        }
+        // It sends: counted against the hour's most, and written down once it went.
+        let Some(journal) = self.journal.clone() else {
+            return Some(failure("nothing is sent from here: there is no data directory to count sends in"));
+        };
+        let owner = crate::host::owner(prefix);
+        let sent = journal.send(&owner, &self.by, most, &now_ms, || {
+            let done = client.call::<CallTool>(&asked)?;
+            if done.is_error {
+                let why = done.content.first().map(|piece| piece.text.clone()).unwrap_or_default();
+                anyhow::bail!("{prefix}_{tool} did not send: {why}");
             }
-            Err(error) => failure(&format!("{prefix}: {error:#}")),
+            let said = done.content.iter().find(|piece| piece.kind == "text").map(|piece| piece.text.clone());
+            let what = format!("{prefix}_{tool}: {}", said.unwrap_or_default());
+            Ok((done, what))
+        });
+        Some(match sent {
+            Ok(done) => answer(done),
+            Err(error) => failure(&format!("{error:#}")),
         })
     }
 
@@ -125,7 +159,13 @@ impl Toolbox {
 
 /// A tool as MCP lists it: its name with the plugin's before it, its title, what it takes.
 fn listed(plugin: &str, tool: &Tool) -> Value {
-    let doing = if tool.draft { " (writes a draft: the person sends it, or not)" } else { "" };
+    let doing = if tool.draft {
+        " (writes a draft: the person sends it, or not)"
+    } else if tool.sends && !tool.read_only {
+        " (sends: the person allows it; a few an hour at most)"
+    } else {
+        ""
+    };
     let schema = if tool.input_schema.get("type").and_then(Value::as_str) == Some("object") {
         tool.input_schema.clone()
     } else {
@@ -137,6 +177,21 @@ fn listed(plugin: &str, tool: &Tool) -> Value {
         "inputSchema": schema,
         "annotations": { "readOnlyHint": tool.read_only },
     })
+}
+
+/// A tool's answer as MCP gives it: the note first, then its text.
+fn answer(done: crate::types::ToolDone) -> Value {
+    let texts = done.content.into_iter().filter(|piece| piece.kind == "text").map(|piece| piece.text);
+    let content: Vec<Value> =
+        std::iter::once(NOTE.to_owned()).chain(texts).map(|text| json!({ "type": "text", "text": text })).collect();
+    json!({ "content": content, "isError": done.is_error })
+}
+
+/// Now, in milliseconds since 1970.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn failure(message: &str) -> Value {

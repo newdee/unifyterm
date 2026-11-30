@@ -120,7 +120,7 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 94] = [
+pub const KEYS: [Key; 96] = [
     setting("font.family", Kind::Text, "The font."),
     setting("font.size", Kind::Number { least: 6.0, most: 72.0 }, "The font's size, in pixels."),
     setting("font.line_height", Kind::Number { least: 1.0, most: 2.0 }, "A line's height as a multiple of the size."),
@@ -373,6 +373,16 @@ pub const KEYS: [Key; 94] = [
         "mail.oauth_client_id",
         Kind::Text,
         "The application id the browser sign-in uses, for an organization that registered its own. Empty: UnifyTerm's.",
+    ),
+    setting(
+        "mail.agents",
+        Kind::OneOf(&["draft", "send"]),
+        "What agents may do with the mailboxes through ut mcp: draft (read, and write drafts you send), or send too.",
+    ),
+    setting(
+        "mail.agents_most",
+        Kind::Whole { least: 1, most: 1000 },
+        "Where agents may send: the most they may send from a mailbox in an hour.",
     ),
     setting(
         "secrets.key_command",

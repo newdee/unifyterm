@@ -133,7 +133,7 @@ fn manifest(asked: &Asked) -> Value {
         "tools": [{"name": "chats", "title": "Recent chats", "readOnly": true,
                    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
                   {"name": "draft_reply", "title": "Draft a reply", "draft": true},
-                  {"name": "send", "title": "Send a message"}]
+                  {"name": "send", "title": "Send a message", "sends": true}]
     })
 }
 

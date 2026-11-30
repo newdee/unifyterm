@@ -23,6 +23,7 @@ pub mod themes;
 pub use edit::{File, default_of};
 pub use keys::{Applies, KEYS, Key, Kind, key};
 pub use prompt::PromptConfig;
+pub use unifyterm_plugin::manifest::Agents;
 
 const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
 const LINE_HEIGHTS: std::ops::RangeInclusive<f32> = 1.0..=2.0;
@@ -72,6 +73,8 @@ pub fn parse_color(text: &str) -> Option<[u8; 3]> {
 const CANDIDATE_LIMITS: std::ops::RangeInclusive<usize> = 1..=20;
 const POLL_TIMES: std::ops::RangeInclusive<u64> = 500..=60_000;
 const MAIL_DAYS: std::ops::RangeInclusive<u32> = 1..=3650;
+/// The most an agent may send in an hour, where it may send.
+const AGENTS_MOST: std::ops::RangeInclusive<u32> = 1..=1000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -561,6 +564,10 @@ pub struct MailConfig {
     pub auth: MailAuth,
     /// The application id `OAuth2` signs in with, for an organization that registers its own; empty: UnifyTerm's.
     pub oauth_client_id: String,
+    /// What agents may do with the mailboxes (`ut mcp`): read and draft, or also send.
+    pub agents: Agents,
+    /// The most an agent may send from a mailbox in an hour, where it may send.
+    pub agents_most: u32,
     /// More mailboxes, by name: `[mail.accounts.NAME]`. Added in the window or with `ut mail account add`.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub accounts: std::collections::BTreeMap<String, MailAccount>,
@@ -591,6 +598,9 @@ pub struct MailAccount {
     pub proxy: String,
     pub days: Option<u32>,
     pub auth: MailAuth,
+    /// What agents may do with this mailbox; none: as `[mail]` says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Agents>,
 }
 
 /// A mailbox in use: its name and what it is.
@@ -605,6 +615,8 @@ pub struct MailboxSettings {
     pub proxy: String,
     pub days: u32,
     pub auth: MailAuth,
+    /// What agents may do with it.
+    pub agents: Agents,
 }
 
 /// Whether `name` may name a mailbox: small letters, digits and `-`.
@@ -635,11 +647,22 @@ pub struct Plugin {
     /// `socks5://host:port` or `http://host:port`: given to the plugin (`proxy` in its hello), for
     /// what it reaches on the network. Empty: none given.
     pub proxy: String,
+    /// What agents may do through it (`ut mcp`): read and draft, or also send with its tools that send.
+    pub agents: Agents,
+    /// The most an agent may send through it in an hour, where it may send; none: 20.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_most: Option<u32>,
     /// `[plugins.NAME.settings]`: given to the plugin as they are; UnifyTerm reads none of it.
     pub settings: toml::Table,
 }
 
 impl Plugin {
+    /// The most an agent may send through it in an hour.
+    #[must_use]
+    pub fn agents_most(&self) -> u32 {
+        self.agents_most.unwrap_or(unifyterm_plugin::sent::MOST_DEFAULT)
+    }
+
     /// The settings as the plugin is given them: JSON of the same values, a date or a time as
     /// the text TOML writes for it (serde would give it as an object of its own).
     #[must_use]
@@ -677,6 +700,8 @@ impl Default for MailConfig {
             notify: true,
             auth: MailAuth::Auto,
             oauth_client_id: String::new(),
+            agents: Agents::Draft,
+            agents_most: unifyterm_plugin::sent::MOST_DEFAULT,
             accounts: std::collections::BTreeMap::new(),
         }
     }
@@ -707,6 +732,7 @@ impl MailConfig {
                 proxy: self.proxy.clone(),
                 days: self.days,
                 auth: self.auth,
+                agents: self.agents,
             });
         }
         for (name, account) in &self.accounts {
@@ -720,6 +746,7 @@ impl MailConfig {
                 proxy: account.proxy.clone(),
                 days: account.days.unwrap_or(self.days),
                 auth: account.auth,
+                agents: account.agents.unwrap_or(self.agents),
             });
         }
         all
@@ -748,6 +775,14 @@ impl MailConfig {
         }
         if self.on_new.first().is_some_and(|program| program.trim().is_empty()) {
             bail!("mail.on_new begins with an empty word: it is a program and its arguments");
+        }
+        if !AGENTS_MOST.contains(&self.agents_most) {
+            bail!(
+                "mail.agents_most is {}: it must be from {} to {}",
+                self.agents_most,
+                AGENTS_MOST.start(),
+                AGENTS_MOST.end()
+            );
         }
         Ok(())
     }
@@ -1103,6 +1138,14 @@ impl Config {
                 bail!("plugins.{name}.on_new names no program");
             }
             check_proxy(&format!("plugins.{name}"), &plugin.proxy)?;
+            if !AGENTS_MOST.contains(&plugin.agents_most()) {
+                bail!(
+                    "plugins.{name}.agents_most is {}: it must be from {} to {}",
+                    plugin.agents_most(),
+                    AGENTS_MOST.start(),
+                    AGENTS_MOST.end()
+                );
+            }
             let owner = format!("plugins.{name}.keys");
             for key in &plugin.keys {
                 match chord::chord(key) {
@@ -1237,6 +1280,33 @@ mod tests {
         let proxied =
             Config::parse("[plugins.feishu]\ncommand = [\"x\"]\nproxy = \"socks5://127.0.0.1:7890\"").expect("a proxy");
         assert_eq!(proxied.plugins["feishu"].proxy, "socks5://127.0.0.1:7890");
+        // What agents may do: the mailboxes' own, else [mail]'s; a plugin's, with its most.
+        let agents = Config::parse(
+            "[mail]\naddress = \"me@qq.com\"\nagents = \"send\"\nagents_most = 5\n\
+             [mail.accounts.work]\naddress = \"me@work.example\"\nagents = \"draft\"\n\
+             [mail.accounts.home]\naddress = \"me@home.example\"\n\
+             [plugins.feishu]\ncommand = [\"x\"]\nagents = \"send\"\nagents_most = 3",
+        )
+        .expect("agents");
+        let said: Vec<(String, Agents)> =
+            agents.mail.mailboxes().into_iter().map(|mailbox| (mailbox.name, mailbox.agents)).collect();
+        assert_eq!(said, [("qq".into(), Agents::Send), ("home".into(), Agents::Send), ("work".into(), Agents::Draft)]);
+        assert_eq!(
+            (agents.mail.agents_most, agents.plugins["feishu"].agents, agents.plugins["feishu"].agents_most()),
+            (5, Agents::Send, 3)
+        );
+        assert_eq!(
+            Config::parse("[plugins.f]\ncommand = [\"x\"]").expect("plain").plugins["f"].agents_most(),
+            20,
+            "20 unless said"
+        );
+        assert_eq!(Config::default().mail.agents, Agents::Draft, "draft unless said");
+        for bad in
+            ["[mail]\nagents_most = 0", "[mail]\nagents_most = 1001", "[plugins.f]\ncommand = [\"x\"]\nagents_most = 0"]
+        {
+            assert!(refused(bad).contains("agents_most is"), "{bad}");
+        }
+        assert!(refused("[mail]\nagents = \"auto\"").contains("unknown variant"), "only draft or send");
         for bad in ["http://proxy", "ftp://x:21", "socks5://x:99999"] {
             let text = format!("[plugins.feishu]\ncommand = [\"x\"]\nproxy = \"{bad}\"");
             assert!(refused(&text).contains("plugins.feishu.proxy is"), "{bad}");

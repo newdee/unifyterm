@@ -109,6 +109,20 @@ impl File {
             bail!("\"{name}\": a mailbox's name is small letters, digits and -");
         }
         let before = self.document.clone();
+        // What the mailbox had that is not given here (a form does not ask for them): kept.
+        let kept: Vec<(String, Item)> = self
+            .document
+            .get("mail")
+            .and_then(|mail| mail.get("accounts"))
+            .and_then(|accounts| accounts.get(name))
+            .and_then(Item::as_table_like)
+            .map(|old| {
+                ["days", "agents"]
+                    .iter()
+                    .filter_map(|field| old.get(field).map(|item| ((*field).to_owned(), item.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
         if self.first_mailbox().as_deref() == Some(name) {
             self.clear_first_mailbox();
         }
@@ -130,6 +144,16 @@ impl File {
         }
         if let Some(days) = mailbox.days {
             table.insert("days", toml_edit::value(i64::from(days)));
+        }
+        match mailbox.agents {
+            Some(crate::Agents::Send) => drop(table.insert("agents", toml_edit::value("send"))),
+            Some(crate::Agents::Draft) => drop(table.insert("agents", toml_edit::value("draft"))),
+            None => {}
+        }
+        for (field, item) in kept {
+            if !table.contains_key(&field) {
+                table.insert(&field, item);
+            }
         }
         match mailbox.auth {
             crate::MailAuth::Auto => {}
@@ -493,7 +517,7 @@ mod tests {
             assert!(key(name).is_some(), "{name} has no entry in KEYS");
         }
         let unset_by_default = KEYS.iter().filter(|key| !written.iter().any(|name| name == key.name)).count();
-        assert_eq!((written.len(), unset_by_default), (57, 37), "57 with a default written, 37 that are not set");
+        assert_eq!((written.len(), unset_by_default), (59, 37), "59 with a default written, 37 that are not set");
         let mut names: Vec<&str> = KEYS.iter().map(|key| key.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -507,7 +531,32 @@ mod tests {
                 used(crate::Applies::SidebarShown),
                 used(crate::Applies::NextStart)
             ),
-            (72, 4, 2, 16)
+            (74, 4, 2, 16)
+        );
+    }
+
+    #[test]
+    fn a_mailbox_changed_by_the_form_keeps_what_the_form_does_not_ask_for() {
+        let (_directory, mut file) =
+            opened("[mail.accounts.work]\naddress = \"me@work.example\"\ndays = 90\nagents = \"send\"\n");
+        let changed = crate::MailAccount {
+            address: "me@work.example".into(),
+            proxy: "socks5://127.0.0.1:7890".into(),
+            ..crate::MailAccount::default()
+        };
+        file.set_mailbox("work", &changed).expect("changed");
+        let config = Config::parse(&file.text()).expect("read");
+        let work = &config.mail.accounts["work"];
+        assert_eq!(
+            (work.days, work.agents, work.proxy.as_str()),
+            (Some(90), Some(crate::Agents::Send), "socks5://127.0.0.1:7890")
+        );
+        let said = crate::MailAccount { agents: Some(crate::Agents::Draft), ..changed };
+        file.set_mailbox("work", &said).expect("changed again");
+        assert_eq!(
+            Config::parse(&file.text()).expect("read").mail.accounts["work"].agents,
+            Some(crate::Agents::Draft),
+            "what is given wins"
         );
     }
 

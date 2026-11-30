@@ -4,10 +4,17 @@ mod common;
 
 use common::{fake, hello, host};
 use serde_json::{Value, json};
+use unifyterm_plugin::manifest::Agents;
+use unifyterm_plugin::sent::Journal;
 use unifyterm_plugin::tools::{NOTE, Plugin, Toolbox};
 
 fn toolbox(data: &std::path::Path, name: &str, command: Vec<String>) -> Toolbox {
-    Toolbox::start(vec![Plugin { name: name.into(), command, params: hello(data.to_owned()), host: host(data) }])
+    toolbox_letting(data, name, command, Agents::Draft, 20)
+}
+
+fn toolbox_letting(data: &std::path::Path, name: &str, command: Vec<String>, agents: Agents, most: u32) -> Toolbox {
+    let plugin = Plugin { name: name.into(), command, params: hello(data.to_owned()), host: host(data), agents, most };
+    Toolbox::start(vec![plugin], Some(Journal::at(data)))
 }
 
 fn texts(answer: &Value) -> Vec<String> {
@@ -70,4 +77,36 @@ fn a_plugin_that_does_not_start_has_no_tools_and_one_that_ended_starts_again() {
     let again = tools.call("chat_chats", &json!({})).expect("called again");
     assert_eq!(again["isError"], false, "started again: {again}");
     tools.shutdown();
+}
+
+#[test]
+fn where_the_person_lets_agents_send_a_tool_that_sends_is_given_counted_and_written_down() {
+    let data = tempfile::tempdir().expect("a folder");
+    let mut tools = toolbox_letting(data.path(), "chat", fake(&[]), Agents::Send, 2);
+    tools.agent_is("claude-code");
+    let names: Vec<String> =
+        tools.list().iter().map(|tool| tool["name"].as_str().expect("a name").to_owned()).collect();
+    assert_eq!(names, ["chat_chats", "chat_draft_reply", "chat_send"], "the sending one too");
+    for _ in 0..2 {
+        let sent = tools.call("chat_send", &json!({"text": "hi"})).expect("a plugin's tool");
+        assert_eq!(sent["isError"], false, "{sent}");
+        assert!(texts(&sent)[1].contains("SENT"), "it went through: {sent}");
+    }
+    let third = tools.call("chat_send", &json!({"text": "hi"})).expect("a plugin's tool");
+    assert_eq!(third["isError"], true);
+    assert!(texts(&third)[0].contains("the most the settings allow"), "{third}");
+    let written = Journal::at(data.path()).all();
+    assert_eq!(written.len(), 2, "each send written, the refused one not");
+    assert_eq!((written[0].owner.as_str(), written[0].by.as_str()), ("plugin:chat", "claude-code"));
+    assert!(written[0].what.starts_with("chat_send: SENT"), "{:?}", written[0]);
+    let read = tools.call("chat_chats", &json!({})).expect("a plugin's tool");
+    assert_eq!(read["isError"], false, "reading is not counted");
+    tools.shutdown();
+
+    let other = tempfile::tempdir().expect("a folder");
+    let mut drafting = toolbox(other.path(), "chat", fake(&[]));
+    let refused = drafting.call("chat_send", &json!({})).expect("a plugin's name");
+    assert_eq!(refused["isError"], true, "draft: not given");
+    assert!(Journal::at(other.path()).all().is_empty());
+    drafting.shutdown();
 }

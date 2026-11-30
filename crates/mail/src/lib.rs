@@ -164,6 +164,16 @@ pub fn send_answer(plans: &[Plan], thread: i64, text: &str) -> Result<()> {
 /// [`send_answer`], to the people `chosen` names when it is given, instead of whom the
 /// conversation says (its other person, and the others of its newest mail in Cc).
 pub fn send_answer_to(plans: &[Plan], thread: i64, text: &str, chosen: Option<&Recipients>) -> Result<()> {
+    answer(plans, thread, text, chosen, None)
+}
+
+/// [`send_answer`], sent by the agent `by` (the mailbox allows it: `agents = "send"`): kept so,
+/// for the person to see who sent it.
+pub fn send_answer_as(plans: &[Plan], thread: i64, text: &str, by: &str) -> Result<()> {
+    answer(plans, thread, text, None, Some(by))
+}
+
+fn answer(plans: &[Plan], thread: i64, text: &str, chosen: Option<&Recipients>, by: Option<&str>) -> Result<()> {
     let path = plans.first().map_or_else(default_path, |plan| Ok(plan.store.clone()))?;
     let mut store = Store::open_background(&path)?;
     let conversation = store.thread(thread)?.with_context(|| format!("there is no conversation {thread}"))?;
@@ -180,7 +190,7 @@ pub fn send_answer_to(plans: &[Plan], thread: i64, text: &str, chosen: Option<&R
         answer.to.clone_from(&chosen.to);
         answer.cc.clone_from(&chosen.cc);
     }
-    deliver(plan, &mut store, &answer)?;
+    deliver(plan, &mut store, &answer, by)?;
     store.drop_draft(thread)?;
     Ok(())
 }
@@ -201,12 +211,12 @@ pub fn send_new(plan: &Plan, recipients: &Recipients, subject: &str, text: &str)
         text: text.trim_end().to_owned(),
     };
     let mut store = Store::open_background(&plan.store)?;
-    deliver(plan, &mut store, &answer)
+    deliver(plan, &mut store, &answer, None)
 }
 
-/// Writes, sends and keeps a mail: here at once, and in the server's sent folder when the server
-/// did not put it there itself.
-fn deliver(plan: &Plan, store: &mut Store, answer: &send::Answer) -> Result<()> {
+/// Writes, sends and keeps a mail: here at once (with who sent it, when an agent did), and in the
+/// server's sent folder when the server did not put it there itself.
+fn deliver(plan: &Plan, store: &mut Store, answer: &send::Answer, by: Option<&str>) -> Result<()> {
     let now = unifyterm_history::now_ms();
     let id = send::new_message_id(&plan.account.address, now);
     let mail = send::write(answer, &id)?;
@@ -224,6 +234,9 @@ fn deliver(plan: &Plan, store: &mut Store, answer: &send::Answer) -> Result<()> 
         outgoing: true,
         received_ms: now,
     })?;
+    if let (Some(by), Some(message_id)) = (by, &parsed.message_id) {
+        store.mark_sent_by(&plan.account.address, message_id, by)?;
+    }
     if let Err(error) = net::keep_sent(&plan.account, &credential, &raw, &id) {
         log::warn!("mail: sent, but no copy put in the sent folder: {error:#}");
     }

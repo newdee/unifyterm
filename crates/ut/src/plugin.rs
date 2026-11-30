@@ -13,7 +13,7 @@ use unifyterm_config::{Config, File, Plugin};
 use unifyterm_plugin::client::Client;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
-use unifyterm_plugin::manifest::{Input, Manifest, Place, Scope, ViewKind};
+use unifyterm_plugin::manifest::{Agents, Input, Manifest, Place, Scope, ViewKind};
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
 
@@ -117,12 +117,14 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let _ = writeln!(text, "  {:<12} {key}  on {on}{sends}{asks}{input}", action.id);
     }
     text.push_str("\ntools for agents (ut mcp)\n");
-    let given: Vec<_> = m.agents_tools().collect();
+    let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
     for tool in &m.tools {
         let shown = format!("{name}_{}", tool.name);
         if given.iter().any(|kept| kept.name == tool.name) {
             let kind = if tool.read_only { "read only" } else { "draft" };
             let _ = writeln!(text, "  {shown:<24} {}  {kind}", tool.title);
+        } else if tool.sends {
+            let _ = writeln!(text, "  {shown:<24} {}  sends: given to agents only with agents = \"send\"", tool.title);
         } else {
             let _ = writeln!(text, "  {shown:<24} not given to agents: it neither only reads nor only drafts");
         }

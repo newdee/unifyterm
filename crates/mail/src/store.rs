@@ -86,6 +86,16 @@ CREATE TABLE folders (
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+/// Who sent a mail sent from here, when it was not the person (an agent, `mail.agents = "send"`).
+/// Made where it is not there yet: a file of an earlier version takes it as it is, and an earlier
+/// version passes it over.
+const SENT_BY: &str = "CREATE TABLE IF NOT EXISTS sent_by (
+    account    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    by         TEXT NOT NULL,
+    PRIMARY KEY (account, message_id)
+);";
+
 /// Version 1 (one mailbox) to 2: its rows are nobody's ('') until [`Store::adopt`] gives them a mailbox.
 const FROM_ONE: &str = "
 ALTER TABLE threads ADD COLUMN account TEXT NOT NULL DEFAULT '';
@@ -196,6 +206,9 @@ pub struct Mail {
     pub refs: Vec<String>,
     pub outgoing: bool,
     pub seen: bool,
+    /// Who sent it from here, when it was not the person: the agent's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<String>,
 }
 
 /// An answer not sent yet.
@@ -302,6 +315,7 @@ impl Store {
             .ok()
             .flatten();
         if current.as_deref() == Some(SCHEMA_VERSION) {
+            db.execute_batch(SENT_BY)?;
             return Ok(Self { db });
         }
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -320,6 +334,7 @@ impl Store {
             tx.execute_batch(MESSAGES)?;
             tx.execute("INSERT INTO meta (key, value) VALUES ('schema', ?1)", [SCHEMA_VERSION])?;
         }
+        tx.execute_batch(SENT_BY)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -636,7 +651,8 @@ impl Store {
         let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let mut list = self.db.prepare(
             "SELECT id, message_id, from_name, from_addr, reply_to, to_json, cc_json, subject, at, body, files_json,
-                    refs, outgoing, seen
+                    refs, outgoing, seen,
+                    (SELECT s.by FROM sent_by s WHERE s.account = messages.account AND s.message_id = messages.message_id)
              FROM messages WHERE thread_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )?;
         let rows = list.query_map(params![thread, limit], |row| {
@@ -655,11 +671,13 @@ impl Store {
                 row.get::<_, String>(11)?,
                 row.get::<_, bool>(12)?,
                 row.get::<_, bool>(13)?,
+                row.get::<_, Option<String>>(14)?,
             ))
         })?;
         let mut mails = Vec::new();
         for row in rows {
-            let (id, message_id, name, addr, reply_to, to, cc, subject, at, text, files, refs, outgoing, seen) = row?;
+            let (id, message_id, name, addr, reply_to, to, cc, subject, at, text, files, refs, outgoing, seen, sent_by) =
+                row?;
             mails.push(Mail {
                 id,
                 message_id,
@@ -674,9 +692,19 @@ impl Store {
                 refs: refs.split_whitespace().map(str::to_owned).collect(),
                 outgoing,
                 seen,
+                sent_by,
             });
         }
         Ok(mails)
+    }
+
+    /// Notes that the mail `message_id` of the mailbox `account` was sent by `by` (an agent).
+    pub fn mark_sent_by(&mut self, account: &str, message_id: &str, by: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO sent_by (account, message_id, by) VALUES (?1, ?2, ?3)",
+            params![account, message_id, by],
+        )?;
+        Ok(())
     }
 
     /// How many mails from others are not read, in conversations not archived; of the mailbox
@@ -1316,5 +1344,37 @@ mod tests {
         assert_eq!(store.threads(9, Filter::All, None).expect("list").len(), 1);
         drop(store);
         Store::open(&path).expect("version 2 opens as it is");
+    }
+    #[test]
+    fn a_file_of_before_sent_by_takes_it_and_says_who_sent() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("mail.db");
+        let mut store = Store::open(&path).expect("open");
+        let parsed = crate::message::parse(
+            b"Message-ID: <s1@example.com>\r\nFrom: me@example.com\r\nTo: lin@example.com\r\nSubject: Hi\r\n\r\nhello\r\n",
+        );
+        store
+            .add(&Incoming {
+                account: "me@example.com",
+                folder: "",
+                uidvalidity: 0,
+                uid: None,
+                mail: &parsed,
+                seen: true,
+                outgoing: true,
+                received_ms: 1,
+            })
+            .expect("kept");
+        store.db.execute_batch("DROP TABLE sent_by").expect("as a file of 0.11 has it");
+        drop(store);
+        let mut store = Store::open(&path).expect("opened again: the table made");
+        let thread = store.threads(5, Filter::Mine, None).expect("list")[0].id;
+        assert_eq!(store.thread(thread).expect("read").expect("there").mails[0].sent_by, None, "the person's own");
+        store.mark_sent_by("me@example.com", "s1@example.com", "claude-code").expect("marked");
+        let mails = store.thread(thread).expect("read").expect("there").mails;
+        assert_eq!(mails[0].sent_by.as_deref(), Some("claude-code"));
+        store.mark_sent_by("other@example.com", "s1@example.com", "x").expect("another mailbox's");
+        let mails = store.thread(thread).expect("read").expect("there").mails;
+        assert_eq!(mails[0].sent_by.as_deref(), Some("claude-code"), "by mailbox and id");
     }
 }

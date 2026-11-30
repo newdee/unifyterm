@@ -940,7 +940,11 @@ impl MailView {
         let message = look::Bubble {
             key: usize::try_from(id).unwrap_or_default(),
             mine: mail.outgoing,
-            author: mail.from.shown().to_owned(),
+            // Sent from here by an agent (the mailbox lets it): said by the name.
+            author: match &mail.sent_by {
+                Some(by) => format!("{} · sent by {by}", mail.from.shown()),
+                None => mail.from.shown().to_owned(),
+            },
             at_ms: mail.at_ms,
             words,
             quoted,

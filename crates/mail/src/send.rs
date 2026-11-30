@@ -282,6 +282,7 @@ mod tests {
             refs: refs.iter().map(|id| (*id).to_owned()).collect(),
             outgoing,
             seen: true,
+            sent_by: None,
         }
     }
 

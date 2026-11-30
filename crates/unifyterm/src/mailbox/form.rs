@@ -301,6 +301,8 @@ impl Form {
             proxy: if self.via == Via::Proxy { self.text(Field::Proxy).to_owned() } else { String::new() },
             days: None,
             auth: if way == Way::Browser { MailAuth::Oauth2 } else { MailAuth::Auto },
+            // What agents may do is written in the file by hand: kept as it is.
+            agents: None,
         }
     }
 
@@ -1191,6 +1193,7 @@ mod tests {
             proxy: "socks5://127.0.0.1:1".into(),
             days: 30,
             auth: MailAuth::Auto,
+            agents: unifyterm_config::Agents::Draft,
         };
         let change = Form::new(Purpose::Change("qq".into()), Some(&mailbox));
         assert!(matches!(change.given(), Ok(Given::Kept)), "changed: the code kept is used");

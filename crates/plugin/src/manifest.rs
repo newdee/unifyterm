@@ -208,8 +208,30 @@ pub struct Tool {
     /// It writes a draft, which the person sends (or not).
     #[serde(default)]
     pub draft: bool,
+    /// It sends something: given to agents only where the person allows it (`agents = "send"`).
+    #[serde(default)]
+    pub sends: bool,
     #[serde(default)]
     pub input_schema: serde_json::Value,
+}
+
+/// What agents may do through a plugin, or with a mailbox: the person's choice in the settings.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Agents {
+    /// Read, and write drafts the person sends.
+    #[default]
+    Draft,
+    /// Also send, within the hour's most.
+    Send,
+}
+
+impl Tool {
+    /// Whether agents are given it where they may do `allowed`.
+    #[must_use]
+    pub fn given(&self, allowed: Agents) -> bool {
+        self.read_only || self.draft || (self.sends && allowed == Agents::Send)
+    }
 }
 
 impl Manifest {
@@ -268,9 +290,10 @@ impl Manifest {
         Ok((self, said))
     }
 
-    /// The tools agents are given: those that only read or only draft. Sending is the person's.
-    pub fn agents_tools(&self) -> impl Iterator<Item = &Tool> {
-        self.tools.iter().filter(|tool| tool.read_only || tool.draft)
+    /// The tools agents are given: those that only read or only draft, and, where the person lets
+    /// agents send (`allowed`), those that send.
+    pub fn agents_tools(&self, allowed: Agents) -> impl Iterator<Item = &Tool> {
+        self.tools.iter().filter(move |tool| tool.given(allowed))
     }
 }
 
@@ -357,7 +380,8 @@ mod tests {
             "tools": [
                 {"name": "chats", "title": "Recent chats", "readOnly": true},
                 {"name": "draft_reply", "title": "Draft a reply", "draft": true},
-                {"name": "send", "title": "Send"}
+                {"name": "send", "title": "Send", "sends": true},
+                {"name": "unsaid", "title": "Says nothing of itself"}
             ]
         })
     }
@@ -370,10 +394,13 @@ mod tests {
     fn a_plugin_that_keeps_the_rules_is_used_as_it_is() {
         let (manifest, said) = checked(feishu()).expect("used");
         assert!(said.is_empty(), "{said:?}");
-        assert_eq!((manifest.views.len(), manifest.actions.len(), manifest.tools.len()), (1, 2, 3));
+        assert_eq!((manifest.views.len(), manifest.actions.len(), manifest.tools.len()), (1, 2, 4));
+        assert!(!manifest.tools[3].given(Agents::Send), "a tool that says neither is given to no agent");
         assert_eq!(manifest.actions[0].input, Some(Input::Compose));
-        let given: Vec<&str> = manifest.agents_tools().map(|tool| tool.name.as_str()).collect();
+        let given: Vec<&str> = manifest.agents_tools(Agents::Draft).map(|tool| tool.name.as_str()).collect();
         assert_eq!(given, ["chats", "draft_reply"], "agents read and draft; sending is the person's");
+        let allowed: Vec<&str> = manifest.agents_tools(Agents::Send).map(|tool| tool.name.as_str()).collect();
+        assert_eq!(allowed, ["chats", "draft_reply", "send"], "where the person lets agents send");
         assert_eq!((manifest.icon.as_str(), manifest.accent), ("飞", Some(crate::types::Color::Blue)));
         assert!(manifest.views[0].initials);
     }
@@ -489,7 +516,7 @@ mod tests {
         let ids: Vec<&str> = manifest.actions.iter().map(|action| action.id.as_str()).collect();
         assert_eq!(ids, ["reply", "read"], "{said:?}");
         assert_eq!(said.len(), 8, "each left out is said: {said:?}");
-        assert_eq!(manifest.tools.len(), 4, "the name of 31 kept, of 32 left out");
+        assert_eq!(manifest.tools.len(), 5, "the name of 31 kept, of 32 left out");
         assert!(said.iter().any(|line| line.contains("send-now") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("blank") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("week")));

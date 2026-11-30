@@ -350,10 +350,42 @@ struct Workspace {
     keys_to_terminal: bool,
     /// The note at the window's foot, and when it was put up: a new mail, a plugin's new thing.
     note: Option<(Note, std::time::Instant)>,
+    /// What agents sent (`agents-sent.jsonl`), as far as the window has told of it.
+    agents_sent: AgentsSent,
     /// The plugins' column at the terminal's right, and whether it shows.
     side: Entity<plugin_side::PluginSide>,
     side_shown: bool,
     _side_events: Subscription,
+}
+
+/// What agents sent, read from the journal each `ut mcp` writes: looked at when the file
+/// changes; only what came after the window opened is told of.
+struct AgentsSent {
+    journal: Option<unifyterm_plugin::sent::Journal>,
+    changed: Option<std::time::SystemTime>,
+    told_until: i64,
+}
+
+impl AgentsSent {
+    fn from_now(data: Option<&std::path::Path>) -> Self {
+        let journal = data.map(unifyterm_plugin::sent::Journal::at);
+        let changed = journal.as_ref().and_then(|journal| std::fs::metadata(journal.path()).ok()?.modified().ok());
+        Self { journal, changed, told_until: unifyterm_history::now_ms() }
+    }
+
+    /// The newest sent since the last time, when the journal changed.
+    fn newer(&mut self) -> Option<unifyterm_plugin::sent::Sent> {
+        let journal = self.journal.as_ref()?;
+        let changed = std::fs::metadata(journal.path()).ok()?.modified().ok()?;
+        if self.changed == Some(changed) {
+            return None;
+        }
+        self.changed = Some(changed);
+        let newest =
+            journal.all().into_iter().filter(|sent| sent.at_ms > self.told_until).max_by_key(|sent| sent.at_ms)?;
+        self.told_until = newest.at_ms;
+        Some(newest)
+    }
 }
 
 /// A plugin's view, and whether it shows.
@@ -370,6 +402,8 @@ enum Note {
     Mail { thread: i64, who: String, subject: String },
     /// A plugin's new thing, or how a plugin is (its key or its button was pressed).
     Plugin(plugins::Note),
+    /// An agent sent something, where the person lets it (`agents = "send"`).
+    Agent(unifyterm_plugin::sent::Sent),
 }
 
 /// The mail: the view, whether it shows in place of the terminal, the sync, and what the
@@ -627,6 +661,7 @@ impl Workspace {
             plugin_view: None,
             keys_to_terminal: false,
             note: None,
+            agents_sent: AgentsSent::from_now(unifyterm_history::data_directory().ok().as_deref()),
             side,
             side_shown: false,
             _side_events: side_events,
@@ -768,6 +803,11 @@ impl Workspace {
                 cx.background_executor().timer(PLUGINS_LOOK).await;
                 let alive = this.update(cx, |this, cx| {
                     let came = this.plugins.take(std::time::Instant::now());
+                    // What agents sent since the last look: the newest is said.
+                    if let Some(sent) = this.agents_sent.newer() {
+                        this.note = Some((Note::Agent(sent), std::time::Instant::now()));
+                        cx.notify();
+                    }
                     if let Some(note) = came.note.clone() {
                         this.note = Some((Note::Plugin(note), std::time::Instant::now()));
                     }
@@ -1695,6 +1735,10 @@ impl Workspace {
                 let keys = self.settings.config.keys.mail.first().cloned().unwrap_or_default();
                 ("✉".to_owned(), who.clone(), subject.clone(), keys)
             }
+            Note::Agent(sent) => {
+                let whose = sent.owner.split_once(':').map_or(sent.owner.as_str(), |(_, whose)| whose);
+                ("↗".to_owned(), format!("{} sent, through {whose}", sent.by), sent.what.clone(), String::new())
+            }
             Note::Plugin(told) => {
                 let keys = self
                     .settings
@@ -1709,6 +1753,7 @@ impl Workspace {
         let mark_color = match &note {
             Note::Plugin(told) => accent_of(told.accent, theme).unwrap_or(solid(theme.foreground)),
             Note::Mail { .. } => solid(theme.foreground),
+            Note::Agent(_) => solid(theme.ansi[3]),
         };
         Some(
             div()
@@ -1728,7 +1773,7 @@ impl Workspace {
                 .text_color(solid(theme.foreground))
                 .on_click(cx.listener(move |this, _, window, cx| match &note {
                     Note::Mail { thread, .. } => this.open_mail_at(*thread, window, cx),
-                    Note::Plugin(_) => {
+                    Note::Plugin(_) | Note::Agent(_) => {
                         this.note = None;
                         cx.notify();
                     }
@@ -1738,8 +1783,8 @@ impl Workspace {
                         .flex()
                         .gap_2()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(div().text_color(mark_color).child(SharedString::from(mark)))
-                        .child(SharedString::from(head)),
+                        .child(div().flex_none().text_color(mark_color).child(SharedString::from(mark)))
+                        .child(div().min_w_0().truncate().child(SharedString::from(head))),
                 )
                 .child(div().text_size(px(12.)).text_color(solid(theme.muted())).child(SharedString::from(line)))
                 .when(!keys.is_empty(), |note| {
@@ -2192,6 +2237,40 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_tells_of_what_agents_sent_after_it_opened_once_each() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let journal = folder.path().join(unifyterm_plugin::sent::FILE);
+        let line = |at: i64, what: &str| {
+            format!("{{\"atMs\":{at},\"owner\":\"mail:me@example.com\",\"by\":\"claude\",\"what\":\"{what}\"}}\n")
+        };
+        let write = |text: &str, nudge: u64| {
+            let mut all = std::fs::read_to_string(&journal).unwrap_or_default();
+            all.push_str(text);
+            std::fs::write(&journal, all).expect("written");
+            // A change the file's time shows, however coarse the disk's clock.
+            let file = std::fs::File::options().write(true).open(&journal).expect("open");
+            file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(nudge)).expect("its time");
+        };
+        write(&line(1, "before the window"), 0);
+        let mut sent = AgentsSent::from_now(Some(folder.path()));
+        assert_eq!(sent.newer(), None, "what was sent before is not told");
+        let now = unifyterm_history::now_ms();
+        write(&line(now + 10, "first"), 5);
+        write(&line(now + 20, "second"), 10);
+        assert_eq!(sent.newer().map(|told| told.what), Some("second".into()), "the newest is told");
+        assert_eq!(sent.newer(), None, "once");
+        write(&line(now + 15, "late, from a slower clock"), 12);
+        assert_eq!(
+            sent.newer(),
+            None,
+            "the file changed, nothing newer than what was told: the newest is not told again"
+        );
+        write(&line(now + 30, "third"), 15);
+        assert_eq!(sent.newer().map(|told| told.what), Some("third".into()));
+        assert_eq!(AgentsSent::from_now(None).newer(), None, "no data directory: nothing");
+    }
 
     /// The keys bound to `action` in `bindings`, as GPUI writes them.
     fn keys_of(bindings: &[KeyBinding], action: &dyn gpui::Action) -> Vec<String> {
