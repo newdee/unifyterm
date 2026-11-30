@@ -1,5 +1,24 @@
 # 验收记录
 
+## 2026-11-30 · macOS 改用 Homebrew cask（Dock 图标升级后变 "?"）
+
+用户反映：在 Mac 上 `brew` 更新后，Dock 上的图标点了变成 "?"，要去"应用程序"里重新打开。
+
+- 定性：结构问题。formula 把 `UnifyTerm.app` 放在带版本号的 `Cellar/unifyterm/VERSION/` 里，提示让人把 `opt/unifyterm/UnifyTerm.app` 链接到 `~/Applications`。Dock 记的是解析后的真实路径（带版本号），升级时旧版本目录被删，于是变成 "?"。在用户的 Mac 上只读核对过：装的是 formula，`~/Applications/UnifyTerm.app` 正是指向 `/opt/homebrew/opt/unifyterm/UnifyTerm.app` 的链接。之前（本记录第 596 行附近）只处理了"运行中被替换"那一半。
+- 在 formula 里修不好：formula 没有不带版本号的真实目录；安装后脚本在沙箱里，写不了 `~/Applications`。所以按用户的决定改用 cask：`/Applications/UnifyTerm.app`，升级时在原位置换新；`unifyterm` 和 `ut` 链接到应用包里面，路径不变。
+- 本仓库：`packaging/homebrew/Casks/unifyterm.rb`（装 dmg，按 arm/intel 选）；`bump-unifyterm.sh` 同时跟进 cask 的版本和两个 sha256；tap 的工作流在 macOS 上装、查、卸 cask，再测从 formula 迁移；formula 的安装提示从"链接到 ~/Applications"改成"迁移到 cask"。README 和网页里 mac 推荐 cask，Linux 用 formula，README 写了迁移步骤。`site-check` 的安装命令数 4 → 5。
+- tap（`ea893be`，已推送）：新增 cask，更新脚本、工作流、formula 提示和 README。
+
+验收（共 6 轮，第 4–6 轮连续干净）：
+
+1. 机制通路（计数，干净 1）：bump 脚本用 WSL 里的假 `gh` 测：cask 从 0.11.0、sha256 填零改回 0.12.0，和源文件逐字相同；formula 的 3 个网址改到 0.12.0；再跑一次，什么都不改（`changed=false`）。中间一次失败是假 `gh` 的参数位置数错了，属于测试脚本的问题。
+2. 端到端（计数，干净 2）：tap 的工作流（`46370900781`）在 macOS 和 Linux 上都通过：`audit --strict`、装进 `/Applications`、版本号和 `unifyterm`/`ut --version` 一致、`ut cat` 能用、卸载干净；Linux 上 formula 照旧能装。另外两点：cask 装的应用带隔离标记（`Homebrew Cask`），第一次打开会被检查一次，README 已写明；formula 没卸时装 cask 也能装上（两份并存），这和我的推断不同，README 仍建议先卸 formula。
+3. 静态（有发现，不计数）：网页检查报"安装命令和 README 对不上"：我把两条命令连同 `# macOS`/`# Linux` 注释放在一个命令块里，README 里没有这一整块。改成两个命令块，中间加"On Linux:"（中文"Linux 上："）。检查里写死的"4 条"改成 5 条（多了 Linux 的 formula）。另一项"没有编译好的 ut.exe"是刚 `cargo clean` 过造成的外因，编译后通过。
+4. 静态（计数，干净 1）：site-check、docs-check、scripts-check 都是 0 失败。
+5. 可复现（计数，干净 2）：bump 测试连跑两遍，输出逐字一致。
+6. 一致性（计数，干净 3）：tap 里的 cask、bump 脚本、工作流和本仓库源文件逐字相同；两边的 formula 都写着迁移到 cask 的提示。
+- 用户自己要做的：在 Mac 上 `brew uninstall unifyterm && brew install --cask newdee/tap/unifyterm`，再把 Dock 里的旧图标换成 `/Applications` 里的。这次没有替用户迁移（会改动他日常用的机器）。
+- 没有发新版本：程序本身没变，tap 的 cask 装的就是 0.12.0。
 ## 2026-11-30 · 0.12.0 的修复：回复用草稿起头；打开的会话变了就重读（未发版，并入 0.12.0）
 
 来自 ut-plugins（消息 #18）：

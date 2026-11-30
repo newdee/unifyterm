@@ -19,16 +19,31 @@ It runs your own shell: PowerShell, cmd, bash, zsh or fish.
 
 ## Install
 
-**macOS and Linux** (Apple silicon, Intel; Linux x86_64), with [Homebrew](https://brew.sh):
+**macOS** (Apple silicon, Intel; macOS 11 or later), with [Homebrew](https://brew.sh): the cask puts UnifyTerm.app in `/Applications`, where each upgrade puts the new one in its place, so it keeps its place in the Dock; `unifyterm` and `ut` go on your `PATH`.
+
+```bash
+brew install --cask newdee/tap/unifyterm
+```
+
+Installed before with `brew install newdee/tap/unifyterm` (the formula)? That one puts the app in a folder of its version, which an upgrade removes, and the Dock then shows a question mark. Move to the cask once; your settings, history, mail and secrets stay where they are:
+
+```bash
+brew uninstall unifyterm
+brew install --cask newdee/tap/unifyterm
+```
+
+Then take the old icon out of the Dock and put UnifyTerm in from `/Applications`.
+
+**Linux** (x86_64), with Homebrew: the formula.
 
 ```bash
 brew install newdee/tap/unifyterm
 ```
 
-Homebrew 6 and later load a formula of a tap that is not their own only once it is trusted. The full name above installs it; before `brew upgrade unifyterm` or any other use of the short name, trust it once (`--formula` trusts this one, not the whole tap):
+Homebrew 6 and later load a cask or formula of a tap that is not their own only once it is trusted. The full name above installs it; before `brew upgrade unifyterm` or any other use of the short name, trust it once (`--cask` or `--formula` trusts this one, not the whole tap):
 
 ```bash
-brew trust --formula newdee/tap/unifyterm   # Homebrew 6 and later
+brew trust --cask newdee/tap/unifyterm      # macOS; on Linux: brew trust --formula newdee/tap/unifyterm
 brew upgrade unifyterm
 ```
 
@@ -64,7 +79,7 @@ irm https://raw.githubusercontent.com/newdee/unifyterm/main/install.ps1 | iex
 
 On Linux the window needs Vulkan and xkbcommon (on Debian and Ubuntu: `mesa-vulkan-drivers libxkbcommon-x11-0`). Updating: `brew upgrade unifyterm`, `scoop update unifyterm`, or the same one line again.
 
-The macOS builds are signed with a Developer ID, so the system keychain's "Always Allow" for UnifyTerm's master key (see [Secrets](#secrets)) lasts from one update to the next. They are not notarized yet: a `.dmg` downloaded in a browser is still checked once (right-click the app, then "Open"); `install.sh` and Homebrew are not. The Windows builds are not signed yet: SmartScreen may ask once ("More info", then "Run anyway").
+The macOS builds are signed with a Developer ID, so the system keychain's "Always Allow" for UnifyTerm's master key (see [Secrets](#secrets)) lasts from one update to the next. They are not notarized yet: a `.dmg` downloaded in a browser, and the cask, may be checked once when first opened (right-click the app, then "Open"); `install.sh` is not. The Windows builds are not signed yet: SmartScreen may ask once ("More info", then "Run anyway").
 
 Uninstalling keeps your settings, history and log (see [Where things are](#where-things-are)).
 

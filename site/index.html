@@ -164,18 +164,18 @@
         <!-- The machine-readable zone: the command that installs it. -->
         <div class="mrz" id="take">
           <div class="mrz__tabs" role="tablist" aria-label="How to install" data-i18n-attr="aria-label:mrz.label">
-            <button role="tab" type="button" id="tab-brew" aria-controls="mrz-line" aria-selected="true" data-command="brew install newdee/tap/unifyterm">brew</button>
+            <button role="tab" type="button" id="tab-brew" aria-controls="mrz-line" aria-selected="true" data-command="brew install --cask newdee/tap/unifyterm">brew</button>
             <button role="tab" type="button" id="tab-scoop" aria-controls="mrz-line" aria-selected="false" tabindex="-1" data-command="scoop bucket add newdee https://github.com/newdee/scoop-bucket; scoop install unifyterm">scoop</button>
             <button role="tab" type="button" id="tab-curl" aria-controls="mrz-line" aria-selected="false" tabindex="-1" data-command="curl -fsSL https://raw.githubusercontent.com/newdee/unifyterm/main/install.sh | sh">curl</button>
             <button role="tab" type="button" id="tab-irm" aria-controls="mrz-line" aria-selected="false" tabindex="-1" data-command="irm https://raw.githubusercontent.com/newdee/unifyterm/main/install.ps1 | iex">PowerShell</button>
           </div>
           <div class="mrz__line" id="mrz-line" role="tabpanel" aria-labelledby="tab-brew">
-            <code id="command">brew install newdee/tap/unifyterm</code>
+            <code id="command">brew install --cask newdee/tap/unifyterm</code>
             <span class="mrz__fill" aria-hidden="true">&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;</span>
             <button class="copy" id="copy" type="button" data-i18n="mrz.copy">Copy</button>
             <span class="copied" id="copied" role="status" aria-live="polite"></span>
           </div>
-          <p class="mrz__note" id="mrz-note" data-i18n="mrz.note.brew">macOS and Linux, with Homebrew.</p>
+          <p class="mrz__note" id="mrz-note" data-i18n="mrz.note.brew">macOS, with Homebrew. On Linux: brew install newdee/tap/unifyterm</p>
         </div>
       </section>
 
@@ -481,6 +481,8 @@ ut mail login</code></pre>
           <div class="way">
             <h3>macOS / Linux</h3>
             <p data-i18n="install.brew">With Homebrew:</p>
+            <pre><code>brew install --cask newdee/tap/unifyterm</code></pre>
+            <p data-i18n="install.brew.linux">On Linux:</p>
             <pre><code>brew install newdee/tap/unifyterm</code></pre>
             <p data-i18n="install.curl">Or with the install script:</p>
             <pre><code>curl -fsSL https://raw.githubusercontent.com/newdee/unifyterm/main/install.sh | sh</code></pre>

@@ -68,7 +68,8 @@ $commands += [regex]::Matches($installPage, '<pre><code>([^<]+)</code></pre>') |
 $commands = @($commands | ForEach-Object { $_ -replace '; ', "`n" } | Sort-Object -Unique)
 $readmeText = $readme.Replace("`r", '')
 $unknown = @($commands | Where-Object { -not $readmeText.Contains($_) })
-Report 'install commands are the README''s' ($commands.Count -eq 4 -and $unknown.Count -eq 0) ("{0} commands{1}" -f $commands.Count, $(if ($unknown) { "; not in the README: $($unknown -join ' | ')" }))
+# Five: brew's cask (macOS) and formula (Linux), scoop, the two one-liners.
+Report 'install commands are the README''s' ($commands.Count -eq 5 -and $unknown.Count -eq 0) ("{0} commands{1}" -f $commands.Count, $(if ($unknown) { "; not in the README: $($unknown -join ' | ')" }))
 
 # 6. Nothing of the machine it was made on: no home folder, no mail address (but example.com's, RFC 2606's, for examples).
 $text = Get-ChildItem $site -Recurse -File -Include *.html, *.css, *.js, *.svg, *.md | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }

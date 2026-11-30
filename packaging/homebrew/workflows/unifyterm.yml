@@ -1,7 +1,9 @@
 name: unifyterm
 
-# UnifyTerm's formula, kept the way formula.yml keeps keepane's:
-#  - check: a change to the formula installs and tests it on macOS and Linux
+# UnifyTerm's formula (Linux, and the commands alone) and cask (the macOS app),
+# kept the way formula.yml keeps keepane's:
+#  - check: a change installs and tests the formula on macOS and Linux, and the
+#    cask on macOS (the app in /Applications, its commands on the PATH)
 #  - bump: on a schedule (or by hand) follow UnifyTerm's latest release, test
 #    the new version on both, and commit it only if both pass.
 # The bump runs here, with this repo's own token, so the unifyterm repo needs
@@ -11,11 +13,13 @@ on:
     branches: [main]
     paths:
       - Formula/unifyterm.rb
+      - Casks/unifyterm.rb
       - scripts/bump-unifyterm.sh
       - .github/workflows/unifyterm.yml
   pull_request:
     paths:
       - Formula/unifyterm.rb
+      - Casks/unifyterm.rb
       - scripts/bump-unifyterm.sh
       - .github/workflows/unifyterm.yml
   schedule:
@@ -73,6 +77,7 @@ jobs:
           if brew help trust >/dev/null 2>&1; then
             brew trust --tap newdee/tap
             brew trust --formula newdee/tap/unifyterm
+            if [ "$RUNNER_OS" = "macOS" ]; then brew trust --cask newdee/tap/unifyterm; fi
           fi
 
       - name: Audit
@@ -88,6 +93,39 @@ jobs:
           "$(brew --prefix)/bin/unifyterm" --version | grep -q "^UnifyTerm $want "
           brew uninstall --formula newdee/tap/unifyterm
           test ! -e "$(brew --prefix)/bin/unifyterm"
+
+      - name: The cask (macOS)
+        if: steps.go.outputs.run == 'true' && runner.os == 'macOS'
+        run: |
+          want=$(sed -n 's|^ *version "\([^"]*\)".*|\1|p' Casks/unifyterm.rb)
+          brew audit --cask --strict --online newdee/tap/unifyterm
+          brew install --cask newdee/tap/unifyterm
+          # In /Applications, not a versioned folder: the Dock keeps it across upgrades.
+          test -d /Applications/UnifyTerm.app
+          test "$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" /Applications/UnifyTerm.app/Contents/Info.plist)" = "$want"
+          "$(brew --prefix)/bin/unifyterm" --version | grep -q "^UnifyTerm $want "
+          "$(brew --prefix)/bin/ut" --version | grep -q "^ut $want"
+          test "$(printf 'hi\n' | "$(brew --prefix)/bin/ut" cat)" = "hi"
+          echo "quarantine: $(xattr -p com.apple.quarantine /Applications/UnifyTerm.app 2>/dev/null || echo none)"
+          brew uninstall --cask newdee/tap/unifyterm
+          test ! -e /Applications/UnifyTerm.app
+          test ! -e "$(brew --prefix)/bin/ut"
+
+      - name: From the formula to the cask (macOS)
+        if: steps.go.outputs.run == 'true' && runner.os == 'macOS'
+        run: |
+          brew install --formula newdee/tap/unifyterm
+          # Both at once: said, not hidden (the README says to uninstall the formula first).
+          if brew install --cask newdee/tap/unifyterm; then
+            echo "both installed side by side"
+            brew uninstall --cask newdee/tap/unifyterm
+          else
+            echo "the cask is refused while the formula is installed, as the README says"
+          fi
+          brew uninstall --formula newdee/tap/unifyterm
+          brew install --cask newdee/tap/unifyterm
+          "$(brew --prefix)/bin/unifyterm" --version
+          brew uninstall --cask newdee/tap/unifyterm
 
   publish:
     needs: test

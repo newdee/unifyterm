@@ -41,7 +41,11 @@ class Unifyterm < Formula
     EOS
     if OS.mac?
       s += <<~EOS
-        For the Dock and Launchpad: ln -sf #{opt_prefix}/UnifyTerm.app ~/Applications/
+        On macOS the app comes as a cask, which puts it in /Applications and
+        keeps its place in the Dock across upgrades (this formula's app moves
+        to a new folder with each version). To move to it:
+          brew uninstall unifyterm
+          brew install --cask newdee/tap/unifyterm
       EOS
     end
     if OS.linux?
