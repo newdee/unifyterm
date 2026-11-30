@@ -16,6 +16,9 @@ use unifyterm_plugin::wire::Notice;
 const QUICK: Restart = Restart { first: Duration::from_millis(500), most: Duration::from_secs(2) };
 /// A short wait for an answer, for the tests of one that does not come.
 const ANSWER_WITHIN: Duration = Duration::from_millis(300);
+/// The wait for an action: long enough for a slow machine (a CI runner) to start a plugin's
+/// secrets and answer, short enough for a test.
+const ACT_WITHIN: Duration = Duration::from_secs(5);
 
 /// A plugin kept running on a thread; what it was told, as it comes.
 struct Running {
@@ -31,13 +34,17 @@ fn running(command: Vec<String>) -> Running {
 }
 
 fn running_with(command: Vec<String>, restart: Restart) -> Running {
+    running_acting(command, restart, ACT_WITHIN)
+}
+
+fn running_acting(command: Vec<String>, restart: Restart, act_within: Duration) -> Running {
     let data = tempfile::tempdir().expect("a folder");
     let spec = Spec {
         command,
         params: hello(data.path().to_owned()),
         restart,
         answer_within: ANSWER_WITHIN,
-        act_within: ANSWER_WITHIN * 4,
+        act_within,
         host: host(data.path()),
     };
     let (stop, events) = (Arc::new(Stop::default()), Arc::new(Mutex::new(Vec::new())));
@@ -151,7 +158,7 @@ fn no_program_is_said_and_tried_again_and_one_stopped_before_it_starts_is_never_
         params: hello(data.path().to_owned()),
         restart: QUICK,
         answer_within: ANSWER_WITHIN,
-        act_within: ANSWER_WITHIN * 4,
+        act_within: ACT_WITHIN,
         host: host(data.path()),
     };
     let stop = Stop::default();
@@ -236,12 +243,13 @@ fn a_plugin_keeps_its_token_and_opens_the_browser_while_it_runs_an_action() {
 
 #[test]
 fn an_action_is_given_longer_and_one_given_up_on_says_it_may_be_done() {
-    // Each answer takes 600 ms: more than a list may take here (300 ms), less than an action (1.2 s).
+    // Each answer takes 600 ms: more than a list may take here (300 ms), less than an action.
     let plugin = running(fake(&["--slow", "600"]));
     plugin.until(|events| ups(events) == 1);
     assert_eq!(note(plugin.ask(run("whoami"))), "not signed in", "an action has longer");
     let _ = plugin.stop();
-    let slower = running(fake(&["--slow", "2000"]));
+    // An action given a second, and a plugin that takes three.
+    let slower = running_acting(fake(&["--slow", "3000"]), QUICK, Duration::from_secs(1));
     slower.until(|events| ups(events) == 1);
     let given_up = slower.ask(run("whoami")).expect_err("no answer in time");
     assert!(given_up.contains("may have been done"), "{given_up}");
