@@ -119,6 +119,10 @@
 - 宿主 → 插件 `thread/get` `{view, id}` → `{id, title, people:[…], messages:[…], draft}`
   - message：`{id, author, mine, time, text, quoted, files:[{name, bytes}]}`
   - `text` 是纯文本，宿主照纯文本显示（不执行、不加载任何外部内容）
+  - 宿主记住读过的会话（0.19.1，用户 2026-12-01 提："切换聊天后要好一会右边才加载"）。每个视图分开记，最多 50 个，最早读的先丢；插件换了一次运行就全部清掉。
+    - 再选中一个读过的会话时，先立刻显示上次读到的内容，同时照常发 `thread/get`，回答到了原地替换。光标原来在最后一条，就跟到新的最后一条；用户移动过光标，就停在原来那条消息上。
+    - 没读过的会话，等回答时显示 "reading…"，不再显示上一个会话的消息（以前会显示，这是一个 bug）。
+    - 每次选中都照常发 `thread/get`，所以插件"打开即已读"的行为不变。
 - 附件：`file/get` `{view, item, message, index}` → `{path}`（插件把文件写进自己的 `dataDir`）
 - 已读：`thread/get` 就是"用户打开看了这条"。服务没有"标已读"接口时（飞书），插件可以在自己的 `dataDir` 里记"在 UnifyTerm 里打开过"。标不标已读、何时标，由插件决定（聊天通常打开即读）；未读数变了，插件发 `badge` 和 `view/changed`。UnifyTerm 不另发"标已读"。
 
