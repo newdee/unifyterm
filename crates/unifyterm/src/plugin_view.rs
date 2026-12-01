@@ -285,8 +285,10 @@ impl PluginView {
             }
             self.manifest = manifest;
             if self.manifest.is_some() {
+                // First, the first view opened directly (one of one item has no item yet).
                 if first || self.view >= self.views().len() {
-                    (self.view, self.filter) = (0, 0);
+                    let directly = self.views().iter().position(View::listed).unwrap_or(0);
+                    (self.view, self.filter) = (directly, 0);
                 }
                 self.read_list(cx);
             }
@@ -297,9 +299,9 @@ impl PluginView {
     }
 
     /// The view `view` shown (its key, or the plugins' panel, opened it); one the plugin does not
-    /// have changes nothing.
+    /// have, or one opened only from a row (it would have no item), changes nothing.
     pub(crate) fn open_view(&mut self, view: &str, cx: &mut Context<'_, Self>) {
-        let Some(at) = self.views().iter().position(|shown| shown.id == view) else { return };
+        let Some(at) = self.views().iter().position(|shown| shown.id == view && shown.listed()) else { return };
         if at != self.view {
             self.switch_view(at, cx);
             self.nav.zone = Zone::List;
@@ -366,6 +368,33 @@ impl PluginView {
 
     fn views(&self) -> &[View] {
         self.manifest.as_ref().map_or(&[], |manifest| manifest.views.as_slice())
+    }
+
+    /// The views listed at the side, as places among the views: those opened directly, and the one
+    /// shown when it is opened only from a row (it goes from the list when another is shown).
+    fn listed_views(&self) -> Vec<usize> {
+        listed_at(self.views(), self.view)
+    }
+
+    /// What a view is called at the side: a view of one item says which.
+    fn view_label(&self, at: usize) -> String {
+        let Some(view) = self.views().get(at) else { return String::new() };
+        let item = if view.listed() || at != self.view {
+            None
+        } else {
+            // The item a log or a chart is of (a table opened at a row has the row chosen, not an item).
+            match view.kind {
+                // The log's own title (the container's name) once it came, else the item.
+                ViewKind::Log => self
+                    .log
+                    .item
+                    .clone()
+                    .map(|item| if self.log.title.is_empty() { item } else { self.log.title.clone() }),
+                ViewKind::Chart => self.chart.item.clone(),
+                ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Unknown => None,
+            }
+        };
+        item.map_or_else(|| view.title.clone(), |item| format!("{} · {item}", view.title))
     }
 
     fn current_view(&self) -> Option<&View> {
@@ -1157,7 +1186,7 @@ impl PluginView {
         let files = self.current_message().map_or(0, |message| message.files.len());
         let chosen = self.chosen.clone();
         let facts = Facts {
-            side: Side { count: self.views().len(), first: 0 },
+            side: Side { count: self.listed_views().len(), first: 0 },
             listed: &listed,
             chosen: chosen.as_ref(),
             messages: &messages,
@@ -1249,8 +1278,11 @@ impl PluginView {
                 cx.emit(PluginEvent::OpenTab { title, command: tab.command });
             }
             Step::NotDone => self.note = Some(("not done".into(), Tone::Fine)),
-            Step::SideEnter(at) => {
-                if at != self.view {
+            Step::SideEnter(place) => {
+                // A place in the list, the view at it.
+                if let Some(at) = self.listed_views().get(place).copied()
+                    && at != self.view
+                {
                     self.switch_view(at, cx);
                     self.read_list(cx);
                 }
@@ -1821,14 +1853,15 @@ impl PluginView {
     fn side(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let cursor_at =
-            (self.nav.zone == Zone::Side).then(|| self.nav.side_at(Side { count: self.views().len(), first: 0 }));
+        let cursor_at = (self.nav.zone == Zone::Side)
+            .then(|| self.nav.side_at(Side { count: self.listed_views().len(), first: 0 }));
         let (mark, title) = (self.mark.clone(), self.title.clone());
         let accent =
             self.manifest.as_ref().and_then(|manifest| crate::accent_of(manifest.accent, theme)).unwrap_or(colors.ink);
-        let views = self.views().iter().enumerate().map(|(at, view)| {
+        let views = self.listed_views().into_iter().enumerate().map(|(place, at)| {
             let on = at == self.view;
-            let cursor = cursor_at == Some(at);
+            let cursor = cursor_at == Some(place);
+            let label = self.view_label(at);
             div()
                 .id(("plugin-view", at))
                 .px_2()
@@ -1849,10 +1882,10 @@ impl PluginView {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.nav.zone = Zone::Side;
-                    this.run_step(Step::SideEnter(at), window, cx);
+                    this.run_step(Step::SideEnter(place), window, cx);
                     cx.notify();
                 }))
-                .child(SharedString::from(view.title.clone()))
+                .child(SharedString::from(label))
         });
         let filters: Vec<look::Filter> = self
             .current_view()
@@ -3058,9 +3091,29 @@ impl Render for PluginView {
     }
 }
 
+/// The views listed at the side, as places among iews: those opened directly, and the one shown
+/// (shown) when it is opened only from a row.
+fn listed_at(views: &[View], shown: usize) -> Vec<usize> {
+    views.iter().enumerate().filter(|(at, view)| view.listed() || *at == shown).map(|(at, _)| at).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_of_one_item_is_listed_only_while_it_shows() {
+        let views: Vec<View> = serde_json::from_value(serde_json::json!([
+            {"id": "containers", "kind": "log", "title": "Containers"},
+            {"id": "log", "kind": "log", "title": "Log", "opened": "from-item"},
+            {"id": "cpu", "kind": "log", "title": "CPU"}
+        ]))
+        .expect("views");
+        assert_eq!(listed_at(&views, 0), [0, 2], "the log not shown: not listed");
+        assert_eq!(listed_at(&views, 1), [0, 1, 2], "shown: listed, in its place");
+        assert_eq!(listed_at(&views, 9), [0, 2], "no view shown there: those opened directly");
+        assert!(listed_at(&[], 0).is_empty());
+    }
 
     fn manifest() -> Manifest {
         serde_json::from_value(serde_json::json!({

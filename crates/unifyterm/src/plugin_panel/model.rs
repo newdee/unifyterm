@@ -165,13 +165,43 @@ pub(crate) struct Snapshot {
     pub(crate) catalog: Catalog,
 }
 
-/// What a plugin that said hello asks for: the lines of the question before it is let in.
+/// What a plugin that said hello asks for: what the question before it is let in shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Asked {
     pub(crate) name: String,
     pub(crate) title: String,
+    /// The version its source offers (the one it is installed as).
     pub(crate) version: String,
-    pub(crate) lines: Vec<String>,
+    /// What its source says it is.
+    pub(crate) about: String,
+    pub(crate) icon: String,
+    pub(crate) accent: Option<unifyterm_plugin::types::Color>,
+    pub(crate) facts: Vec<Fact>,
+}
+
+/// A line of the question: what it is about (Views, Needs, From), and what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fact {
+    pub(crate) label: &'static str,
+    pub(crate) value: String,
+    pub(crate) tone: FactTone,
+}
+
+/// Whether a fact is to be heeded (the source and the program disagree, things were left out).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FactTone {
+    Plain,
+    Heed,
+}
+
+impl Fact {
+    pub(crate) fn plain(label: &'static str, value: String) -> Self {
+        Self { label, value, tone: FactTone::Plain }
+    }
+
+    pub(crate) fn heed(label: &'static str, value: String) -> Self {
+        Self { label, value, tone: FactTone::Heed }
+    }
 }
 
 /// A question asked before something is changed, or a source's address being typed.

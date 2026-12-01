@@ -14,7 +14,9 @@ use gpui::{
 
 use crate::inbox::look::Colors;
 use crate::terminal::Settings;
-use model::{Ask, Catalog, Choosing, Health, KeyMark, Mark, Origin, Page, Panel, Sheet, Snapshot, Stroke};
+use model::{
+    Ask, Asked, Catalog, Choosing, FactTone, Health, KeyMark, Mark, Origin, Page, Panel, Sheet, Snapshot, Stroke,
+};
 
 /// The panel's width, at most, in pixels.
 const WIDTH: f32 = 640.;
@@ -471,72 +473,282 @@ impl PluginPanel {
     }
 
     /// The question asked before something is changed, over the panel.
-    fn sheet(&self) -> Option<gpui::Div> {
+    /// The question asked before something is changed: what it is about, the facts that matter, a
+    /// warning, and its two answers, each a button that does what its key does.
+    fn sheet(&self, cx: &mut Context<'_, Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let colors = self.colors();
+        let mono = SharedString::from(self.settings.config.font.family.clone());
         let sheet = self.model.sheet.as_ref()?;
-        let (title, lines, warning, keys): (String, Vec<String>, Option<&str>, &str) = match sheet {
-            Sheet::Install { asked, .. } => (
-                format!("Install {} {}?", asked.title, asked.version),
-                asked.lines.clone(),
-                Some("A plugin is a program that runs with your rights. Its sha256 is the one its source gives."),
-                "y install · n or Esc not",
-            ),
-            Sheet::Update { name, from, asked } => (
-                format!("Update {name} from {from} to {}?", asked.version),
-                asked.lines.clone(),
-                None,
-                "y update · n or Esc stay",
-            ),
-            Sheet::Remove { name } => (
-                format!("Remove {name}?"),
-                vec![
-                    "Its settings, its secrets, what it keeps in the data directory, and its program from a source."
-                        .to_owned(),
-                ],
-                None,
-                "y remove · n or Esc keep",
-            ),
-            Sheet::RemoveSource { source } => (
-                format!("Take away the source {source}?"),
-                vec!["The plugins installed from it stay; they are no longer updated from it.".to_owned()],
-                None,
-                "y take away · n or Esc keep",
-            ),
-            Sheet::AddSource { text } => (
-                "Add a source".to_owned(),
-                vec![
-                    "A GitHub repository (OWNER/REPO, its plugins.json) or an https:// address.".to_owned(),
-                    format!("› {text}▏"),
-                ],
-                Some("The plugins a source offers are programs that run with your rights: add only one you trust."),
-                "Enter add · Esc not",
-            ),
-        };
+        let look = SheetLook::of(sheet);
+        let title = self.sheet_head(&look, &mono);
+        let facts = look.asked.map(|asked| self.sheet_facts(asked));
+        let boxed = look.boxed.clone().map(|text| {
+            div()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(6.))
+                .bg(colors.well)
+                .font_family(mono.clone())
+                .text_size(px(12.))
+                .text_color(colors.ink)
+                .child(SharedString::from(text))
+        });
+        let lines = look
+            .lines
+            .iter()
+            .map(|line| div().text_size(px(12.5)).text_color(colors.muted).child(SharedString::from(line.clone())));
+        let typing = look.typing.map(|text| {
+            div()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(self.blue().opacity(0.7))
+                .bg(colors.well)
+                .text_color(colors.ink)
+                .child(SharedString::from(format!("{text}▏")))
+        });
+        let warning = look.warning.map(|text| self.sheet_warning(text));
+        let answers = div()
+            .flex()
+            .justify_end()
+            .gap_2()
+            .pt(px(2.))
+            .child(self.answer_button(look.no.clone(), Weight::Quiet, &mono, cx))
+            .child(self.answer_button(look.yes.clone(), look.weight, &mono, cx));
         Some(
-            div().absolute().inset_0().flex().items_center().justify_center().bg(colors.back.opacity(0.6)).child(
-                div()
-                    .w(px(520.))
-                    .max_w_full()
-                    .p_4()
-                    .rounded(px(10.))
-                    .bg(colors.panel)
-                    .border_1()
-                    .border_color(colors.edge)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
-                    .children(
-                        lines.into_iter().map(|line| {
-                            div().text_size(px(12.5)).text_color(colors.muted).child(SharedString::from(line))
-                        }),
-                    )
-                    .children(warning.map(|text| div().text_size(px(12.5)).text_color(colors.waiting).child(text)))
-                    .child(div().flex().justify_end().text_size(px(11.5)).text_color(colors.muted).child(keys)),
-            ),
+            div()
+                .id("plugin-panel-sheet")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(colors.back.opacity(0.6))
+                .text_color(colors.ink)
+                // A click beside the question answers no, as Esc does (what was downloaded goes); a
+                // click on it is its own (it does not reach the panel, which a click beside closes).
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    let Ok(keys) = gpui::Keystroke::parse("escape") else { return };
+                    let asked = this.model.key(&Stroke::of(&keys), None, &this.snapshot);
+                    Self::asked(asked, cx);
+                }))
+                .child(
+                    div()
+                        .id("plugin-panel-question")
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .w(px(SHEET_WIDTH))
+                        .max_w(gpui::relative(0.94))
+                        .p_5()
+                        .rounded(px(12.))
+                        .bg(colors.panel)
+                        .border_1()
+                        .border_color(colors.edge)
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(title)
+                        .children(facts)
+                        .children(boxed)
+                        .children(lines)
+                        .children(typing)
+                        .children(warning)
+                        .child(answers),
+                ),
         )
     }
 
+    /// The question's head: the plugin's mark, the title and version, what its source says it is.
+    fn sheet_head(&self, look: &SheetLook<'_>, mono: &SharedString) -> gpui::Div {
+        let colors = self.colors();
+        let mark = look.asked.map(|asked| {
+            let color = crate::accent_of(asked.accent, &self.settings.theme).unwrap_or(colors.ink);
+            div()
+                .flex_none()
+                .size(px(38.))
+                .rounded(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(color.opacity(0.17))
+                .text_color(color)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .child(SharedString::from(asked.icon.clone()))
+        });
+        let about = look.asked.map(|asked| asked.about.clone()).filter(|about| !about.is_empty());
+        let version = look.version.clone().map(|version| {
+            div()
+                .flex_none()
+                .px(px(6.))
+                .rounded(px(4.))
+                .bg(colors.well)
+                .font_family(mono.clone())
+                .text_size(px(11.5))
+                .text_color(colors.muted)
+                .child(SharedString::from(version))
+        });
+        let name = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.ink)
+                    .child(SharedString::from(look.title.clone())),
+            )
+            .children(version);
+        let words = div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(name).children(
+            about.map(|about| div().text_size(px(12.5)).text_color(colors.muted).child(SharedString::from(about))),
+        );
+        div().flex().items_center().gap(px(14.)).children(mark).child(words)
+    }
+
+    /// The facts that matter, a label beside each; those to heed in their color, after a dot.
+    fn sheet_facts(&self, asked: &Asked) -> gpui::Div {
+        let colors = self.colors();
+        div().flex().flex_col().gap(px(7.)).pt(px(14.)).border_t_1().border_color(colors.rule).children(
+            asked.facts.iter().map(|fact| {
+                let heed = fact.tone == FactTone::Heed;
+                let label = div()
+                    .w(px(FACT_LABEL))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_color(if heed { colors.waiting } else { colors.muted })
+                    .when(heed, |label| label.child(div().size(px(6.)).rounded_full().bg(colors.waiting)))
+                    .child(fact.label);
+                let value = div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(if heed { colors.waiting } else { colors.ink })
+                    .child(SharedString::from(fact.value.clone()));
+                div().flex().gap(px(14.)).text_size(px(12.5)).child(label).child(value)
+            }),
+        )
+    }
+
+    /// The warning: in a box of the color to heed, after a mark.
+    fn sheet_warning(&self, text: &'static str) -> gpui::Div {
+        let colors = self.colors();
+        let mark = div()
+            .flex_none()
+            .mt(px(1.))
+            .size(px(16.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(colors.waiting)
+            .text_color(colors.panel)
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .child("!");
+        div()
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .px_3()
+            .py(px(9.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.waiting.opacity(0.26))
+            .bg(colors.waiting.opacity(0.09))
+            .text_size(px(12.5))
+            .child(mark)
+            .child(div().flex_1().min_w_0().text_color(colors.ink).child(text))
+    }
+
+    /// The panel's pages, each a tab: the installed one counts the plugins with a later version out.
+    fn page_tabs(&self, cx: &mut Context<'_, Self>) -> [gpui::Stateful<gpui::Div>; 3] {
+        let colors = self.colors();
+        let updates = self.snapshot.installed.iter().filter(|one| one.latest.is_some()).count();
+        [(Page::Open, "Open"), (Page::Installed, "Installed"), (Page::Install, "Install")].map(|(page, name)| {
+            let on = self.model.page == page;
+            let count = (page == Page::Installed && updates > 0)
+                .then(|| div().text_color(colors.waiting).child(SharedString::from(format!("· {updates}"))));
+            div()
+                .id(SharedString::from(format!("panel-page-{name}")))
+                .flex()
+                .gap_1()
+                .px_3()
+                .pb(px(6.))
+                .cursor_pointer()
+                .text_color(if on { colors.ink } else { colors.muted })
+                .when(on, |tab| tab.border_b_2().border_color(colors.accent))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.model.page = page;
+                    (this.model.cursor, this.model.said) = (0, None);
+                    this.model.query.clear();
+                    if page == Page::Install && this.snapshot.catalog == Catalog::NotRead {
+                        cx.emit(PanelEvent::Ask(Ask::ReadCatalog));
+                    }
+                    cx.notify();
+                }))
+                .child(name)
+                .children(count)
+        })
+    }
+    /// An answer to the question: what it does, then its key; a click does what the key does.
+    fn answer_button(
+        &self,
+        (key, label): (&'static str, String),
+        weight: Weight,
+        mono: &SharedString,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let colors = self.colors();
+        let color = match weight {
+            Weight::Go => self.blue(),
+            Weight::Undoes => colors.wrong,
+            Weight::Quiet => colors.edge,
+        };
+        let pressed = match key {
+            "Esc" => "escape",
+            "Enter" => "enter",
+            _ => "y",
+        };
+        let quiet = weight == Weight::Quiet;
+        div()
+            .id(SharedString::from(format!("sheet-answer-{pressed}")))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if quiet { colors.edge } else { color.opacity(0.6) })
+            .when(!quiet, |button| button.bg(color.opacity(0.16)))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(if quiet { colors.muted } else { colors.ink })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let Ok(keys) = gpui::Keystroke::parse(pressed) else { return };
+                let typed = (pressed == "y").then_some(pressed);
+                let asked = this.model.key(&Stroke::of(&keys), typed, &this.snapshot);
+                Self::asked(asked, cx);
+            }))
+            .child(SharedString::from(label))
+            .child(
+                div()
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .bg(if quiet { colors.well } else { color.opacity(0.3) })
+                    .font_family(mono.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(10.5))
+                    .text_color(if quiet { colors.muted } else { colors.ink })
+                    .child(key),
+            )
+    }
     /// The panel's foot: what the keys do here, or what was said, or what is being done.
     fn foot(&self) -> gpui::Div {
         let colors = self.colors();
@@ -672,34 +884,7 @@ fn group(text: &str, colors: &Colors) -> gpui::Div {
 impl Render for PluginPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let colors = self.colors();
-        let updates = self.snapshot.installed.iter().filter(|one| one.latest.is_some()).count();
-        let tabs =
-            [(Page::Open, "Open"), (Page::Installed, "Installed"), (Page::Install, "Install")].map(|(page, name)| {
-                let on = self.model.page == page;
-                // The installed page counts the plugins with a later version out.
-                let count = (page == Page::Installed && updates > 0)
-                    .then(|| div().text_color(colors.waiting).child(SharedString::from(format!("· {updates}"))));
-                div()
-                    .id(SharedString::from(format!("panel-page-{name}")))
-                    .flex()
-                    .gap_1()
-                    .px_3()
-                    .pb(px(6.))
-                    .cursor_pointer()
-                    .text_color(if on { colors.ink } else { colors.muted })
-                    .when(on, |tab| tab.border_b_2().border_color(colors.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.model.page = page;
-                        (this.model.cursor, this.model.said) = (0, None);
-                        this.model.query.clear();
-                        if page == Page::Install && this.snapshot.catalog == Catalog::NotRead {
-                            cx.emit(PanelEvent::Ask(Ask::ReadCatalog));
-                        }
-                        cx.notify();
-                    }))
-                    .child(name)
-                    .children(count)
-            });
+        let tabs = self.page_tabs(cx);
         let search = (self.model.page != Page::Installed).then(|| {
             let placeholder =
                 if self.model.page == Page::Open { "Which view? Type a name" } else { "Look in the sources" };
@@ -720,6 +905,13 @@ impl Render for PluginPanel {
         };
         div()
             .id("plugin-panel-scrim")
+            // The keys go to the root of all the panel draws, so that a click on the question (put
+            // beside the panel, over it) keeps them, as a click on the panel does.
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            // What is under the panel (the terminal) gets no click while it shows: one would take
+            // the keys.
+            .occlude()
             .absolute()
             .inset_0()
             .flex()
@@ -727,12 +919,21 @@ impl Render for PluginPanel {
             .items_start()
             .pt(px(28.))
             .bg(colors.back.opacity(0.5))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Ask(Ask::Close))))
+            // The root of all the panel draws (the question too): its words' color and size.
+            .text_color(colors.ink)
+            .text_size(px(13.))
+            // A click beside the panel closes it: on a layer of its own behind the panel, not on
+            // the root, which has the keys (GPUI clicks an element that has the keys on Enter).
+            .child(
+                div()
+                    .id("plugin-panel-beside")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Ask(Ask::Close)))),
+            )
             .child(
                 div()
                     .id("plugin-panel")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::key_down))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .relative()
                     .w(px(WIDTH))
@@ -770,6 +971,108 @@ impl Render for PluginPanel {
                         },
                     )),
             )
-            .children(self.sheet())
+            .children(self.sheet(cx))
+    }
+}
+
+/// What the question before an install warns of.
+const RIGHTS: &str = "A plugin is a program that runs with your rights. Its sha256 is the one its source gives.";
+
+/// The width of the question, and of its facts' labels.
+const SHEET_WIDTH: f32 = 560.;
+const FACT_LABEL: f32 = 84.;
+
+/// How an answer looks: the one that goes on (blue), the one that takes something away (red), or
+/// the one that leaves things as they are. The theme's accent is not used: it is red in some themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Weight {
+    Go,
+    Undoes,
+    Quiet,
+}
+
+/// What a question shows: drawn the same way for every question.
+struct SheetLook<'a> {
+    /// The plugin it is about, when it said hello (an install, an update).
+    asked: Option<&'a Asked>,
+    title: String,
+    version: Option<String>,
+    /// Words shown as they are, in a box (a source's address).
+    boxed: Option<String>,
+    lines: Vec<String>,
+    /// What is being typed (a source's address).
+    typing: Option<&'a str>,
+    warning: Option<&'static str>,
+    yes: (&'static str, String),
+    weight: Weight,
+    no: (&'static str, String),
+}
+
+impl<'a> SheetLook<'a> {
+    fn of(sheet: &'a Sheet) -> Self {
+        let plain =
+            |title: String, lines: Vec<&str>, yes: (&'static str, &str), weight, no: (&'static str, &str)| Self {
+                asked: None,
+                title,
+                version: None,
+                boxed: None,
+                lines: lines.into_iter().map(str::to_owned).collect(),
+                typing: None,
+                warning: None,
+                yes: (yes.0, yes.1.to_owned()),
+                weight,
+                no: (no.0, no.1.to_owned()),
+            };
+        match sheet {
+            Sheet::Install { asked, .. } => Self {
+                asked: Some(asked),
+                version: Some(asked.version.clone()),
+                warning: Some(RIGHTS),
+                ..plain(format!("Install {}", asked.title), vec![], ("Y", "Install"), Weight::Go, ("Esc", "Not now"))
+            },
+            Sheet::Update { from, asked, .. } => Self {
+                asked: Some(asked),
+                version: Some(format!("{from} → {}", asked.version)),
+                ..plain(
+                    format!("Update {}", asked.title),
+                    vec![],
+                    ("Y", "Update"),
+                    Weight::Go,
+                    ("Esc", &format!("Stay at {from}")),
+                )
+            },
+            Sheet::Remove { name } => plain(
+                format!("Remove {name}?"),
+                vec![
+                    "Its settings, its secrets, what it keeps in the data directory, and its program from a source go with it.",
+                ],
+                ("Y", "Remove"),
+                Weight::Undoes,
+                ("Esc", "Keep"),
+            ),
+            Sheet::RemoveSource { source } => Self {
+                boxed: Some(source.clone()),
+                ..plain(
+                    "Take this source away?".to_owned(),
+                    vec!["The plugins installed from it stay; they are no longer updated from it."],
+                    ("Y", "Take away"),
+                    Weight::Undoes,
+                    ("Esc", "Keep"),
+                )
+            },
+            Sheet::AddSource { text } => Self {
+                typing: Some(text),
+                warning: Some(
+                    "The plugins a source offers are programs that run with your rights: add only one you trust.",
+                ),
+                ..plain(
+                    "Add a source".to_owned(),
+                    vec!["A GitHub repository (OWNER/REPO, its plugins.json) or an https:// address."],
+                    ("Enter", "Add"),
+                    Weight::Go,
+                    ("Esc", "Not now"),
+                )
+            },
+        }
     }
 }

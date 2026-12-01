@@ -1,7 +1,7 @@
 //! A pretend container plugin, for tests and for trying UnifyTerm's table, log and chart views by
 //! hand (`docs/plan-plugins.md`, `table`, `log` and `chart`): six pretend containers whose CPU
 //! changes each read, one that keeps restarting, one that has exited; each container's log, and the
-//! three `api` containers' merged; four charts: CPU (lines over time, ranges, new points every two
+//! three `api` containers' merged (and one container's, opened only from its row); four charts: CPU (lines over time, ranges, new points every two
 //! seconds once read, two marks, also at the side), memory (stacked areas of sizes), requests
 //! (stacked bars by endpoint) and latency (dots, the slow ones a series of their own); nothing real
 //! behind any of it. Its actions: `l` the row's log and `c` its CPU (an action's `open`), `r`
@@ -67,6 +67,7 @@ fn manifest() -> Value {
                 {"id": "up", "title": "Up", "kind": "time"}
              ]},
             {"id": "logs", "kind": "log", "title": "Logs", "filters": ["All", "Errors"]},
+            {"id": "log", "kind": "log", "title": "Log", "filters": ["All", "Errors"], "opened": "from-item"},
             {"id": "cpu", "kind": "chart", "title": "CPU", "place": "side", "chart": {"type": "line",
              "x": {"kind": "time"}, "y": {"kind": "share", "title": "CPU", "min": 0, "max": 1},
              "ranges": ["15m", "1h", "6h"]}},
@@ -370,7 +371,7 @@ fn run(params: &Value, removed: &Mutex<Vec<String>>) -> Result<Value, (i64, Stri
         |items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
     );
     match params.get("action").and_then(Value::as_str) {
-        Some("logs") => Ok(json!({"open": {"view": "logs", "item": item}})),
+        Some("logs") => Ok(json!({"open": {"view": "log", "item": item}})),
         Some("cpu") => Ok(json!({"open": {"view": "cpu", "item": item}})),
         Some("restart") => {
             Ok(json!({"note": format!("restarted {} (not really: a pretend plugin)", marked.join(", "))}))

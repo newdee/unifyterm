@@ -5,6 +5,7 @@
 //! settings file is told is done as `ut plugin` does it, and the file read again at once.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -13,13 +14,14 @@ use gpui::{AppContext as _, Context, Entity, Window};
 use unifyterm_config::{Config, File, PluginFlag, ViewKey};
 use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::host::Host;
+use unifyterm_plugin::manifest::View;
 use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
 
 use crate::Workspace;
 use crate::plugin_panel::model::{
-    Ask, Asked, Catalog, Health, Installed, KeyMark, Mark, Offer, Origin, Place, Sheet, Snapshot, Target,
+    Ask, Asked, Catalog, Fact, Health, Installed, KeyMark, Mark, Offer, Origin, Place, Sheet, Snapshot, Target,
 };
 use crate::plugin_panel::{PanelEvent, PluginPanel};
 use crate::plugins::State;
@@ -106,38 +108,78 @@ fn health(state: &State) -> Health {
     }
 }
 
-/// The lines of the question asked before a plugin is let in: what it offers that matters.
-fn asked_of(name: &str, looked: &Looked, needs: &[String]) -> Asked {
+/// The keys of the plugins' views (`views` gives each plugin's), but none of a view opened only
+/// from a row: neither its own nor the settings' (a view the plugin does not have, or one not yet
+/// known, keeps the settings' as before).
+fn listed_view_keys(config: &Config, views: &dyn Fn(&str) -> Option<Vec<View>>) -> Vec<ViewKey> {
+    let opened_from_a_row = |key: &ViewKey| {
+        views(&key.plugin).is_some_and(|views| views.iter().any(|view| view.id == key.view && !view.listed()))
+    };
+    config
+        .view_keys(&|name| views(name).map(|all| all.into_iter().filter(View::listed).collect()))
+        .into_iter()
+        .filter(|key| !opened_from_a_row(key))
+        .collect()
+}
+/// What the question asked before a plugin is let in shows: what its source says, and what the
+/// program said in its hello that matters.
+fn asked_of(name: &str, looked: &Looked, offered: &source::Offered, source: &str) -> Asked {
     let m = &looked.manifest;
-    let mut lines = Vec::new();
+    let mut facts = Vec::new();
+    // The program is not the version its source says it is: said first, in the color to heed.
+    if m.version != offered.version {
+        facts.push(Fact::heed(
+            "Version",
+            format!("the source says {}, the program says {}", offered.version, m.version),
+        ));
+    }
     let views: Vec<&str> = m.views.iter().map(|view| view.title.as_str()).collect();
-    lines.push(format!("Views: {}", if views.is_empty() { "none".to_owned() } else { views.join(", ") }));
+    facts.push(Fact::plain("Views", if views.is_empty() { "none".to_owned() } else { views.join(" · ") }));
     for action in m.actions.iter().filter(|action| action.sends) {
         let asks = action.confirm.clone().unwrap_or_default();
-        lines.push(format!("Sends: {} (asks \"{asks}\" each time)", action.title));
+        facts.push(Fact::plain("Sends", format!("{}, asking \"{asks}\" each time", action.title)));
     }
     if !m.tools.is_empty() {
         let sending = m.tools.iter().filter(|tool| tool.sends).count();
-        let text = if sending == 0 {
-            format!("Tools for agents: {} that read or draft", m.tools.len())
+        let reading = m.tools.len() - sending;
+        let mut text = if reading == 1 {
+            "1 tool that reads or drafts".to_owned()
         } else {
-            format!(
-                "Tools for agents: {} that read or draft, {sending} that send (given only with agents = \"send\")",
-                m.tools.len() - sending
-            )
+            format!("{reading} tools that read or draft")
         };
-        lines.push(text);
+        if sending > 0 {
+            let verb = if sending == 1 { "sends" } else { "send" };
+            let _ = write!(text, ", {sending} that {verb} (given only with agents = \"send\")");
+        }
+        facts.push(Fact::plain("For agents", text));
     }
-    if !needs.is_empty() {
-        lines.push(format!("Needs on your PATH: {}", needs.join(", ")));
+    if !offered.needs.is_empty() {
+        facts.push(Fact::plain("Needs", format!("{}, on the PATH", offered.needs.join(", "))));
     }
     if !looked.left_out.is_empty() {
-        lines.push(format!("Left out: {} things it gave (ut plugin check {name} names them)", looked.left_out.len()));
+        facts.push(Fact::heed(
+            "Left out",
+            match looked.left_out.len() {
+                1 => format!("1 thing it gave (ut plugin check {name} names it)"),
+                many => format!("{many} things it gave (ut plugin check {name} names them)"),
+            },
+        ));
     }
-    lines.push(format!("Said hello in {} ms", looked.millis));
-    Asked { name: name.to_owned(), title: m.title.clone(), version: m.version.clone(), lines }
+    facts.push(Fact::plain("From", source.to_owned()));
+    if !offered.homepage.is_empty() {
+        facts.push(Fact::plain("Homepage", offered.homepage.clone()));
+    }
+    facts.push(Fact::plain("Started", format!("said hello in {} ms", looked.millis)));
+    Asked {
+        name: name.to_owned(),
+        title: m.title.clone(),
+        version: offered.version.clone(),
+        about: offered.description.clone(),
+        icon: m.icon.clone(),
+        accent: m.accent,
+        facts,
+    }
 }
-
 /// Starts `command` as the plugin `name`, greets it, and ends it.
 fn look_at(name: &str, command: &[String], config: &Config, data: &Path) -> Result<(Looked, Made)> {
     let folder = unifyterm_plugin::folder(data, name);
@@ -234,11 +276,13 @@ impl Workspace {
                 plugin.keys.iter().map(|key| KeyMark { key: key.clone(), mark: Mark::Changed }).collect();
             let mut views = Vec::new();
             match &one.manifest {
-                Some(manifest) if !manifest.views.is_empty() => {
-                    for (at, view) in manifest.views.iter().enumerate() {
+                // Views opened only from a row are not places to go to: not listed.
+                Some(manifest) if manifest.views.iter().any(unifyterm_plugin::manifest::View::listed) => {
+                    let listed: Vec<_> = manifest.views.iter().filter(|view| view.listed()).collect();
+                    for (at, view) in listed.iter().enumerate() {
                         let mut keys = if at == 0 { own.clone() } else { Vec::new() };
                         keys.extend(KeyMark::of(&shared, &one.name, &view.id));
-                        let several = manifest.views.len() > 1;
+                        let several = listed.len() > 1;
                         places.push(Place {
                             target: Target::Plugin { name: one.name.clone(), view: Some(view.id.clone()) },
                             icon: one.icon.clone(),
@@ -328,9 +372,9 @@ impl Workspace {
 
     /// The keys of the plugins' views, with the plugins as they are now.
     pub(crate) fn shared_view_keys(&self) -> Vec<ViewKey> {
-        self.settings
-            .config
-            .view_keys(&|name| self.plugins.one(name)?.manifest.as_ref().map(|manifest| manifest.views.clone()))
+        listed_view_keys(&self.settings.config, &|name| {
+            self.plugins.one(name)?.manifest.as_ref().map(|manifest| manifest.views.clone())
+        })
     }
 
     /// The window's keys bound again when the plugins' views' keys changed (a plugin said hello).
@@ -632,7 +676,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| match ready {
                 Ok((offer, program, looked, made)) => {
-                    let asked = asked_of(&offer.offered.name, &looked, &offer.offered.needs);
+                    let asked = asked_of(&offer.offered.name, &looked, &offer.offered, &offer.source);
                     this.prepared = Some(Prepared {
                         name: offer.offered.name.clone(),
                         program,
@@ -685,7 +729,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| match ready {
                 Ok((name, kept, offered, program, looked)) => {
-                    let asked = asked_of(&name, &looked, &offered.needs);
+                    let asked = asked_of(&name, &looked, &offered, &kept.source);
                     this.prepared = Some(Prepared {
                         name: name.clone(),
                         program,
@@ -833,6 +877,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_panel::model::FactTone;
 
     fn looked(json: serde_json::Value) -> Looked {
         let manifest: unifyterm_plugin::manifest::Manifest = serde_json::from_value(json).expect("a manifest");
@@ -842,26 +887,90 @@ mod tests {
     #[test]
     fn the_question_before_a_plugin_is_let_in_says_what_matters() {
         let looked = looked(serde_json::json!({
-            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.2.1",
-            "views": [{"id": "chats", "kind": "inbox", "title": "Chats"}],
+            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.2.1", "icon": "F",
+            "views": [{"id": "chats", "kind": "inbox", "title": "Chats"}, {"id": "mail", "kind": "inbox", "title": "Mail"}],
             "actions": [{"id": "reply", "title": "Reply", "on": "thread", "sends": true, "confirm": "Send it?"}],
             "tools": [{"name": "read", "title": "Read"}, {"name": "send", "title": "Send", "sends": true}]
         }));
-        let asked = asked_of("feishu", &looked, &["lark-cli".to_owned()]);
-        assert_eq!((asked.title.as_str(), asked.version.as_str()), ("Feishu", "0.2.1"));
+        let offered: source::Offered = serde_json::from_value(serde_json::json!({
+            "name": "feishu", "title": "Feishu", "version": "0.3.0", "description": "Feishu chats",
+            "homepage": "https://example.com/feishu", "needs": ["lark-cli"]
+        }))
+        .expect("an offer");
+        let asked = asked_of("feishu", &looked, &offered, "newdee/ut-plugins");
         assert_eq!(
-            asked.lines,
+            (asked.title.as_str(), asked.version.as_str(), asked.about.as_str(), asked.icon.as_str()),
+            ("Feishu", "0.3.0", "Feishu chats", "F"),
+            "the version installed is the source's"
+        );
+        let facts: Vec<(&str, &str, FactTone)> =
+            asked.facts.iter().map(|fact| (fact.label, fact.value.as_str(), fact.tone)).collect();
+        assert_eq!(
+            facts,
             [
-                "Views: Chats",
-                "Sends: Reply (asks \"Send it?\" each time)",
-                "Tools for agents: 1 that read or draft, 1 that send (given only with agents = \"send\")",
-                "Needs on your PATH: lark-cli",
-                "Left out: 1 things it gave (ut plugin check feishu names them)",
-                "Said hello in 12 ms",
+                ("Version", "the source says 0.3.0, the program says 0.2.1", FactTone::Heed),
+                ("Views", "Chats · Mail", FactTone::Plain),
+                ("Sends", "Reply, asking \"Send it?\" each time", FactTone::Plain),
+                (
+                    "For agents",
+                    "1 tool that reads or drafts, 1 that sends (given only with agents = \"send\")",
+                    FactTone::Plain
+                ),
+                ("Needs", "lark-cli, on the PATH", FactTone::Plain),
+                ("Left out", "1 thing it gave (ut plugin check feishu names it)", FactTone::Heed),
+                ("From", "newdee/ut-plugins", FactTone::Plain),
+                ("Homepage", "https://example.com/feishu", FactTone::Plain),
+                ("Started", "said hello in 12 ms", FactTone::Plain),
             ]
         );
+        // The same version, nothing left out, no homepage, no needs: none of those said.
+        let mut quiet = looked;
+        quiet.left_out.clear();
+        let plain: source::Offered =
+            serde_json::from_value(serde_json::json!({"name": "feishu", "title": "Feishu", "version": "0.2.1"}))
+                .expect("an offer");
+        let labels: Vec<&str> = asked_of("feishu", &quiet, &plain, "s").facts.iter().map(|fact| fact.label).collect();
+        assert_eq!(labels, ["Views", "Sends", "For agents", "From", "Started"]);
     }
-
+    #[test]
+    fn a_view_opened_from_a_row_has_no_keys_of_its_own_nor_the_settings() {
+        let config = unifyterm_config::Config::parse(
+            "[plugins.docker]\ncommand = [\"d\"]\n[plugins.docker.view_keys]\nlog = [\"f8\"]\nold = [\"f7\"]",
+        )
+        .expect("settings");
+        let view = |id: &str, opened: &str, keys: &[&str]| -> View {
+            serde_json::from_value(
+                serde_json::json!({"id": id, "kind": "log", "title": id, "opened": opened, "keys": keys}),
+            )
+            .expect("a view")
+        };
+        let views = |name: &str| {
+            (name == "docker").then(|| {
+                vec![view("containers", "directly", &["ctrl-alt-d"]), view("log", "from-item", &["ctrl-alt-l"])]
+            })
+        };
+        let keys: Vec<(String, String)> =
+            listed_view_keys(&config, &views).into_iter().map(|key| (key.view, key.key)).collect();
+        assert_eq!(
+            keys,
+            [("old".to_owned(), "f7".to_owned()), ("containers".to_owned(), "ctrl-alt-d".to_owned())],
+            "the settings' for a view it does not have stay, as before"
+        );
+        // A view of one item asking first for a key another view asks for takes nothing from it
+        // (settings that give the log no keys: it would have only those).
+        let plain = unifyterm_config::Config::parse("[plugins.docker]\ncommand = [\"d\"]").expect("settings");
+        let first = |name: &str| {
+            (name == "docker").then(|| {
+                vec![view("log", "from-item", &["ctrl-alt-x"]), view("containers", "directly", &["ctrl-alt-x"])]
+            })
+        };
+        let given: Vec<(String, Option<String>)> =
+            listed_view_keys(&plain, &first).into_iter().map(|key| (key.view, key.taken_by)).collect();
+        assert_eq!(given, [("containers".to_owned(), None)], "not taken by the log");
+        // Not yet known: the settings' all stay, as before.
+        let unknown: Vec<String> = listed_view_keys(&config, &|_| None).into_iter().map(|key| key.view).collect();
+        assert_eq!(unknown, ["log", "old"]);
+    }
     #[test]
     fn a_plugin_s_state_is_said_as_the_panel_says_it() {
         assert_eq!(health(&State::Up), Health::Up);

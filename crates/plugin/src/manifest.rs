@@ -73,6 +73,30 @@ pub struct View {
     /// A chart: what it draws and how its axes read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chart: Option<Chart>,
+    /// How it is reached: directly (the plugins' panel, its keys, the list of views), or only from
+    /// a row by an action's `open`, for a view of one item (a container's log, its CPU).
+    #[serde(default)]
+    pub opened: Opened,
+}
+
+impl View {
+    /// Whether it is listed (the plugins' panel, the list of views, keys of its own): not one opened
+    /// only from a row.
+    pub fn listed(&self) -> bool {
+        self.opened == Opened::Directly
+    }
+}
+
+/// How a view is reached. A way this version does not know is read as directly, and said.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Opened {
+    #[default]
+    Directly,
+    /// Only from a row, by an action's `open {view, item}`: it shows that item (a container's log).
+    FromItem,
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a chart view draws: its type, its axes, whether its series stack, the time ranges the
@@ -438,39 +462,7 @@ impl Manifest {
             why.is_none()
         });
         for view in &mut self.views {
-            if let Some(chart) = &mut view.chart {
-                chart.ranges.retain(|range| {
-                    let read = range_of(range).is_some();
-                    if !read {
-                        said.push(format!("view {:?}: its range {range:?} is not a number and s, m, h or d", view.id));
-                    }
-                    read
-                });
-            }
-            if let Some(asked) = view.refresh {
-                let kept = asked.clamp(REFRESH_LEAST, REFRESH_MOST);
-                if kept != asked {
-                    said.push(format!(
-                        "view {:?}: refresh {asked} is not {REFRESH_LEAST} to {REFRESH_MOST} seconds; {kept} is used",
-                        view.id
-                    ));
-                    view.refresh = Some(kept);
-                }
-            }
-            let mut kept: Vec<String> = Vec::new();
-            for key in std::mem::take(&mut view.keys) {
-                if !is_view_key(&key) {
-                    said.push(format!(
-                        "view {:?}: its key {key:?} is not ctrl-alt and a letter or digit, or f1 to f12",
-                        view.id
-                    ));
-                } else if kept.len() == VIEW_KEYS_MOST {
-                    said.push(format!("view {:?}: its key {key:?} is one more than {VIEW_KEYS_MOST}", view.id));
-                } else if !kept.contains(&key) {
-                    kept.push(key);
-                }
-            }
-            view.keys = kept;
+            mend_view(view, &mut said);
         }
         let views: Vec<String> = self.views.iter().map(|view| view.id.clone()).collect();
         let mut kept: Vec<Action> = Vec::new();
@@ -530,6 +522,60 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
         Some(Input::Form(form)) => form_refusal(form),
         Some(Input::Compose) | None => None,
     }
+}
+
+/// What of a view can be mended is: ranges that cannot be read go, a refresh out of bounds is
+/// brought into them, a view of one item has no keys and no place at the side, keys that are not
+/// view keys go; each said in `said`.
+fn mend_view(view: &mut View, said: &mut Vec<String>) {
+    if let Some(chart) = &mut view.chart {
+        chart.ranges.retain(|range| {
+            let read = range_of(range).is_some();
+            if !read {
+                said.push(format!("view {:?}: its range {range:?} is not a number and s, m, h or d", view.id));
+            }
+            read
+        });
+    }
+    if let Some(asked) = view.refresh {
+        let kept = asked.clamp(REFRESH_LEAST, REFRESH_MOST);
+        if kept != asked {
+            said.push(format!(
+                "view {:?}: refresh {asked} is not {REFRESH_LEAST} to {REFRESH_MOST} seconds; {kept} is used",
+                view.id
+            ));
+            view.refresh = Some(kept);
+        }
+    }
+    if view.opened == Opened::Unknown {
+        said.push(format!("view {:?}: opened is not directly or from-item; it is opened directly", view.id));
+        view.opened = Opened::Directly;
+    }
+    // A view of one item is reached from its row only: no keys of its own, not at the side.
+    if view.opened == Opened::FromItem {
+        if !view.keys.is_empty() {
+            said.push(format!("view {:?}: it is opened from a row; its keys are left out", view.id));
+            view.keys.clear();
+        }
+        if view.place == Place::Side {
+            said.push(format!("view {:?}: it is opened from a row; it is not shown at the side", view.id));
+            view.place = Place::Main;
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    for key in std::mem::take(&mut view.keys) {
+        if !is_view_key(&key) {
+            said.push(format!(
+                "view {:?}: its key {key:?} is not ctrl-alt and a letter or digit, or f1 to f12",
+                view.id
+            ));
+        } else if kept.len() == VIEW_KEYS_MOST {
+            said.push(format!("view {:?}: its key {key:?} is one more than {VIEW_KEYS_MOST}", view.id));
+        } else if !kept.contains(&key) {
+            kept.push(key);
+        }
+    }
+    view.keys = kept;
 }
 
 /// Why a chart cannot be drawn, if it cannot: it says what it draws, of a type this version draws.
@@ -783,6 +829,37 @@ mod tests {
         assert!(written.get("columns").is_none() && written.get("refresh").is_none(), "a log has neither: {written}");
     }
 
+    #[test]
+    fn a_view_of_one_item_is_opened_from_a_row_only_and_an_unknown_way_is_directly() {
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "containers", "kind": "table", "title": "Containers", "columns": [{"id": "name", "title": "Name"}]},
+            {"id": "log", "kind": "log", "title": "Log", "opened": "from-item", "keys": ["ctrl-alt-l"], "place": "side"},
+            {"id": "cpu", "kind": "chart", "title": "CPU", "opened": "from-item", "chart": {"type": "line"}},
+            {"id": "odd", "kind": "log", "title": "Odd", "opened": "by-magic"}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        let ways: Vec<(&str, Opened, bool)> =
+            manifest.views.iter().map(|view| (view.id.as_str(), view.opened, view.listed())).collect();
+        assert_eq!(
+            ways,
+            [
+                ("containers", Opened::Directly, true),
+                ("log", Opened::FromItem, false),
+                ("cpu", Opened::FromItem, false),
+                ("odd", Opened::Directly, true)
+            ],
+            "unless said, directly: {said:?}"
+        );
+        let log = &manifest.views[1];
+        assert!(log.keys.is_empty() && log.place == Place::Main, "no keys of its own, not at the side");
+        for (id, says) in
+            [("log", "its keys are left out"), ("log", "not shown at the side"), ("odd", "opened directly")]
+        {
+            assert!(said.iter().any(|line| line.contains(id) && line.contains(says)), "{id}: {says} in {said:?}");
+        }
+        assert_eq!(said.len(), 3, "the cpu chart is as it should be: {said:?}");
+    }
     #[test]
     fn a_chart_says_what_it_draws_and_its_ranges_that_cannot_be_read_are_left_out() {
         let mut json = feishu();

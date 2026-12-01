@@ -241,7 +241,15 @@ fn the_install_page_lists_the_sources_then_what_is_not_installed_first() {
 #[test]
 fn an_install_or_an_update_is_done_only_on_yes() {
     let all = snapshot();
-    let asked = Asked { name: "weather".into(), title: "Weather".into(), version: "0.1.0".into(), lines: vec![] };
+    let asked = Asked {
+        name: "weather".into(),
+        title: "Weather".into(),
+        version: "0.1.0".into(),
+        about: String::new(),
+        icon: "W".into(),
+        accent: None,
+        facts: vec![],
+    };
     let mut panel = Panel {
         sheet: Some(Sheet::Install { offer: offer("weather", "0.1.0", None), asked: asked.clone() }),
         ..Panel::default()

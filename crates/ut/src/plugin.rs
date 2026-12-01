@@ -133,6 +133,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             ViewKind::Unknown => "?",
         };
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
+        let side = if view.listed() { side } else { "  opened from a row" };
         let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
         let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}", view.id, view.title);
         text.push_str(&view_more(view));
@@ -876,6 +877,19 @@ mod tests {
         assert!(text.contains("cpu          chart  \"CPU\""), "{text}");
         assert!(text.contains("Line of Share by Time  ranges: 15m, 1h\n"), "{text}");
         assert!(text.contains("Area of Bytes by Time  stacked\n"), "no ranges: none said: {text}");
+    }
+
+    #[test]
+    fn check_says_a_view_is_opened_from_a_row() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "logs", "kind": "log", "title": "Logs", "opened": "from-item"},
+            {"id": "pods", "kind": "log", "title": "Pods", "place": "side"},
+        ]))
+        .expect("views");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        assert!(text.contains("logs         log    \"Logs\"  opened from a row"), "{text}");
+        assert!(text.contains("pods         log    \"Pods\"  also at the side"), "{text}");
     }
 
     #[test]

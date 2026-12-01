@@ -220,8 +220,18 @@ fn a_table_s_rows_are_listed_filtered_and_one_s_details_given() {
     let kinds: Vec<_> = client.manifest.views.iter().map(|view| view.kind).collect();
     assert_eq!(
         kinds,
-        [ViewKind::Table, ViewKind::Log, ViewKind::Chart, ViewKind::Chart, ViewKind::Chart, ViewKind::Chart]
+        [
+            ViewKind::Table,
+            ViewKind::Log,
+            ViewKind::Log,
+            ViewKind::Chart,
+            ViewKind::Chart,
+            ViewKind::Chart,
+            ViewKind::Chart
+        ]
     );
+    let listed: Vec<bool> = client.manifest.views.iter().map(unifyterm_plugin::manifest::View::listed).collect();
+    assert_eq!(listed, [true, true, false, true, true, true, true], "one container's log, from its row only");
     assert_eq!(client.manifest.views[0].columns.len(), 6);
     let page = |client: &mut Client, filter: Option<&str>| {
         let params =
@@ -298,7 +308,7 @@ fn a_table_s_actions_open_its_log_act_on_the_rows_marked_and_ask_for_a_tab() {
         ..ActionRunParams::default()
     };
     let logs = client.call::<RunAction>(&run("logs", None)).expect("logs");
-    assert_eq!(logs.open.map(|open| (open.view, open.item)), Some(("logs".into(), "a1f3".into())));
+    assert_eq!(logs.open.map(|open| (open.view, open.item)), Some(("log".into(), "a1f3".into())), "the log of its row");
     let restarted =
         client.call::<RunAction>(&run("restart", Some(vec!["a1f3".into(), "a2c7".into()]))).expect("restarted");
     assert!(restarted.note.is_some_and(|note| note.contains("a1f3, a2c7")), "every row marked");
