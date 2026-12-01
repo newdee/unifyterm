@@ -25,7 +25,7 @@ fn shift_tab() -> Key {
 
 /// A list of three, the second chosen; a conversation of two messages, the second with two files.
 fn facts<'a>(listed: &'a [i64], chosen: Option<&'a i64>, messages: &'a [&'a str]) -> Facts<'a, i64> {
-    Facts { side: Side { count: 3, first: 0 }, listed, chosen, messages, files: 2 }
+    Facts { side: Side { count: 3, first: 0, shown: 0, shape: Shape::Column }, listed, chosen, messages, files: 2 }
 }
 
 fn nav(zone: Zone) -> Nav<Then> {
@@ -255,7 +255,7 @@ fn the_side_moves_within_its_entries_and_enter_shows_one() {
     keys.zone = Zone::Side;
     assert_eq!(take(&mut keys, &key("a"), &three), Outcome::Do(Step::Source(Zone::Side, key("a"))));
     // One mailbox: its All is not there, so the keys are never on it.
-    let one = Facts { side: Side { count: 2, first: 1 }, ..three };
+    let one = Facts { side: Side { count: 2, first: 1, shown: 1, shape: Shape::Column }, ..three };
     keys.side_cursor = 0;
     assert_eq!(keys.side_at(one.side), 1);
     take(&mut keys, &key("k"), &one);
@@ -263,6 +263,63 @@ fn the_side_moves_within_its_entries_and_enter_shows_one() {
     // An entry gone (a mailbox removed): the cursor is on the last there is.
     keys.side_cursor = 7;
     assert_eq!(keys.side_at(three.side), 2);
+}
+
+/// Three views in a row, the second shown.
+fn row(shown: usize) -> Side {
+    Side { count: 3, first: 0, shown, shape: Shape::Row }
+}
+
+#[test]
+fn along_a_row_h_and_l_show_the_entry_beside_at_once_and_j_goes_down() {
+    let mut keys = nav(Zone::Side);
+    let at = |shown| Facts { side: row(shown), ..facts(&LISTED, None, &MESSAGES) };
+    assert_eq!(take(&mut keys, &key("l"), &at(1)), Outcome::Do(Step::SideEnter(2)));
+    assert_eq!(take(&mut keys, &key("right"), &at(1)), Outcome::Do(Step::SideEnter(2)), "the arrow too");
+    assert_eq!(take(&mut keys, &key("h"), &at(1)), Outcome::Do(Step::SideEnter(0)));
+    assert_eq!(take(&mut keys, &key("left"), &at(1)), Outcome::Do(Step::SideEnter(0)));
+    assert_eq!(take(&mut keys, &key("l"), &at(2)), Outcome::Done, "not past the last, not round");
+    assert_eq!(take(&mut keys, &key("h"), &at(0)), Outcome::Done, "not before the first");
+    assert_eq!(take(&mut keys, &key("G"), &at(0)), Outcome::Do(Step::SideEnter(2)));
+    assert_eq!(take(&mut keys, &key("g"), &at(2)), Outcome::Do(Step::SideEnter(0)));
+    assert_eq!(keys.zone, Zone::Side, "showing another, the keys stay on the row");
+    assert_eq!(keys.side_at(row(1)), 1, "along a row the keys are on the one shown");
+    assert_eq!(take(&mut keys, &key("k"), &at(1)), Outcome::Done, "up: nowhere");
+    assert_eq!(keys.zone, Zone::Side);
+    assert_eq!(take(&mut keys, &key("j"), &at(1)), Outcome::Done);
+    assert_eq!(keys.zone, Zone::List, "j: down to the list");
+    keys.zone = Zone::Side;
+    assert_eq!(take(&mut keys, &key("enter"), &at(1)), Outcome::Done);
+    assert_eq!(keys.zone, Zone::List, "Enter: the list too, the view already shown");
+    keys.zone = Zone::Side;
+    assert_eq!(take(&mut keys, &key("c"), &at(1)), Outcome::Do(Step::New), "the others as anywhere");
+    assert_eq!(take(&mut keys, &key("a"), &at(1)), Outcome::Do(Step::Source(Zone::Side, key("a"))));
+}
+
+#[test]
+fn brackets_turn_the_side_wherever_the_keys_are() {
+    let mut keys = nav(Zone::List);
+    let at = |shown| Facts { side: row(shown), ..facts(&LISTED, Some(&20), &MESSAGES) };
+    assert_eq!(take(&mut keys, &key("]"), &at(1)), Outcome::Do(Step::SideEnter(2)));
+    assert_eq!(take(&mut keys, &key("]"), &at(2)), Outcome::Do(Step::SideEnter(0)), "round, as f");
+    assert_eq!(take(&mut keys, &key("["), &at(0)), Outcome::Do(Step::SideEnter(2)), "round back");
+    assert_eq!(keys.zone, Zone::List, "the list stays where the keys are");
+    keys.zone = Zone::Conversation;
+    assert_eq!(take(&mut keys, &key("["), &at(1)), Outcome::Do(Step::SideEnter(0)));
+    assert_eq!(keys.zone, Zone::List, "the conversation goes with the view: to the list");
+    keys.zone = Zone::Side;
+    assert_eq!(take(&mut keys, &key("]"), &at(1)), Outcome::Do(Step::SideEnter(2)));
+    assert_eq!(keys.zone, Zone::Side);
+    let one = Facts { side: Side { count: 1, first: 0, shown: 0, shape: Shape::Row }, ..at(0) };
+    assert_eq!(take(&mut keys, &key("]"), &one), Outcome::Done, "one view: nothing read again");
+    // The mail's mailboxes, a column: All is not there with one mailbox, so there is no other.
+    let mailbox = Facts { side: Side { count: 2, first: 1, shown: 1, shape: Shape::Column }, ..at(0) };
+    assert_eq!(take(&mut keys, &key("]"), &mailbox), Outcome::Done);
+    let mail = Facts { side: Side { count: 3, first: 0, shown: 0, shape: Shape::Column }, ..at(0) };
+    assert_eq!(take(&mut keys, &key("]"), &mail), Outcome::Do(Step::SideEnter(1)), "from All to the first mailbox");
+    keys.mode = Mode::Insert;
+    keys.zone = Zone::Compose;
+    assert_eq!(take(&mut keys, &key("]"), &mail), Outcome::Do(Step::Compose(key("]"))), "written, when writing");
 }
 
 #[test]
@@ -295,8 +352,13 @@ fn degenerate_facts_change_nothing_they_should_not() {
     // One entry at the side, an empty message, a list of none, no files.
     let empty_text = [""];
     let none: [i64; 0] = [];
-    let facts =
-        Facts { side: Side { count: 1, first: 0 }, listed: &none, chosen: None, messages: &empty_text, files: 0 };
+    let facts = Facts {
+        side: Side { count: 1, first: 0, shown: 0, shape: Shape::Column },
+        listed: &none,
+        chosen: None,
+        messages: &empty_text,
+        files: 0,
+    };
     let mut keys = nav(Zone::Side);
     take(&mut keys, &key("j"), &facts);
     take(&mut keys, &key("G"), &facts);

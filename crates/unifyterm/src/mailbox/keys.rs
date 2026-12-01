@@ -9,7 +9,7 @@ use unifyterm_mail::{Draft, Plan};
 
 use super::compose::Part;
 use super::{MailView, Read, Shown, Tone};
-use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Side, Step};
+use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Shape, Side, Step};
 pub(super) use crate::inbox::keys::{Direction, Mode, Use, Zone};
 use crate::inbox::look;
 
@@ -60,6 +60,7 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
             ("1 2 3 4, Tab, h l", "zones"),
             ("j k, g G", "move"),
             ("f F", "filter"),
+            ("[ ]", "mailbox before, next mailbox"),
             ("/", "search"),
             ("c", "new mail"),
             ("q, Esc", "the terminal"),
@@ -119,9 +120,15 @@ impl MailView {
         }
     }
 
-    /// The mailboxes as the side: All first, which is not there with one mailbox.
+    /// The mailboxes as the side, down a column: All first, which is not there with one mailbox.
     pub(super) fn side(&self) -> Side {
-        Side { count: self.plans.len() + 1, first: usize::from(self.plans.len() == 1) }
+        // 0 is All; the others are the mailboxes in the settings' order.
+        let shown = self
+            .showing
+            .as_ref()
+            .and_then(|address| self.plans.iter().position(|(mailbox, _)| mailbox.address == *address))
+            .map_or(0, |at| at + 1);
+        Side { count: self.plans.len() + 1, first: usize::from(self.plans.len() == 1), shown, shape: Shape::Column }
     }
 
     /// Does what a key said; whether the key was the view's (a key of the mail's own may not be).

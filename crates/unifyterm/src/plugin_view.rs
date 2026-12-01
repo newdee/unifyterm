@@ -36,7 +36,7 @@ use unifyterm_plugin::types::{
     LogOpenParams, RowGetParams, SeriesListParams, TabOpen, Thread, ThreadGetParams, Waiting,
 };
 
-use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Side, Step, Use, Zone};
+use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Shape, Side, Step, Use, Zone};
 use crate::inbox::look::{self, Colors, Widths};
 use crate::plugins::{Shown, State};
 use crate::terminal::{Backdrop, Settings};
@@ -374,6 +374,13 @@ impl PluginView {
     /// shown when it is opened only from a row (it goes from the list when another is shown).
     fn listed_views(&self) -> Vec<usize> {
         listed_at(self.views(), self.view)
+    }
+
+    /// The views as the keys of [1] see them: a row of pills, the one shown pressed.
+    fn side_facts(&self) -> Side {
+        let listed = self.listed_views();
+        let shown = listed.iter().position(|at| *at == self.view).unwrap_or(0);
+        Side { count: listed.len(), first: 0, shown, shape: Shape::Row }
     }
 
     /// What a view is called at the side: a view of one item says which.
@@ -1205,13 +1212,8 @@ impl PluginView {
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_message().map_or(0, |message| message.files.len());
         let chosen = self.chosen.clone();
-        let facts = Facts {
-            side: Side { count: self.listed_views().len(), first: 0 },
-            listed: &listed,
-            chosen: chosen.as_ref(),
-            messages: &messages,
-            files,
-        };
+        let facts =
+            Facts { side: self.side_facts(), listed: &listed, chosen: chosen.as_ref(), messages: &messages, files };
         let taken = match inbox::take(&mut self.nav, &key, &facts) {
             Outcome::NotMine => false,
             Outcome::Done => true,
@@ -1759,6 +1761,21 @@ fn host_takes(key: &Key) -> bool {
         || key.typed.is_some_and(|c| unifyterm_plugin::keys::EVERYWHERE.iter().any(|taken| taken.key == c))
 }
 
+/// The keys of every part, as `?` lists them first.
+const EVERYWHERE_HELP: [(&str, &str); 7] = [
+    ("1 2 3 4, Tab, h l", "zones"),
+    ("j k, g G", "move"),
+    ("f F", "filter"),
+    ("[ ]", "view before, next view"),
+    ("/", "search"),
+    ("q, Esc", "the terminal"),
+    ("?", "these keys"),
+];
+
+/// The keys of the views, a row of pills.
+const VIEWS_HELP: [(&str, &str); 2] =
+    [("h l, g G", "the one beside, the first, the last"), ("j, Enter", "down to the list")];
+
 /// The plugin's keys as `?` lists them, each with what it runs, whether it asks first, and the
 /// first view where UnifyTerm takes it first and for what.
 fn plugin_key_lines(manifest: &Manifest) -> Vec<(String, String)> {
@@ -1896,8 +1913,7 @@ impl PluginView {
     fn side(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let cursor_at = (self.nav.zone == Zone::Side)
-            .then(|| self.nav.side_at(Side { count: self.listed_views().len(), first: 0 }));
+        let cursor_at = (self.nav.zone == Zone::Side).then(|| self.nav.side_at(self.side_facts()));
         let (mark, title) = (self.mark.clone(), self.title.clone());
         let accent =
             self.manifest.as_ref().and_then(|manifest| crate::accent_of(manifest.accent, theme)).unwrap_or(colors.ink);
@@ -2755,7 +2771,9 @@ impl PluginView {
             (None, Mode::Visual, _) => &[("h/l w/b j/k", "select"), ("y", "copy"), ("Esc", "out")],
             (None, Mode::Insert, _) if self.nav.typing_search() => &[("Enter", "done"), ("Esc", "clear")],
             (None, Mode::Insert, _) => &[("Enter", "new line"), ("Ctrl+Enter", "send (asks first)"), ("Esc", "NORMAL")],
-            (None, Mode::Normal, Zone::Side) => &[("j/k", "choose"), ("Enter", "show"), ("f", "filter")],
+            (None, Mode::Normal, Zone::Side) => {
+                &[("h/l", "view"), ("j", "to the list"), ("[ ]", "view, anywhere"), ("f", "filter")]
+            }
             (None, Mode::Normal, Zone::List) if self.is_agenda() => {
                 &[("j/k", "event"), ("h/l", "day"), ("w", "week or day"), ("t", "today")]
             }
@@ -2810,20 +2828,7 @@ impl PluginView {
                 keys.iter().map(|(key, what)| ((*key).to_owned().into(), (*what).to_owned().into())).collect(),
             )
         };
-        let mut groups = vec![
-            group(
-                "Everywhere (NORMAL)",
-                &[
-                    ("1 2 3 4, Tab, h l", "zones"),
-                    ("j k, g G", "move"),
-                    ("f F", "filter"),
-                    ("/", "search"),
-                    ("q, Esc", "the terminal"),
-                    ("?", "these keys"),
-                ],
-            ),
-            group("[1] Views", &[("Enter", "show it")]),
-        ];
+        let mut groups = vec![group("Everywhere (NORMAL)", &EVERYWHERE_HELP), group("[1] Views", &VIEWS_HELP)];
         if self.views().iter().any(|view| view.kind == ViewKind::Agenda) {
             groups.push(group(
                 "[2] Calendar",
@@ -3297,7 +3302,7 @@ mod tests {
     fn handed_over(zone: Zone, key: &Key) -> bool {
         let listed = ["a".to_owned(), "b".to_owned()];
         let facts = Facts {
-            side: Side { count: 2, first: 0 },
+            side: Side { count: 2, first: 0, shown: 0, shape: Shape::Row },
             listed: &listed,
             chosen: Some(&listed[0]),
             messages: &["one\ntwo"],

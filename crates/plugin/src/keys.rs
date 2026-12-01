@@ -22,8 +22,8 @@ const fn key(key: char, does: &'static str) -> Taken {
     Taken { key, does }
 }
 
-/// In every part of every view: leaving, help, the search, the filters, the parts.
-pub const EVERYWHERE: [Taken; 10] = [
+/// In every part of every view: leaving, help, the search, the filters, the parts, the views.
+pub const EVERYWHERE: [Taken; 12] = [
     key('q', "leave"),
     key('?', "help"),
     key('/', "search"),
@@ -34,15 +34,27 @@ pub const EVERYWHERE: [Taken; 10] = [
     key('2', "to the list"),
     key('3', "to the conversation"),
     key('4', "to the writing"),
+    key('[', "view before"),
+    key(']', "next view"),
 ];
 
-/// Moving in a list: of views, of rows, of messages.
+/// Moving in a list: of rows, of messages.
 const MOVES: [Taken; 4] =
     [key('j', "move down"), key('k', "move up"), key('g', "to the first"), key('G', "to the last")];
 
 /// Where the inbox's own keys come before a plugin's (all but a table's, a log's, a chart's and a
 /// calendar's rows): to the conversation, something new.
 const INBOX: [Taken; 2] = [key('l', "to the conversation"), key('c', "write something new")];
+
+/// The views, a row of pills: the one beside shows at once, `j` goes down to the list.
+const VIEWS: [Taken; 6] = [
+    key('h', "view before"),
+    key('l', "next view"),
+    key('g', "first view"),
+    key('G', "last view"),
+    key('j', "down to the list"),
+    key('k', "nothing (the views are a row)"),
+];
 
 const TABLE_ROWS: [Taken; 7] = [
     key('j', "move down"),
@@ -128,7 +140,7 @@ pub fn taken(kind: ViewKind, on: Scope) -> Vec<Taken> {
     let parts: &[&[Taken]] = match (kind, on) {
         (ViewKind::Agenda, Scope::Item | Scope::View) => &[&EVENTS, &EVERYWHERE],
         (ViewKind::Inbox | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::View) => {
-            &[&MOVES, &INBOX, &EVERYWHERE]
+            &[&VIEWS, &INBOX, &EVERYWHERE]
         }
         (ViewKind::Inbox, Scope::Item) => &[&MOVES, &INBOX, &EVERYWHERE],
         (ViewKind::Inbox, Scope::Thread | Scope::Message) => &[&CONVERSATION, &INBOX, &EVERYWHERE],
@@ -300,13 +312,13 @@ mod tests {
     #[test]
     fn the_list_as_released() {
         let shown = |kind, on| -> String { taken(kind, on).iter().map(|taken| taken.key).collect() };
-        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fFh1234");
-        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/Fh1234");
-        assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF");
+        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fFh1234[]");
+        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/Fh1234[]");
+        assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF[]");
         assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklh][twgG/q?fF1234");
         assert_eq!(shown(ViewKind::Agenda, Scope::View), "jklh][twgG/q?fF1234");
-        assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fFh1234");
-        assert_eq!(shown(ViewKind::Table, Scope::View), "jkgGlcq?/fFh1234");
-        assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234");
+        assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fFh1234[]");
+        assert_eq!(shown(ViewKind::Table, Scope::View), "hlgGjkcq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234[]");
     }
 }

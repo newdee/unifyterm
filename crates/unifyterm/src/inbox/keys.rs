@@ -145,19 +145,46 @@ impl<P> Default for Nav<P> {
     }
 }
 
-/// The side's entries: how many, and the first the keys may be on (the mail's All is not there
-/// with one mailbox).
+/// The side's entries: how many, the first the keys may be on (the mail's All is not there with
+/// one mailbox), the one shown now, and which way they are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Side {
     pub(crate) count: usize,
     pub(crate) first: usize,
+    pub(crate) shown: usize,
+    pub(crate) shape: Shape,
+}
+
+/// Which way the side's entries are laid out: the keys of [1] go the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// Down a column (the mail's mailboxes): `j` and `k` go through them, Enter shows one.
+    Column,
+    /// Along a row (a plugin's views): `h` and `l` show the one beside, `j` goes down to the list.
+    Row,
+}
+
+impl Side {
+    /// The place of the last entry the keys may be on.
+    fn last(self) -> usize {
+        self.count.saturating_sub(1).max(self.first)
+    }
+
+    /// The entry `by` from the one shown, round from the last to the first (`[` and `]`, as `f`
+    /// turns the filters).
+    fn turned(self, by: isize) -> usize {
+        let places = (self.last() + 1 - self.first).cast_signed();
+        let from = (self.shown.clamp(self.first, self.last()) - self.first).cast_signed();
+        self.first + (from + by).rem_euclid(places.max(1)).cast_unsigned()
+    }
 }
 
 impl<P> Nav<P> {
     /// The entry of the side the keys of [1] are on: never before its first, never past its last
-    /// (one may have gone).
+    /// (one may have gone). Along a row it is the one shown: moving there shows another.
     pub(crate) fn side_at(&self, side: Side) -> usize {
-        self.side_cursor.clamp(side.first, side.count.saturating_sub(1).max(side.first))
+        let at = if side.shape == Shape::Row { side.shown } else { self.side_cursor };
+        at.clamp(side.first, side.last())
     }
 
     /// Whether typing goes into the search: `/` was pressed, and Enter or Esc not yet.
@@ -276,7 +303,27 @@ fn normal_key<Id: Clone + PartialEq, P: Clone>(nav: &mut Nav<P>, key: &Key, fact
     if key.ctrl && (key.is("d") || key.is("u")) {
         return page(nav, if key.is("d") { Direction::Forward } else { Direction::Back }, facts);
     }
+    if nav.zone == Zone::Side
+        && facts.side.shape == Shape::Row
+        && let Some(outcome) = row_key(nav, key, facts.side)
+    {
+        return outcome;
+    }
     match (key.name.as_str(), key.typed) {
+        // The next entry of the side shown, or the one before, wherever the keys are (a
+        // conversation of the one before goes with it).
+        (_, Some(turn @ ('[' | ']'))) => {
+            let at = facts.side.turned(if turn == ']' { 1 } else { -1 });
+            nav.side_cursor = at;
+            // One entry only: it stays shown, nothing is read again.
+            if at == facts.side.shown {
+                return Outcome::Done;
+            }
+            if matches!(nav.zone, Zone::Conversation | Zone::Compose) {
+                nav.zone = Zone::List;
+            }
+            return Outcome::Do(Step::SideEnter(at));
+        }
         ("tab", _) => nav.zone = nav.zone.turned(if key.shift { -1 } else { 1 }),
         // Esc takes the search away first; with none, as q, back to the terminal.
         ("escape", _) if nav.searching.is_some() => {
@@ -302,6 +349,27 @@ fn normal_key<Id: Clone + PartialEq, P: Clone>(nav: &mut Nav<P>, key: &Key, fact
         _ => return zone_key(nav, key, facts),
     }
     Outcome::Done
+}
+
+/// A key in [1] when its entries are a row: `h` `l` (and the arrows) show the one beside, `g` `G`
+/// the first and the last, at once; `j` and Enter go down to the list; `k` goes nowhere. Others
+/// are as anywhere.
+fn row_key<Id, P>(nav: &mut Nav<P>, key: &Key, side: Side) -> Option<Outcome<Id, P>> {
+    let shown = side.shown.clamp(side.first, side.last());
+    let at = match (key.name.as_str(), key.typed) {
+        ("left", _) | (_, Some('h')) => shown.saturating_sub(1).max(side.first),
+        ("right", _) | (_, Some('l')) => (shown + 1).min(side.last()),
+        ("home", _) | (_, Some('g')) => side.first,
+        ("end", _) | (_, Some('G')) => side.last(),
+        ("down" | "enter", _) | (_, Some('j')) => {
+            nav.zone = Zone::List;
+            return Some(Outcome::Done);
+        }
+        ("up", _) | (_, Some('k')) => return Some(Outcome::Done),
+        _ => return None,
+    };
+    nav.side_cursor = at;
+    Some(if at == shown { Outcome::Done } else { Outcome::Do(Step::SideEnter(at)) })
 }
 
 fn zone_key<Id: Clone + PartialEq, P: Clone>(nav: &mut Nav<P>, key: &Key, facts: &Facts<'_, Id>) -> Outcome<Id, P> {
