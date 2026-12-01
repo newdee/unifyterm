@@ -16,7 +16,7 @@ use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::Manifest;
 use unifyterm_plugin::runtime::{self, Event, Request, Restart, Spec, Stop};
 use unifyterm_plugin::types::Color;
-use unifyterm_plugin::types::{InitializeParams, Notify};
+use unifyterm_plugin::types::{InitializeParams, LOG_LINES_MOST, LogEnded, LogLines, Notify};
 use unifyterm_plugin::wire::Notice;
 use unifyterm_secrets::Keeper;
 
@@ -58,6 +58,9 @@ pub(crate) struct Shown {
     pub(crate) state: State,
     /// What it offers, once it has said hello.
     pub(crate) manifest: Option<Manifest>,
+    /// Which run it is: a number the window gives each hello, never the same twice (a view tells a
+    /// plugin started again by it, even with the same hello).
+    pub(crate) run: u64,
     /// What it last said of itself (`status`).
     status: Option<String>,
     /// The unread count of each of its views.
@@ -76,6 +79,7 @@ impl Shown {
             keys: plugin.keys.clone(),
             state: if plugin.background { State::Starting } else { State::WithItsView },
             manifest: None,
+            run: 0,
             status: None,
             counts: BTreeMap::new(),
             on_new: plugin.on_new.clone(),
@@ -161,6 +165,15 @@ pub(crate) struct Came {
     pub(crate) views_changed: Vec<Changed>,
     /// Addresses to open in the browser: a plugin asked, just after the person ran its action.
     pub(crate) opens: Vec<String>,
+    /// What the plugins said of their log streams, in order: the plugin, and what it said.
+    pub(crate) logs: Vec<(String, LogNotice)>,
+}
+
+/// What a plugin says of a log stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LogNotice {
+    Lines(LogLines),
+    Ended(LogEnded),
 }
 
 /// What a plugin's thread tells the window.
@@ -189,6 +202,8 @@ pub(crate) struct Plugins {
     version: String,
     /// `secrets.key_command`, as the running plugins were started with it.
     key_command: Vec<String>,
+    /// How many hellos the window has had, of all its plugins: each run's number.
+    hellos: u64,
 }
 
 impl Plugins {
@@ -211,6 +226,7 @@ impl Plugins {
             data: data.map(Path::to_path_buf),
             version: version.to_owned(),
             key_command: key_command.to_vec(),
+            hellos: 0,
         };
         started.update(plugins, key_command);
         started
@@ -324,6 +340,8 @@ impl Plugins {
                     (one.icon, one.title, one.accent) =
                         (manifest.icon.clone(), manifest.title.clone(), manifest.accent);
                     one.manifest = Some(manifest);
+                    self.hellos += 1;
+                    one.run = self.hellos;
                     one.counts.clear();
                     one.state = State::Up;
                     came.changed = true;
@@ -359,6 +377,17 @@ impl Plugins {
                         view: changed.view,
                         items: changed.items,
                     }),
+                    Notice::LogLines(mut lines) => {
+                        if lines.lines.len() > LOG_LINES_MOST {
+                            log::warn!(
+                                "plugins.{name}: log/lines brought {} lines, more than {LOG_LINES_MOST}; the rest let go",
+                                lines.lines.len()
+                            );
+                            lines.lines.truncate(LOG_LINES_MOST);
+                        }
+                        came.logs.push((name.clone(), LogNotice::Lines(lines)));
+                    }
+                    Notice::LogEnded(ended) => came.logs.push((name.clone(), LogNotice::Ended(ended))),
                     Notice::Log(_) | Notice::Unknown(_) => {}
                 },
             }
@@ -539,6 +568,62 @@ mod tests {
         assert_eq!(came.opens, ["https://example.com/a", "https://example.com/b"], "in the order asked");
         assert!(!came.changed && came.note.is_none(), "nothing else changes");
         assert!(plugins.take(Instant::now()).opens.is_empty(), "given once");
+    }
+
+    #[test]
+    fn each_hello_is_a_run_of_its_own_even_with_the_same_hello_and_after_new_settings() {
+        let mut plugins = Plugins::start(&settings("[plugins.docker]\ncommand = [\"x\"]"), &[], None, "test");
+        let (send, told) = mpsc::channel();
+        plugins.told = told;
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "docker", "title": "Docker", "version": "0.1.0"
+        }))
+        .expect("a manifest");
+        let hello = |manifest: &Manifest| {
+            send.send(("docker".to_owned(), Told::Event(Event::Up { manifest: manifest.clone(), left_out: vec![] })))
+                .expect("sent");
+        };
+        hello(&manifest);
+        plugins.take(Instant::now());
+        let first = plugins.one("docker").expect("shown").run;
+        hello(&manifest);
+        plugins.take(Instant::now());
+        let second = plugins.one("docker").expect("shown").run;
+        assert!(second > first, "the same hello again: another run ({first}, {second})");
+        plugins.update(&settings("[plugins.docker]\ncommand = [\"y\"]"), &[]);
+        hello(&manifest);
+        plugins.take(Instant::now());
+        let third = plugins.one("docker").expect("shown").run;
+        assert!(third > second, "made anew by new settings: still a number not had before ({second}, {third})");
+    }
+
+    #[test]
+    fn a_log_s_lines_and_its_end_are_given_to_the_window_in_order_and_too_many_lines_are_cut() {
+        let mut plugins = Plugins::start(&settings("[plugins.docker]\ncommand = [\"x\"]"), &[], None, "test");
+        let (send, told) = mpsc::channel();
+        plugins.told = told;
+        let line = |n: usize| unifyterm_plugin::types::LogLine { text: format!("line {n}"), ..Default::default() };
+        let lines = |count: usize| LogLines { stream: "s1".into(), lines: (0..count).map(line).collect() };
+        let tell = |notice: Notice| send.send(("docker".to_owned(), Told::Event(Event::Notice(notice)))).expect("sent");
+        tell(Notice::LogLines(lines(2)));
+        tell(Notice::LogLines(lines(LOG_LINES_MOST + 5)));
+        tell(Notice::LogEnded(LogEnded { stream: "s1".into(), why: "exit 137".into() }));
+        let came = plugins.take(Instant::now());
+        let told: Vec<(String, usize)> = came
+            .logs
+            .iter()
+            .map(|(name, notice)| match notice {
+                LogNotice::Lines(lines) => (name.clone(), lines.lines.len()),
+                LogNotice::Ended(_) => (name.clone(), 0),
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [("docker".to_owned(), 2), ("docker".to_owned(), LOG_LINES_MOST), ("docker".to_owned(), 0)],
+            "in order; the second cut to the most a message may bring"
+        );
+        assert!(!came.changed && came.note.is_none(), "a log changes no button");
+        assert!(plugins.take(Instant::now()).logs.is_empty(), "given once");
     }
 
     #[test]

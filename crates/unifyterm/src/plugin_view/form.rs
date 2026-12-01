@@ -60,7 +60,7 @@ pub(crate) enum Asked {
     /// Find people with this typed (`people/suggest`).
     Suggest(String),
     /// Send it to the plugin, asking first when `ask` says.
-    Submit(ActionRunParams),
+    Submit(Box<ActionRunParams>),
 }
 
 impl Filling {
@@ -276,7 +276,7 @@ impl Filling {
             values.insert(field.id.clone(), value);
         }
         self.wrong = None;
-        Asked::Submit(ActionRunParams { form: Some(values), ..self.to.clone() })
+        Asked::Submit(Box::new(ActionRunParams { form: Some(values), ..self.to.clone() }))
     }
 }
 

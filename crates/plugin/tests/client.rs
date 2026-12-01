@@ -4,12 +4,15 @@
 use std::time::Duration;
 
 use unifyterm_plugin::client::{Client, END_WAIT};
-use unifyterm_plugin::types::{ActionRunParams, Compose, FileGetParams, ItemsListParams, ThreadGetParams};
-use unifyterm_plugin::wire::{GetFile, GetThread, ListItems, Notice, RunAction};
+use unifyterm_plugin::types::{
+    ActionRunParams, Compose, FileGetParams, ItemsListParams, LogCloseParams, LogOpenParams, RowGetParams,
+    ThreadGetParams,
+};
+use unifyterm_plugin::wire::{CloseLog, GetFile, GetRow, GetThread, ListItems, ListRows, Notice, OpenLog, RunAction};
 
 mod common;
 
-use common::{fake, hello, host};
+use common::{example, fake, hello, host};
 
 #[test]
 fn a_plugin_is_greeted_asked_and_ended() {
@@ -197,4 +200,107 @@ fn what_a_plugin_says_unasked_is_kept_until_asked_for() {
     );
     assert!(notices.iter().any(|notice| matches!(notice, Notice::Badge(badge) if badge.count >= 3)), "{notices:?}");
     client.shutdown();
+}
+
+/// The pretend container plugin, greeted.
+fn containers(data: &std::path::Path) -> Client {
+    let (client, left_out) =
+        Client::start(&example("fake_containers", &[]), &hello(data.to_owned()), host(data)).expect("started");
+    assert!(left_out.is_empty(), "{left_out:?}");
+    client
+}
+
+#[test]
+fn a_table_s_rows_are_listed_filtered_and_one_s_details_given() {
+    let data = tempfile::tempdir().expect("a folder");
+    let mut client = containers(data.path());
+    let kinds: Vec<_> = client.manifest.views.iter().map(|view| view.kind).collect();
+    assert_eq!(kinds, [unifyterm_plugin::manifest::ViewKind::Table, unifyterm_plugin::manifest::ViewKind::Log]);
+    assert_eq!(client.manifest.views[0].columns.len(), 6);
+    let page = |client: &mut Client, filter: Option<&str>| {
+        let params =
+            ItemsListParams { view: "containers".into(), filter: filter.map(str::to_owned), ..Default::default() };
+        client.call::<ListRows>(&params).expect("rows")
+    };
+    let all = page(&mut client, None);
+    assert_eq!(all.rows.len(), 6);
+    assert_eq!(all.rows[3].tone, Some(unifyterm_plugin::types::RowTone::Color(unifyterm_plugin::types::Color::Red)));
+    assert_eq!(page(&mut client, Some("Stopped")).rows.len(), 2, "the one restarting and the one exited");
+    let details =
+        client.call::<GetRow>(&RowGetParams { view: "containers".into(), id: "c9d0".into() }).expect("details");
+    assert_eq!(details.title, "shop-worker-1");
+    assert!(details.text.contains("REDIS_URL"), "{}", details.text);
+    assert!(client.call::<GetRow>(&RowGetParams { view: "containers".into(), id: "none".into() }).is_err());
+}
+
+#[test]
+fn a_log_s_lines_come_for_its_stream_till_it_is_closed_and_an_exited_container_s_ends() {
+    let data = tempfile::tempdir().expect("a folder");
+    let mut client = containers(data.path());
+    let opened = client
+        .call::<OpenLog>(&LogOpenParams { view: "logs".into(), item: Some("a1f3".into()), ..Default::default() })
+        .expect("opened");
+    assert_eq!((opened.title.as_str(), opened.sources.len()), ("shop-api-1", 0));
+    let mut lines = Vec::new();
+    for _ in 0..20 {
+        for notice in client.notices(Duration::from_millis(200)) {
+            if let Notice::LogLines(got) = notice {
+                assert_eq!(got.stream, opened.stream, "lines of the stream opened");
+                lines.extend(got.lines);
+            }
+        }
+        if lines.len() >= 2 {
+            break;
+        }
+    }
+    assert!(lines.len() >= 2, "lines came: {lines:?}");
+    assert!(lines.iter().all(|line| line.source.as_deref() == Some("shop-api-1") && line.time > 0));
+    client.call::<CloseLog>(&LogCloseParams { stream: opened.stream }).expect("closed");
+    let _ = client.notices(Duration::from_millis(500));
+    let after = client.notices(Duration::from_millis(900));
+    assert!(!after.iter().any(|notice| matches!(notice, Notice::LogLines(_))), "closed: no more lines: {after:?}");
+    let merged = client.call::<OpenLog>(&LogOpenParams { view: "logs".into(), ..Default::default() }).expect("opened");
+    assert_eq!(merged.sources.len(), 3, "no item: the api containers merged");
+    let exited = client
+        .call::<OpenLog>(&LogOpenParams { view: "logs".into(), item: Some("f0a1".into()), ..Default::default() })
+        .expect("opened");
+    let mut ended = None;
+    for _ in 0..30 {
+        for notice in client.notices(Duration::from_millis(200)) {
+            if let Notice::LogEnded(end) = notice {
+                ended = Some(end);
+            }
+        }
+        if ended.is_some() {
+            break;
+        }
+    }
+    let ended = ended.expect("the exited container's stream ended");
+    assert_eq!(ended.stream, exited.stream);
+    assert!(ended.why.contains("exited"), "{}", ended.why);
+}
+
+#[test]
+fn a_table_s_actions_open_its_log_act_on_the_rows_marked_and_ask_for_a_tab() {
+    let data = tempfile::tempdir().expect("a folder");
+    let mut client = containers(data.path());
+    let run = |action: &str, items: Option<Vec<String>>| ActionRunParams {
+        action: action.into(),
+        view: "containers".into(),
+        item: Some("a1f3".into()),
+        items,
+        ..ActionRunParams::default()
+    };
+    let logs = client.call::<RunAction>(&run("logs", None)).expect("logs");
+    assert_eq!(logs.open.map(|open| (open.view, open.item)), Some(("logs".into(), "a1f3".into())));
+    let restarted =
+        client.call::<RunAction>(&run("restart", Some(vec!["a1f3".into(), "a2c7".into()]))).expect("restarted");
+    assert!(restarted.note.is_some_and(|note| note.contains("a1f3, a2c7")), "every row marked");
+    let shell = client.call::<RunAction>(&run("shell", None)).expect("a shell");
+    let tab = shell.tab.expect("a tab asked for");
+    assert_eq!(tab.title, "shop-api-1");
+    assert_eq!(&tab.command[1..], ["--shell", "shop-api-1"]);
+    let marked = client.manifest.actions.iter().filter(|action| action.many).count();
+    assert_eq!(marked, 2, "restart and remove act on many");
+    assert!(client.manifest.actions.iter().all(|action| !action.many || action.confirm.is_some()), "and ask first");
 }

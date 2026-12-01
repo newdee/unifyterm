@@ -12,22 +12,26 @@
 
 mod agenda;
 mod form;
+mod log;
+pub(crate) mod table;
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use gpui::{
-    ClipboardItem, Context, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton, ScrollHandle,
-    SharedString, Window, div, prelude::*, px,
+    ClipboardItem, Context, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, ListAlignment, ListScrollEvent,
+    ListState, MouseButton, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use unifyterm_plugin::manifest::Input;
 use unifyterm_plugin::manifest::{Action, Manifest, Scope, View, ViewKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{
-    ActionRunParams, Compose, EventsListParams, FileGetParams, Item, ItemsListParams, Thread, ThreadGetParams, Waiting,
+    ActionRunParams, Compose, EventsListParams, FileGetParams, Item, ItemsListParams, Level, LogCloseParams,
+    LogOpenParams, RowGetParams, TabOpen, Thread, ThreadGetParams, Waiting,
 };
 
 use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Side, Step, Use, Zone};
@@ -41,19 +45,36 @@ use crate::{seen_through, solid};
 const ANSWER_MOST: Duration = Duration::from_secs(30);
 const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runtime::ACTION_WAIT.as_secs() + 15);
 
+/// The lines a log view keeps unless the settings say otherwise.
+pub(crate) const LOG_KEEP_DEFAULT: usize = log::KEEP_DEFAULT;
+
 /// What the view tells the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PluginEvent {
     /// Esc or q: the terminal again.
     Leave,
+    /// A command to run in a new tab: an action's answer asked for it, and the person said yes.
+    OpenTab { title: String, command: Vec<String> },
+}
+
+/// Whether the window shows the view now: a log's stream is read only while it is seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen {
+    Yes,
+    No,
 }
 
 /// What a confirmation does on `y`: runs the plugin's action as it was when asked (on what was
-/// chosen then, with what was written).
+/// chosen then, with what was written), or opens the tab an action's answer asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Pending {
-    run: ActionRunParams,
+pub(crate) enum Pending {
+    Run(ActionRunParams),
+    Tab(TabOpen),
 }
+
+/// How long the question before a tab is shown before `y` answers it: a key pressed as it came
+/// up was meant for what was there before.
+const TAB_ASK_LEAST: Duration = Duration::from_millis(400);
 
 /// What is being written: the words, and where they go, taken when the writing began (the
 /// plugin's action, on the view and the item chosen then; its title, and what is asked before it
@@ -131,6 +152,24 @@ pub(crate) struct PluginView {
     agenda: agenda::Agenda,
     /// The form being filled, over the view.
     filling: Option<form::Filling>,
+    /// The table, when the view shown is one, and its rows' scroll.
+    table: table::Table,
+    table_scroll: ScrollHandle,
+    /// The log, when the view shown is one; the numbers of the lines its list shows (fixed while
+    /// it is stopped), and the list, which keeps to the newest line while it follows.
+    log: log::Log,
+    log_rows: Vec<u64>,
+    log_list: ListState,
+    /// The place after the last of the log's lines in sight (as the list last said, scrolled).
+    log_seen_end: usize,
+    seen: Seen,
+    /// The width other columns take beside the view (the plugins' column, the agents'): its
+    /// layout is of what is left.
+    beside: f32,
+    /// When the question before a tab was first drawn: `y` counts only a while after it could be seen.
+    tab_drawn_at: Option<std::time::Instant>,
+    /// Which run of the plugin the view knows: another run has none of the streams of the one before.
+    run: u64,
 }
 
 impl EventEmitter<PluginEvent> for PluginView {}
@@ -167,7 +206,36 @@ impl PluginView {
             widths: Widths::initial(),
             agenda: agenda::Agenda::new(chrono::Local::now().date_naive()),
             filling: None,
+            table: table::Table::default(),
+            table_scroll: ScrollHandle::new(),
+            log: log::Log::default(),
+            log_rows: Vec::new(),
+            log_list: Self::log_list(cx),
+            log_seen_end: 0,
+            seen: Seen::No,
+            beside: 0.,
+            tab_drawn_at: None,
+            run: 0,
         }
+    }
+
+    /// The log's list: drawn from the newest line up; scrolled up by the person, the log stops.
+    fn log_list(cx: &mut Context<'_, Self>) -> ListState {
+        let list = ListState::new(0, ListAlignment::Bottom, px(600.));
+        let view = cx.entity().downgrade();
+        list.set_scroll_handler(move |scrolled: &ListScrollEvent, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.log_seen_end = scrolled.visible_range.end;
+                if scrolled.is_scrolled
+                    && scrolled.visible_range.end < scrolled.count
+                    && this.log.follow == log::Follow::On
+                {
+                    this.log.stop();
+                    cx.notify();
+                }
+            });
+        });
+        list
     }
 
     /// The plugin's name in the settings.
@@ -198,8 +266,17 @@ impl PluginView {
             || asks.is_some() != self.asks.is_some();
         (self.asks, self.folder) = (asks, folder);
         (self.mark, self.title, self.status) = (shown.icon.clone(), shown.title.clone(), status);
-        if manifest != self.manifest {
+        // Started again, saying the same hello: another run all the same.
+        let again = up && shown.run != self.run;
+        if up {
+            self.run = shown.run;
+        }
+        if manifest != self.manifest || again {
             let first = self.manifest.is_none();
+            // Another run of the plugin (or none): a stream of the run before is gone with it.
+            if !matches!(self.log.stream, log::Stream::Ended(_)) {
+                self.log.stream = log::Stream::Closed;
+            }
             self.manifest = manifest;
             if self.manifest.is_some() {
                 if first || self.view >= self.views().len() {
@@ -218,8 +295,7 @@ impl PluginView {
     pub(crate) fn open_view(&mut self, view: &str, cx: &mut Context<'_, Self>) {
         let Some(at) = self.views().iter().position(|shown| shown.id == view) else { return };
         if at != self.view {
-            (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
-            self.keep_writing_if_it_stays();
+            self.switch_view(at, cx);
             self.nav.zone = Zone::List;
             self.read_list(cx);
             cx.notify();
@@ -234,13 +310,14 @@ impl PluginView {
     /// The view `view` shown, at its item `item` (the plugins' column opened it there).
     pub(crate) fn open_at(&mut self, view: &str, item: String, cx: &mut Context<'_, Self>) {
         let Some(at) = self.views().iter().position(|shown| shown.id == view) else { return };
-        if at != self.view {
-            (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
-            self.keep_writing_if_it_stays();
-        }
+        self.switch_view(at, cx);
         self.nav.zone = Zone::List;
-        self.read_list(cx);
-        self.choose(item, cx);
+        if self.is_log() {
+            self.log_of(Some(item), cx);
+        } else {
+            self.read_list(cx);
+            self.choose(item, cx);
+        }
         cx.notify();
     }
 
@@ -333,6 +410,12 @@ impl PluginView {
         if self.is_agenda() {
             return self.read_week(cx);
         }
+        if self.is_table() {
+            return self.read_rows(table::Page::First, cx);
+        }
+        if self.is_log() {
+            return self.open_log(cx);
+        }
         let Some(view) = self.current_view() else { return };
         let params = ItemsListParams {
             view: view.id.clone(),
@@ -351,10 +434,421 @@ impl PluginView {
         });
     }
 
+    /// Whether the view shown is a table.
+    fn is_table(&self) -> bool {
+        self.current_view().is_some_and(|view| view.kind == ViewKind::Table)
+    }
+
+    /// Whether the view shown is a log.
+    fn is_log(&self) -> bool {
+        self.current_view().is_some_and(|view| view.kind == ViewKind::Log)
+    }
+
+    /// What is searched for now (nothing: "").
+    fn query(&self) -> String {
+        self.nav.searching.clone().unwrap_or_default()
+    }
+
+    /// The table's rows shown now, as places among the rows read.
+    fn table_shown(&self) -> Vec<usize> {
+        let columns = self.current_view().map_or(&[][..], |view| view.columns.as_slice());
+        self.table.shown(columns, &self.query(), unifyterm_history::now_ms())
+    }
+
+    /// The view `at` shown in place of the one shown, with its first filter and nothing chosen; a
+    /// log that was shown is no longer read, a table starts afresh.
+    fn switch_view(&mut self, at: usize, cx: &mut Context<'_, Self>) {
+        if at == self.view {
+            return;
+        }
+        self.close_log(cx);
+        (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
+        // What was said of the view before is not of this one.
+        self.note = None;
+        // Nothing of the view before stays; what was asked of it is still counted, so its answers
+        // are let go.
+        self.table = self.table.fresh();
+        self.log = self.log.fresh();
+        self.log_rows.clear();
+        self.log_list.reset(0);
+        self.keep_writing_if_it_stays();
+    }
+
+    /// The filter `at` of the view shown: its list read again; a log's stream, another stream,
+    /// begins anew (no lines of the filter before), still of what it was of.
+    fn set_filter(&mut self, at: usize, cx: &mut Context<'_, Self>) {
+        self.filter = at;
+        if self.is_log() {
+            self.close_log(cx);
+            let item = self.log.item.clone();
+            self.log = self.log.fresh();
+            self.log.item = item;
+            self.sync_log();
+            self.open_log(cx);
+        } else {
+            self.read_list(cx);
+        }
+    }
+
+    /// The width other columns take beside the view now.
+    pub(crate) fn set_beside(&mut self, beside: f32, cx: &mut Context<'_, Self>) {
+        if (beside - self.beside).abs() > f32::EPSILON {
+            self.beside = beside;
+            cx.notify();
+        }
+    }
+
+    /// The view is let go (another plugin's view takes its place): its log's stream is closed.
+    pub(crate) fn leave(&mut self, cx: &mut Context<'_, Self>) {
+        self.close_log(cx);
+    }
+
+    /// Asks for a page of the table's rows: the first (the rows read again), or the next.
+    fn read_rows(&mut self, page: table::Page, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view() else { return };
+        let params = ItemsListParams {
+            view: view.id.clone(),
+            filter: view.filters.get(self.filter).cloned(),
+            query: self.nav.searching.clone().filter(|query| !query.is_empty()),
+            cursor: if page == table::Page::More { self.table.next.clone() } else { None },
+        };
+        if page == table::Page::More && params.cursor.is_none() {
+            return;
+        }
+        self.table.asked += 1;
+        self.table.asked_at = Some(std::time::Instant::now());
+        let asked = self.table.asked;
+        self.ask(Ask::Rows(params), cx, move |this, got, cx| match got {
+            _ if asked != this.table.asked => {}
+            Ok(Answer::Rows(rows)) => {
+                // The cursor stays on its row; that row gone, at the place it was at.
+                let before = this.table.at(&this.table_shown());
+                this.table.read(rows, page);
+                let shown = this.table_shown();
+                let at = this.table.cursor_place(&shown).unwrap_or(before);
+                this.table.put(&shown, at);
+                this.table_scroll.scroll_to_item(at);
+                this.read_details(cx);
+            }
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// Asks for the details of the row at the cursor, when the view has them, they show, and they
+    /// are not those already read.
+    fn read_details(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view().filter(|view| view.details).map(|view| view.id.clone()) else { return };
+        if self.table.open == table::Open::Hidden {
+            return;
+        }
+        let shown = self.table_shown();
+        let Some(id) = self.table.current(&shown).map(|row| row.id.clone()) else { return };
+        if self.table.details.as_ref().is_some_and(|(had, _)| *had == id) {
+            return;
+        }
+        self.table.details_asked += 1;
+        let asked = self.table.details_asked;
+        self.ask(Ask::Row(RowGetParams { view, id: id.clone() }), cx, move |this, got, _| match got {
+            _ if asked != this.table.details_asked => {}
+            Ok(Answer::Row(details)) => this.table.details = Some((id, details)),
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// The window shows the view, or no longer: a log's stream is opened (going on from its newest
+    /// line) or closed; a table is read again when it shows. `keep` is how many lines a log keeps.
+    pub(crate) fn seen(&mut self, seen: Seen, keep: usize, cx: &mut Context<'_, Self>) {
+        if keep != self.log.keep {
+            // Fewer lines kept now (the settings changed): the oldest go at once, not when more come.
+            self.log.keep = keep;
+            self.log.push(Vec::new());
+            if self.log.follow == log::Follow::On {
+                self.sync_log();
+            }
+        }
+        let was = self.seen;
+        self.seen = seen;
+        match (was, seen) {
+            (Seen::No, Seen::Yes) => {
+                if self.is_log() {
+                    self.open_log(cx);
+                } else if self.is_table() {
+                    self.read_rows(table::Page::First, cx);
+                }
+            }
+            (Seen::Yes, Seen::No) => self.close_log(cx),
+            _ => {
+                let refresh = self.current_view().and_then(|view| view.refresh);
+                if seen == Seen::Yes && self.is_table() && self.table.due(refresh, std::time::Instant::now()) {
+                    self.read_rows(table::Page::Again, cx);
+                }
+            }
+        }
+    }
+
+    /// Opens the log's stream, when the view is a log, seen, and its plugin up, and none is open.
+    fn open_log(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.is_log() || self.seen == Seen::No || self.asks.is_none() {
+            return;
+        }
+        if matches!(self.log.stream, log::Stream::Open { .. } | log::Stream::Opening(_)) {
+            return;
+        }
+        let Some(view) = self.current_view() else { return };
+        let params = LogOpenParams {
+            view: view.id.clone(),
+            item: self.log.item.clone(),
+            filter: view.filters.get(self.filter).cloned(),
+            since: self.log.since(),
+        };
+        self.log.asked += 1;
+        let asked = self.log.asked;
+        self.log.stream = log::Stream::Opening(asked);
+        // Lines kept for an open that was let go are of no stream this one may be.
+        self.log.early.clear();
+        self.ask(Ask::LogOpen(params), cx, move |this, got, cx| match got {
+            Ok(Answer::LogOpened(opened)) if this.log.stream == log::Stream::Opening(asked) => {
+                // Lines the plugin sent before its answer came are its stream's first.
+                let early = std::mem::take(&mut this.log.early);
+                for lines in early.into_iter().filter(|lines| lines.stream == opened.stream) {
+                    this.log.push(lines.lines);
+                }
+                this.log.stream = log::Stream::Open { id: opened.stream };
+                (this.log.title, this.log.sources) = (opened.title, opened.sources);
+                this.sync_log();
+            }
+            // Opened after it was no longer wanted (hidden, another item): closed again at once.
+            Ok(Answer::LogOpened(opened)) => this.send_close(opened.stream, cx),
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => {
+                if this.log.stream == log::Stream::Opening(asked) {
+                    this.log.stream = log::Stream::Ended(why.clone());
+                    this.log.early.clear();
+                }
+                this.note = Some((why, Tone::Wrong));
+            }
+        });
+    }
+
+    /// The log's stream is no longer read: the plugin is told (an open still awaited is let go).
+    fn close_log(&mut self, cx: &mut Context<'_, Self>) {
+        match std::mem::replace(&mut self.log.stream, log::Stream::Closed) {
+            log::Stream::Open { id } => self.send_close(id, cx),
+            log::Stream::Ended(why) => self.log.stream = log::Stream::Ended(why),
+            log::Stream::Closed | log::Stream::Opening(_) => {}
+        }
+    }
+
+    fn send_close(&mut self, stream: String, cx: &mut Context<'_, Self>) {
+        self.ask(Ask::LogClose(LogCloseParams { stream }), cx, |_, _, _| {});
+    }
+
+    /// The log of `item` shown (an action's `open`, the side column): its stream opened anew.
+    fn log_of(&mut self, item: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.log.item != item || !matches!(self.log.stream, log::Stream::Open { .. } | log::Stream::Opening(_)) {
+            self.close_log(cx);
+            self.log.begin(item);
+            self.log.stream = log::Stream::Closed;
+            self.sync_log();
+            self.open_log(cx);
+        }
+    }
+
+    /// What the plugin said of a log stream: lines of the open one kept, its end said.
+    pub(crate) fn log_notice(&mut self, notice: &crate::plugins::LogNotice, cx: &mut Context<'_, Self>) {
+        match notice {
+            crate::plugins::LogNotice::Lines(lines) if self.log.is_open(&lines.stream) => {
+                self.log.push(lines.lines.clone());
+                if self.log.follow == log::Follow::On {
+                    self.sync_log();
+                } else {
+                    // Stopped: the lines it stops on that went (more than it keeps came) go from
+                    // its top, the others staying where they are.
+                    let first = self.log.lines.front().map_or(u64::MAX, |line| line.seq);
+                    let gone = self.log_rows.iter().take_while(|seq| **seq < first).count();
+                    if gone > 0 {
+                        self.log_rows.drain(..gone);
+                        self.log_list.splice(0..gone, 0);
+                    }
+                }
+                cx.notify();
+            }
+            // Lines while the answer to the open is awaited: kept for it (a few messages at most).
+            crate::plugins::LogNotice::Lines(lines) if matches!(self.log.stream, log::Stream::Opening(_)) => {
+                if self.log.early.len() < log::EARLY_MOST {
+                    self.log.early.push(lines.clone());
+                }
+            }
+            crate::plugins::LogNotice::Ended(ended) if self.log.is_open(&ended.stream) => {
+                self.log.stream =
+                    log::Stream::Ended(if ended.why.is_empty() { "it ended".into() } else { ended.why.clone() });
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// The log's list given the lines shown now; the cursor's line brought into sight.
+    fn sync_log(&mut self) {
+        let shown = self.log.shown(&self.query());
+        self.log_rows = self.log.seqs(&shown);
+        self.log_list.reset(self.log_rows.len());
+        self.log_seen_end = self.log_rows.len();
+        if let Some(at) = self.log.cursor.and_then(|cursor| shown.iter().position(|line| *line == cursor)) {
+            self.log_list.scroll_to_reveal_item(at);
+        }
+    }
+
+    /// A key on the table: a move, the sort, a mark, the details, Tab, or one of the plugin's keys;
+    /// whether it was one.
+    fn table_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        let Some(view) = self.current_view().cloned() else { return false };
+        let shown = self.table_shown();
+        let was = self.table.current(&shown).map(|row| row.id.clone());
+        match table::asked_of(key, self.table.marked.len()) {
+            Some(table::Asked::Move(step)) => {
+                self.table.step(step, &shown);
+                if self.table.wants_more(&shown) {
+                    self.read_rows(table::Page::More, cx);
+                }
+            }
+            Some(table::Asked::Sort) => {
+                self.table.sort_next(view.columns.len());
+                self.note = Some((sort_word(&self.table, &view), Tone::Fine));
+            }
+            Some(table::Asked::Reverse) => {
+                self.table.reverse();
+                self.note = Some((sort_word(&self.table, &view), Tone::Fine));
+            }
+            Some(table::Asked::Mark) => self.table.mark(&shown),
+            Some(table::Asked::Unmark) => {
+                self.table.marked.clear();
+                self.note = Some(("no row marked".into(), Tone::Fine));
+            }
+            Some(table::Asked::Details) if view.details => {
+                self.table.open =
+                    if self.table.open == table::Open::Shown { table::Open::Hidden } else { table::Open::Shown };
+                // Shown again after the cursor moved: the row at the cursor's details.
+                self.read_details(cx);
+            }
+            Some(table::Asked::Details) => {
+                self.note = Some(("this table has no details: its plugin gives none".into(), Tone::Fine));
+            }
+            None if key.name == "tab" => {
+                self.nav.zone = Zone::Side;
+                return true;
+            }
+            // UnifyTerm's own keys come before a plugin's (the help says which of its keys are not given).
+            None if host_takes(key) => return false,
+            None => return self.action_key(Zone::List, key, cx),
+        }
+        // The cursor's place after a sort or a move: kept in sight, its details read.
+        let shown = self.table_shown();
+        let at = self.table.at(&shown);
+        self.table.put(&shown, at);
+        self.table_scroll.scroll_to_item(at);
+        if self.table.current(&shown).map(|row| row.id.clone()) != was {
+            self.read_details(cx);
+        }
+        true
+    }
+
+    /// A key on the log: following, the cursor, a search's hits, what shows, Tab, or one of the
+    /// plugin's keys; whether it was one.
+    fn log_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        let Some(asked) = log::asked_of(key) else {
+            if key.name == "tab" {
+                self.nav.zone = Zone::Side;
+                return true;
+            }
+            return !host_takes(key) && self.action_key(Zone::List, key, cx);
+        };
+        let query = self.query();
+        let shown = self.log.shown(&query);
+        // Stopped by scrolling, with no cursor: the last line in sight is the one copied.
+        let in_sight = (asked == log::Asked::Copy && self.log.cursor.is_none() && self.log.follow != log::Follow::On)
+            .then(|| self.log_seen_end.checked_sub(1).and_then(|at| self.log_rows.get(at)).copied())
+            .flatten()
+            .and_then(|seq| self.log.by_seq(seq).map(|line| line.plain.clone()));
+        let taken = match in_sight {
+            Some(text) => log::Taken::Copy(text),
+            None => self.log.take(asked, &shown, &query),
+        };
+        match taken {
+            log::Taken::Done => {}
+            log::Taken::Said(text) => self.note = Some((text, Tone::Fine)),
+            log::Taken::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                self.note = Some((format!("copied {} characters", text.chars().count()), Tone::Fine));
+            }
+            log::Taken::Reopen => {
+                if matches!(self.log.stream, log::Stream::Ended(_) | log::Stream::Closed) {
+                    self.log.stream = log::Stream::Closed;
+                    self.open_log(cx);
+                } else {
+                    self.note = Some(("the log is open".into(), Tone::Fine));
+                }
+            }
+        }
+        // Stopping keeps the lines in sight; anything else shows the lines as they are now.
+        if asked != log::Asked::Pause || self.log.follow == log::Follow::On {
+            self.sync_log();
+        }
+        true
+    }
+
+    /// The id of what an action of an item acts on now: the item chosen, the event chosen, the
+    /// row at the cursor, what the log is of.
+    fn chosen_now(&self) -> Option<String> {
+        if self.is_agenda() {
+            return self.agenda.chosen().map(|event| event.id.clone());
+        }
+        if self.is_table() {
+            return self.table.current(&self.table_shown()).map(|row| row.id.clone());
+        }
+        if self.is_log() {
+            return self.log.item.clone();
+        }
+        self.chosen.clone().filter(|id| self.items.iter().any(|item| item.id == *id))
+    }
+
+    /// The rows `ids` by their first cells, as the table shows them (a row without one, by its id).
+    fn row_names(&self, ids: &[String]) -> Vec<String> {
+        let Some(first) = self.current_view().and_then(|view| view.columns.first()) else { return ids.to_vec() };
+        let now = unifyterm_history::now_ms();
+        ids.iter()
+            .map(|id| {
+                self.table
+                    .rows
+                    .iter()
+                    .find(|row| row.id == *id)
+                    .map(|row| {
+                        table::cell_text(first.kind, row.cells.get(&first.id).unwrap_or(&serde_json::Value::Null), now)
+                    })
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| id.clone())
+            })
+            .collect()
+    }
+
+    /// The rows marked, in the order shown (those the search hides after them).
+    fn marked_in_order(&self) -> Vec<String> {
+        let shown = self.table_shown();
+        let mut marked: Vec<String> = shown
+            .iter()
+            .map(|at| self.table.rows[*at].id.clone())
+            .filter(|id| self.table.marked.contains(id))
+            .collect();
+        marked.extend(self.table.marked.iter().filter(|id| !marked.contains(id)).cloned().collect::<Vec<_>>());
+        marked
+    }
+
     /// The form of the plugin's action `action` opens over the view, for what is chosen now.
     fn open_form(&mut self, action: &Action, form: unifyterm_plugin::manifest::Form) {
         let Some(to) = self.params_for(action) else { return };
-        let ask = action.sends.then(|| send_question(action));
+        let ask = asked_first(action);
         let day = if self.is_agenda() { self.agenda.day } else { chrono::Local::now().date_naive() };
         self.filling = Some(form::Filling::new(form, to, ask, day));
         self.note = None;
@@ -399,8 +893,8 @@ impl PluginView {
             form::Asked::Submit(run) => {
                 let ask = self.filling.as_ref().and_then(|filling| filling.ask.clone());
                 match ask {
-                    Some(text) => self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { run } }),
-                    None => self.run_action(run, cx),
+                    Some(text) => self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending::Run(*run) }),
+                    None => self.run_action(*run, cx),
                 }
             }
         }
@@ -454,6 +948,14 @@ impl PluginView {
             self.agenda.choose(&id);
             return;
         }
+        if self.is_table() {
+            self.table.aim(id);
+            self.read_details(cx);
+            return;
+        }
+        if self.is_log() {
+            return self.log_of(Some(id), cx);
+        }
         let Some(view) = self.current_view().map(|view| view.id.clone()) else { return };
         if self.chosen.as_ref() != Some(&id) {
             self.quotes_open.clear();
@@ -496,6 +998,13 @@ impl PluginView {
             cx.notify();
             return;
         }
+        // A table's rows and a log's lines have keys of their own too.
+        let own_keys = self.nav.overlay.is_none() && self.nav.zone != Zone::Side && self.nav.mode == Mode::Normal;
+        if own_keys && ((self.is_table() && self.table_key(&key, cx)) || (self.is_log() && self.log_key(&key, cx))) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let listed: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
         let texts: Vec<String> = self
             .thread
@@ -517,8 +1026,10 @@ impl PluginView {
             Outcome::Done => true,
             Outcome::Do(step) => self.run_step(step, window, cx),
         };
-        // A calendar has two zones: its views, and its events.
-        if self.is_agenda() && matches!(self.nav.zone, Zone::Conversation | Zone::Compose) {
+        // A calendar, a table and a log have two zones: the views, and what the view shows.
+        if (self.is_agenda() || self.is_table() || self.is_log())
+            && matches!(self.nav.zone, Zone::Conversation | Zone::Compose)
+        {
             self.nav.zone = Zone::List;
         }
         if taken {
@@ -535,6 +1046,7 @@ impl PluginView {
     fn run_step(&mut self, step: Step<String, Pending>, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         match step {
             Step::Leave => cx.emit(PluginEvent::Leave),
+            Step::Searched if self.is_log() => self.sync_log(),
             Step::Searched => self.read_list(cx),
             Step::Choose(id) => self.choose(id, cx),
             Step::Open(id) => {
@@ -546,10 +1058,9 @@ impl PluginView {
             Step::Filter(by) => {
                 let count = self.current_view().map_or(0, |view| view.filters.len());
                 if let Some(next) = next_filter(self.filter, count, by) {
-                    self.filter = next;
+                    self.set_filter(next, cx);
                     let label = self.current_view().and_then(|view| view.filters.get(self.filter)).cloned();
                     self.note = Some((format!("showing: {}", label.unwrap_or_default()), Tone::Fine));
-                    self.read_list(cx);
                 }
             }
             Step::New => self.write_new(),
@@ -574,12 +1085,28 @@ impl PluginView {
             Step::NoFiles => self.note = Some(("this message has no files".into(), Tone::Fine)),
             Step::File(index, then) => self.file(index, then, cx),
             Step::FileAt(at) => self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 }),
-            Step::Confirmed(pending) => self.run_action(pending.run, cx),
+            Step::Confirmed(Pending::Run(run)) => self.run_action(run, cx),
+            // A "y" pressed as the question came up was meant for something else: nothing runs.
+            // A "y" handled before the question could be seen a while (pressed as it came up, or
+            // waiting while the window was busy) was meant for something else: nothing runs.
+            Step::Confirmed(Pending::Tab(..)) if self.tab_drawn_at.is_none_or(|at| at.elapsed() < TAB_ASK_LEAST) => {
+                self.note = Some((
+                    "the tab was not opened: y came as the question showed; run the action again".into(),
+                    Tone::Wrong,
+                ));
+            }
+            Step::Confirmed(Pending::Tab(tab)) => {
+                let title = if tab.title.trim().is_empty() {
+                    self.name.clone()
+                } else {
+                    format!("{} {}", self.name, tab.title)
+                };
+                cx.emit(PluginEvent::OpenTab { title, command: tab.command });
+            }
             Step::NotDone => self.note = Some(("not done".into(), Tone::Fine)),
             Step::SideEnter(at) => {
                 if at != self.view {
-                    (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
-                    self.keep_writing_if_it_stays();
+                    self.switch_view(at, cx);
                     self.read_list(cx);
                 }
             }
@@ -622,9 +1149,8 @@ impl PluginView {
     /// message at the cursor, as the action is of one.
     fn params_for(&self, action: &Action) -> Option<ActionRunParams> {
         let view = self.current_view()?.id.clone();
-        if self.is_agenda() {
-            let event = self.agenda.chosen().map(|event| event.id.clone());
-            return Some(action_params(action, &view, event.as_deref(), None));
+        if self.is_agenda() || self.is_table() || self.is_log() {
+            return Some(action_params(action, &view, self.chosen_now().as_deref(), None));
         }
         let message = self.current_message().map(|message| message.id.clone());
         Some(action_params(action, &view, self.chosen.as_deref(), message.as_deref()))
@@ -720,7 +1246,7 @@ impl PluginView {
         let text = writing.ask.clone();
         let compose = Compose { body: writing.body.clone(), ..Compose::default() };
         let run = ActionRunParams { compose: Some(compose), ..writing.to.clone() };
-        self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { run } });
+        self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending::Run(run) });
     }
 
     /// Half a page of the conversation; the keys are then on the message at the top.
@@ -750,14 +1276,13 @@ impl PluginView {
         let Some(typed) = key.typed else { return false };
         let found = self.actions_in(zone).into_iter().find(|action| action.key.as_deref() == Some(&*typed.to_string()));
         let Some(action) = found.cloned() else { return false };
-        let in_sight = if self.is_agenda() {
-            self.agenda.chosen().is_some()
-        } else {
-            self.chosen.as_ref().is_some_and(|id| self.items.iter().any(|item| item.id == *id))
-        };
-        if action.on != Scope::View && !in_sight {
+        if action.on != Scope::View && self.chosen_now().is_none() {
             let why = if self.is_agenda() {
                 "no event chosen: j or k chooses one"
+            } else if self.is_table() {
+                "no row chosen: j or k chooses one"
+            } else if self.is_log() {
+                "this log is of nothing chosen: open it from a row"
             } else {
                 "nothing chosen in the list: j or Enter chooses one"
             };
@@ -772,12 +1297,22 @@ impl PluginView {
             self.open_form(&action, form.clone());
             return true;
         }
-        let Some(run) = self.params_for(&action) else { return true };
-        if action.sends {
-            let text = send_question(&action);
-            self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending { run } });
-        } else {
-            self.run_action(run, cx);
+        let Some(mut run) = self.params_for(&action) else { return true };
+        let mut ask = asked_first(&action);
+        if self.is_table() && action.on == Scope::Item && !self.table.marked.is_empty() {
+            if action.many {
+                // Every row marked, each named in the question asked first.
+                let marked = self.marked_in_order();
+                ask = Some(many_question(&action, &self.row_names(&marked)));
+                run.items = Some(marked);
+            } else {
+                let why = format!("{} acts on the row at the cursor only, not on the rows marked", action.title);
+                self.note = Some((why, Tone::Fine));
+            }
+        }
+        match ask {
+            Some(text) => self.nav.overlay = Some(inbox::Overlay::Confirm { text, then: Pending::Run(run) }),
+            None => self.run_action(run, cx),
         }
         true
     }
@@ -807,7 +1342,12 @@ impl PluginView {
     fn answered(&mut self, sent: &ActionRunParams, got: Result<Answer, String>, cx: &mut Context<'_, Self>) {
         match got {
             Ok(Answer::Action(done)) => {
-                self.note = Some((done.note.unwrap_or_else(|| "done".into()), Tone::Fine));
+                // What it opens, or the tab it asks for, says what came of it; else its word, or "done".
+                self.note = match done.note {
+                    Some(note) => Some((note, Tone::Fine)),
+                    None if done.open.is_some() || done.tab.is_some() => None,
+                    None => Some(("done".into(), Tone::Fine)),
+                };
                 // A form went: closed (a newer one, of another action, stays).
                 if sent.form.is_some() && self.filling.as_ref().is_some_and(|filling| filling.to.action == sent.action)
                 {
@@ -822,12 +1362,31 @@ impl PluginView {
                         self.nav.mode = Mode::Normal;
                     }
                 }
+                // A command to run in a new tab: asked first, the command in full.
+                if let Some(tab) =
+                    done.tab.filter(|tab| tab.command.first().is_some_and(|program| !program.trim().is_empty()))
+                {
+                    // It comes later than the key that asked: it does not take the place of another
+                    // question, nor come up while something is typed.
+                    if self.nav.overlay.is_some() || self.nav.mode != Mode::Normal || self.filling.is_some() {
+                        let why = "the plugin asked to open a tab while something else was asked or typed: run the action again";
+                        self.note = Some((why.into(), Tone::Wrong));
+                    } else {
+                        let text = format!("Open a tab running: {}?", command_words(&tab.command));
+                        let then = Pending::Tab(tab);
+                        self.nav.overlay = Some(inbox::Overlay::Confirm { text, then });
+                    }
+                }
                 // What it opens may be in another view: that view first, then its list.
                 let open = done.open.map(|open| (self.views().iter().position(|view| view.id == open.view), open.item));
-                if let Some((Some(at), _)) = &open
-                    && *at != self.view
-                {
-                    (self.view, self.filter) = (*at, 0);
+                if let Some((Some(at), _)) = &open {
+                    self.switch_view(*at, cx);
+                }
+                if self.is_log() {
+                    if let Some((_, item)) = open {
+                        self.log_of(Some(item), cx);
+                    }
+                    return;
                 }
                 self.read_list(cx);
                 match open {
@@ -916,6 +1475,7 @@ fn action_params(action: &Action, view: &str, chosen: Option<&str>, message: Opt
         message: message.filter(|_| action.on == Scope::Message).map(str::to_owned),
         compose: None,
         form: None,
+        items: None,
     }
 }
 
@@ -948,9 +1508,151 @@ fn send_question(action: &Action) -> String {
     action.confirm.clone().unwrap_or_else(|| format!("{}?", action.title))
 }
 
+/// The question asked before `action` runs, when one is: an action that sends, or that gives its
+/// own question (a restart, a removal), asks first.
+fn asked_first(action: &Action) -> Option<String> {
+    (action.sends || action.confirm.is_some()).then(|| send_question(action))
+}
+
+/// The question asked before `action` runs on every row of `names` (the rows marked, by their
+/// first cells): each named.
+fn many_question(action: &Action, names: &[String]) -> String {
+    format!("{} ({} rows: {})", send_question(action), names.len(), names.join(", "))
+}
+
+/// A command as it would be typed: a word with a space or a quote in it quoted.
+fn command_words(command: &[String]) -> String {
+    command
+        .iter()
+        .map(|word| {
+            // A line break, a control or a direction mark could hide what follows it: written out.
+            let word: String = word
+                .chars()
+                .map(|c| {
+                    if c.is_control() || is_direction_mark(c) { c.escape_unicode().to_string() } else { c.to_string() }
+                })
+                .collect();
+            if word.is_empty() || word.contains([' ', '"', '\'']) {
+                format!("\"{}\"", word.replace('"', "\\\""))
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A character that turns the direction of the text after it (it can make a command read otherwise).
+fn is_direction_mark(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether a key in a table or a log is UnifyTerm's, before any plugin's: leaving, help, the search,
+/// the filters, the zones.
+fn host_takes(key: &Key) -> bool {
+    matches!(key.name.as_str(), "escape" | "enter" | "tab")
+        || key.typed.is_some_and(|c| matches!(c, 'q' | '/' | '?' | 'f' | 'F' | 'h' | '1'..='4'))
+}
+
+/// Whether `key` of a plugin's action is not given in a view of `kind`: UnifyTerm's, or the
+/// table's or the log's own.
+fn key_taken(kind: ViewKind, key: &str) -> bool {
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let own: &[char] = match kind {
+        ViewKind::Table => &['j', 'k', 'g', 'G', 's', 'S', ' '],
+        ViewKind::Log => &[' ', 'G', 'g', 'n', 'N', 'f', 'v', 't', 'w', 'y', 'o', 'j', 'k'],
+        ViewKind::Inbox | ViewKind::Agenda | ViewKind::Unknown => return false,
+    };
+    own.contains(&c) || matches!(c, 'q' | '/' | '?' | 'f' | 'F' | 'h' | '1'..='4')
+}
+
+/// The sort as said after `s` or `S`: the column and the way, or the plugin's order.
+fn sort_word(table: &table::Table, view: &View) -> String {
+    match table.sort.and_then(|(column, order)| Some((view.columns.get(column)?, order))) {
+        Some((column, table::Order::Up)) => format!("sorted by {}, up", column.title),
+        Some((column, table::Order::Down)) => format!("sorted by {}, down", column.title),
+        None => "in the plugin's order".to_owned(),
+    }
+}
+
 /// The filter after `at` (`by` 1) or before it (-1), round, of `count`; none when there are none.
 fn next_filter(at: usize, count: usize, by: isize) -> Option<usize> {
     (count > 0).then(|| (at.cast_signed() + by).rem_euclid(count.cast_signed()).cast_unsigned())
+}
+
+/// The color of a log's source `at` among its sources: the theme's, in turn.
+fn source_color(at: usize, theme: &crate::theme::Theme) -> Hsla {
+    use unifyterm_plugin::types::Color;
+    const TURN: [Color; 6] = [Color::Cyan, Color::Magenta, Color::Yellow, Color::Green, Color::Blue, Color::Red];
+    crate::accent_of(Some(TURN[at % TURN.len()]), theme).unwrap_or_else(|| solid(theme.muted()))
+}
+
+/// A time of day as a log shows it: `14:03:07.250`, here; none, nothing.
+fn clock(time: i64) -> String {
+    use chrono::TimeZone as _;
+    if time <= 0 {
+        return String::new();
+    }
+    chrono::Local
+        .timestamp_millis_opt(time)
+        .single()
+        .map(|at| at.format("%H:%M:%S%.3f").to_string())
+        .unwrap_or_default()
+}
+
+/// How a log line's words are drawn, piece by piece and none over another: its ANSI colors as the
+/// theme's, bold, and the hits of `query` (case aside) on `hit`.
+fn log_runs(
+    line: &log::Line,
+    query: &str,
+    theme: &crate::theme::Theme,
+    hit: Hsla,
+) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+    // Where each piece of color ends, and where each hit begins and ends: cut at all of them.
+    let mut cuts: Vec<usize> = vec![0, line.plain.len()];
+    let mut end = 0;
+    for span in &line.spans {
+        end += span.text.len();
+        cuts.push(end);
+    }
+    let query = query.trim().to_lowercase();
+    let lower = line.plain.to_lowercase();
+    // A hit is marked only where lowering kept the words' places (it does for most text).
+    let hits: Vec<std::ops::Range<usize>> = if query.is_empty() || lower.len() != line.plain.len() {
+        Vec::new()
+    } else {
+        lower.match_indices(&query).map(|(at, found)| at..at + found.len()).collect()
+    };
+    for found in &hits {
+        cuts.extend([found.start, found.end]);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let span_at = |at: usize| {
+        let mut end = 0;
+        line.spans.iter().find(|span| {
+            end += span.text.len();
+            at < end
+        })
+    };
+    cuts.windows(2)
+        .filter(|pair| {
+            pair[0] < pair[1] && line.plain.is_char_boundary(pair[0]) && line.plain.is_char_boundary(pair[1])
+        })
+        .filter_map(|pair| {
+            let span = span_at(pair[0]);
+            let color = span.and_then(|span| span.color).map(|ansi| solid(theme.ansi[usize::from(ansi)]));
+            let bold = span.is_some_and(|span| span.bold).then_some(FontWeight::BOLD);
+            let marked = hits.iter().any(|found| found.start <= pair[0] && pair[1] <= found.end).then_some(hit);
+            (color.is_some() || bold.is_some() || marked.is_some()).then(|| {
+                (
+                    pair[0]..pair[1],
+                    gpui::HighlightStyle { color, font_weight: bold, background_color: marked, ..Default::default() },
+                )
+            })
+        })
+        .collect()
 }
 
 /// A tag's color: the theme's of its name; none, the muted one.
@@ -1013,8 +1715,7 @@ impl PluginView {
                 let view = view.clone();
                 Box::new(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        this.filter = at;
-                        this.read_list(cx);
+                        this.set_filter(at, cx);
                         cx.notify();
                     });
                 })
@@ -1117,6 +1818,236 @@ impl PluginView {
             agenda::day(theme, &self.agenda, &shown, &click)
         };
         div().flex_1().min_w_0().min_h_0().flex().child(side).child(main)
+    }
+
+    /// The narrow column at the left of a table or a log: the plugin, its views, the filters.
+    fn side_column(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        div()
+            .w(px(self.widths.side()))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(seen_through(theme.bar(), theme.opacity))
+            .border_r_1()
+            .border_color(self.colors().rule)
+            .child(self.side(cx))
+    }
+
+    /// A table's body: the side, the table, and the details of the row at the cursor when the view
+    /// has them and they show.
+    fn table_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let Some(view) = self.current_view().cloned() else { return div().flex_1() };
+        let shown = self.table_shown();
+        let with_details = view.details && self.table.open == table::Open::Shown;
+        let left = self.widths.side() + if with_details { table::DETAILS_WIDTH } else { 0. };
+        let query = self.query();
+        let note = self
+            .note
+            .as_ref()
+            .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
+        let look = table::Look {
+            columns: &view.columns,
+            shown: &shown,
+            query: &query,
+            now_ms: unifyterm_history::now_ms(),
+            width: (self.widths.window - left).max(0.),
+            focused: self.nav.zone == Zone::List,
+            marked: &self.table.marked,
+            note,
+        };
+        let entity = cx.entity().downgrade();
+        let click = move |place: usize| -> agenda::Click {
+            let entity = entity.clone();
+            Box::new(move |_, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    window.focus(&this.focus);
+                    let shown = this.table_shown();
+                    this.table.put(&shown, place);
+                    this.nav.zone = Zone::List;
+                    this.read_details(cx);
+                    cx.notify();
+                });
+            })
+        };
+        let main = table::table(theme, &self.table, &view.title, &look, &click, &self.table_scroll);
+        let current = self.table.current(&shown).map(|row| row.id.clone());
+        let font = self.settings.config.font.family.clone();
+        let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font));
+        div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(main).children(details)
+    }
+
+    /// A log's body: the side, then the stream: its head (what it is of, how it is), its lines, and
+    /// a line of counts.
+    fn log_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let title = if self.log.title.is_empty() {
+            self.current_view().map(|view| view.title.clone()).unwrap_or_default()
+        } else {
+            self.log.title.clone()
+        };
+        let (state, state_color) = match (&self.log.stream, self.log.follow) {
+            (log::Stream::Ended(_), _) => ("ended".to_owned(), colors.wrong),
+            (log::Stream::Opening(_), _) => ("opening…".to_owned(), colors.muted),
+            (log::Stream::Closed, _) => ("not read".to_owned(), colors.muted),
+            (log::Stream::Open { .. }, log::Follow::On) => ("● following".to_owned(), colors.fine),
+            (log::Stream::Open { .. }, log::Follow::Paused { .. }) => ("stopped".to_owned(), colors.waiting),
+        };
+        let chip = |text: String, color: Hsla| {
+            div()
+                .flex_none()
+                .px(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(color.opacity(0.5))
+                .text_size(px(11.5))
+                .text_color(color)
+                .child(SharedString::from(text))
+        };
+        let sources =
+            self.log.sources.iter().enumerate().map(|(at, source)| chip(source.clone(), source_color(at, theme)));
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(colors.rule)
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
+            .children(sources)
+            .child(div().flex_1())
+            .child(chip(state, state_color))
+            .child(chip(format!("level: {}", self.log.least.word()), colors.muted));
+        let entity = cx.entity().downgrade();
+        let lines = gpui::list(self.log_list.clone(), move |at, _, cx| {
+            entity
+                .upgrade()
+                .map_or_else(|| div().into_any_element(), |view| view.read(cx).log_row(at).into_any_element())
+        })
+        .flex_1()
+        .min_h_0()
+        .py_1();
+        let shown = self.log_rows.len();
+        let errors = self.log.lines.iter().filter(|line| line.level == Some(Level::Error)).count();
+        let warnings = self.log.lines.iter().filter(|line| line.level == Some(Level::Warn)).count();
+        let mut counts = format!("{shown} of {} lines · {errors} errors · {warnings} warnings", self.log.lines.len());
+        if self.log.dropped {
+            let _ = write!(counts, " · older lines dropped (keeps {})", self.log.keep);
+        }
+        if let log::Follow::Paused { newer } = self.log.follow
+            && newer > 0
+        {
+            let _ = write!(counts, " · {newer} new lines: G follows");
+        }
+        let ended = match &self.log.stream {
+            log::Stream::Ended(why) => Some(format!("{why} · o opens it again")),
+            _ => None,
+        };
+        let note = self.note.as_ref().map(|(text, tone)| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(if *tone == Tone::Wrong { colors.wrong } else { colors.muted })
+                .child(SharedString::from(text.clone()))
+        });
+        let foot = div()
+            .flex()
+            .flex_none()
+            .gap_3()
+            .px_3()
+            .py(px(5.))
+            .border_t_1()
+            .border_color(colors.rule)
+            .text_size(px(12.))
+            .text_color(colors.muted)
+            .child(div().min_w_0().truncate().child(SharedString::from(counts)))
+            .children(ended.map(|why| div().flex_none().text_color(colors.wrong).child(SharedString::from(why))))
+            .children(note);
+        let stream = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(self.zone_edge(Zone::List))
+            .child(head)
+            .child(lines)
+            .child(foot);
+        div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(stream)
+    }
+
+    /// The line `at` of the log's list: its time, its source, its level, its words in their colors
+    /// with the search's hits marked; the cursor's line pressed.
+    fn log_row(&self, at: usize) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let Some(line) = self.log_rows.get(at).and_then(|seq| self.log.by_seq(*seq)) else {
+            return div().px_3().text_size(px(12.)).text_color(colors.muted).child("(a line that went)");
+        };
+        let chosen =
+            self.log.cursor.and_then(|place| self.log.lines.get(place)).is_some_and(|kept| kept.seq == line.seq);
+        let level_color = match line.level {
+            Some(Level::Error) => colors.wrong,
+            Some(Level::Warn) => colors.waiting,
+            Some(Level::Info) => {
+                crate::accent_of(Some(unifyterm_plugin::types::Color::Blue), theme).unwrap_or(colors.ink)
+            }
+            _ => colors.muted,
+        };
+        let level = match line.level {
+            Some(Level::Error) => "ERROR",
+            Some(Level::Warn) => "WARN",
+            Some(Level::Info) => "INFO",
+            Some(Level::Debug) => "DEBUG",
+            Some(Level::Trace) => "TRACE",
+            Some(Level::Unknown) | None => "",
+        };
+        let query = self.query();
+        let runs = log_runs(line, &query, theme, colors.waiting.opacity(0.35));
+        let ink = if matches!(line.level, Some(Level::Error)) { colors.wrong } else { colors.ink };
+        let text = gpui::StyledText::new(SharedString::from(line.plain.clone())).with_highlights(runs);
+        let words = div().flex_1().min_w_0().text_color(ink);
+        let words = if self.log.wrap == log::Shown::Yes { words } else { words.whitespace_nowrap().overflow_hidden() };
+        // One source: the head names it; several: each line names its own.
+        let source = line.source.as_ref().filter(|_| self.log.sources.len() > 1).map(|source| {
+            let at = self.log.sources.iter().position(|known| known == source).unwrap_or(0);
+            div()
+                .flex_none()
+                .w(px(110.))
+                .truncate()
+                .text_color(source_color(at, theme))
+                .child(SharedString::from(source.clone()))
+        });
+        div()
+            .w_full()
+            .flex()
+            .gap_3()
+            .px_3()
+            .font_family(SharedString::from(self.settings.config.font.family.clone()))
+            .text_size(px(12.5))
+            .line_height(px(19.))
+            .when(chosen, |row| row.bg(colors.well))
+            .children(
+                (self.log.times == log::Shown::Yes)
+                    .then(|| div().flex_none().text_color(colors.muted).child(SharedString::from(clock(line.time)))),
+            )
+            .children(source)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(44.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(level_color)
+                    .child(SharedString::from(level)),
+            )
+            .child(words.child(text))
     }
 
     fn zone_edge(&self, zone: Zone) -> Hsla {
@@ -1421,6 +2352,22 @@ impl PluginView {
             (None, Mode::Normal, Zone::List) if self.is_agenda() => {
                 &[("j/k", "event"), ("h/l", "day"), ("w", "week or day"), ("t", "today")]
             }
+            (None, Mode::Normal, Zone::List) if self.is_table() => &[
+                ("j/k", "row"),
+                ("s/S", "sort"),
+                ("/", "search"),
+                ("Space", "mark"),
+                ("Enter", "details"),
+                ("f", "filter"),
+            ],
+            (None, Mode::Normal, Zone::List) if self.is_log() => &[
+                ("Space", "stop or follow"),
+                ("G", "newest"),
+                ("/ n N", "search"),
+                ("f", "only those"),
+                ("v", "level"),
+                ("t w", "times, wrap"),
+            ],
             (None, Mode::Normal, Zone::List) => &[("j/k", "move"), ("Enter", "open"), ("/", "search"), ("f", "filter")],
             (None, Mode::Normal, Zone::Conversation) => {
                 &[("j/k", "message"), ("v", "select"), ("y", "copy"), ("t", "files")]
@@ -1474,6 +2421,34 @@ impl PluginView {
                 ],
             ));
         }
+        if self.views().iter().any(|view| view.kind == ViewKind::Table) {
+            groups.push(group(
+                "[2] Table",
+                &[
+                    ("j k, g G", "row, first, last"),
+                    ("s, S", "sort by the next column, the other way"),
+                    ("/", "search in every cell"),
+                    ("Space, Esc", "mark the row, no marks"),
+                    ("Enter", "the row's details"),
+                ],
+            ));
+        }
+        if self.views().iter().any(|view| view.kind == ViewKind::Log) {
+            groups.push(group(
+                "[2] Log",
+                &[
+                    ("Space", "stop where it is, or follow"),
+                    ("G, g", "the newest (following), the oldest"),
+                    ("j k", "a line (stopping)"),
+                    ("/, n N", "search, next and last hit"),
+                    ("f", "only the lines with it"),
+                    ("v", "the least level"),
+                    ("t, w", "times, wrapping"),
+                    ("y", "copy the line"),
+                    ("o", "open it again (it ended)"),
+                ],
+            ));
+        }
         groups.extend([
             group("[2] List", &[("Enter", "open")]),
             group(
@@ -1498,20 +2473,31 @@ impl PluginView {
                 ],
             ),
         ]);
+        groups.extend(self.plugin_keys());
+        groups
+    }
+
+    /// The plugin's keys, as `?` shows them: what each runs, whether it asks first, and where a key
+    /// of UnifyTerm's comes before it (in a table or a log).
+    fn plugin_keys(&self) -> Option<look::Group> {
         let actions: Vec<(SharedString, SharedString)> = self
             .manifest
             .iter()
             .flat_map(|manifest| &manifest.actions)
             .filter_map(|action| {
                 let key = action.key.clone()?;
-                let asks = if action.sends { " (asks first)" } else { "" };
-                Some((key.into(), format!("{}{asks}", action.title).into()))
+                let asks = if asked_first(action).is_some() { " (asks first)" } else { "" };
+                let taken = self
+                    .views()
+                    .iter()
+                    .filter(|view| action.views.is_empty() || action.views.contains(&view.id))
+                    .find(|view| key_taken(view.kind, &key))
+                    .map(|view| format!(" (not in {}: UnifyTerm's key there)", view.title))
+                    .unwrap_or_default();
+                Some((key.into(), format!("{}{asks}{taken}", action.title).into()))
             })
             .collect();
-        if !actions.is_empty() {
-            groups.push(("The plugin's".into(), actions));
-        }
-        groups
+        (!actions.is_empty()).then(|| ("The plugin's".into(), actions))
     }
 
     fn overlay_card(&self) -> Option<gpui::AnyElement> {
@@ -1553,6 +2539,8 @@ impl PluginView {
                 let name = match self.nav.zone {
                     Zone::Side => "Views",
                     Zone::List if self.is_agenda() => "Calendar",
+                    Zone::List if self.is_table() => "Table",
+                    Zone::List if self.is_log() => "Log",
                     Zone::List => "List",
                     Zone::Conversation => "Conversation",
                     Zone::Compose => "Writing",
@@ -1617,7 +2605,11 @@ impl gpui::EntityInputHandler for PluginView {
             self.form_asked(asked, cx);
         } else if self.nav.typing_search() {
             self.nav.searching.get_or_insert_default().push_str(text);
-            self.read_list(cx);
+            if self.is_log() {
+                self.sync_log();
+            } else {
+                self.read_list(cx);
+            }
         } else if self.nav.mode == Mode::Insert
             && let Some(writing) = &mut self.writing
         {
@@ -1662,11 +2654,22 @@ impl gpui::EntityInputHandler for PluginView {
 
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.widths = Widths::of(f32::from(window.viewport_size().width));
+        self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
+        // The question before a tab: when it is first drawn (its `y` waits from then).
+        let asks_tab = matches!(&self.nav.overlay, Some(inbox::Overlay::Confirm { then: Pending::Tab(_), .. }));
+        if !asks_tab {
+            self.tab_drawn_at = None;
+        } else if self.tab_drawn_at.is_none() {
+            self.tab_drawn_at = Some(std::time::Instant::now());
+        }
         let theme = &self.settings.theme;
         let colors = self.colors();
         let body = if self.is_agenda() {
             self.agenda_body(cx)
+        } else if self.is_table() {
+            self.table_body(cx)
+        } else if self.is_log() {
+            self.log_body(cx)
         } else {
             div().flex_1().min_w_0().min_h_0().flex().child(self.list(cx)).child(self.conversation(cx))
         };
@@ -1801,6 +2804,70 @@ mod tests {
         let action = |id: &str| manifest.actions.iter().find(|action| action.id == id).expect("in the manifest");
         assert_eq!(send_question(action("reply")), "Send?");
         assert_eq!(send_question(action("read")), "Mark read?", "no words of its own: its title asked");
+    }
+
+    #[test]
+    fn an_action_that_sends_or_gives_its_own_question_asks_first_and_the_rest_do_not() {
+        let action = |sends: bool, confirm: Option<&str>| Action {
+            id: "a".into(),
+            title: "Restart".into(),
+            key: Some("r".into()),
+            on: Scope::Item,
+            views: vec![],
+            sends,
+            confirm: confirm.map(str::to_owned),
+            input: None,
+            many: false,
+        };
+        assert_eq!(asked_first(&action(true, Some("Send it?"))).as_deref(), Some("Send it?"), "as before");
+        assert_eq!(asked_first(&action(false, Some("Restart these?"))).as_deref(), Some("Restart these?"), "now too");
+        assert_eq!(asked_first(&action(false, None)), None, "neither: it runs at once, as before");
+        let many = action(false, Some("Restart these?"));
+        assert_eq!(
+            many_question(&many, &["api-1".into(), "worker".into()]),
+            "Restart these? (2 rows: api-1, worker)",
+            "each row named"
+        );
+    }
+
+    #[test]
+    fn a_command_is_shown_as_it_would_be_typed() {
+        let words =
+            |command: &[&str]| command_words(&command.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        assert_eq!(words(&["kubectl", "exec", "-it", "api", "--", "sh"]), "kubectl exec -it api -- sh");
+        assert_eq!(
+            words(&[r"C:\Program Files\x.exe", "a b", "", r#"say "hi""#]),
+            r#""C:\Program Files\x.exe" "a b" "" "say \"hi\"""#
+        );
+        assert_eq!(
+            words(&["sh", "-c", "ls\n\nrm -rf ~"]),
+            r#"sh -c "ls\u{a}\u{a}rm -rf ~""#,
+            "a line break written out"
+        );
+        assert_eq!(words(&["echo", "\u{202e}txt.exe"]), r"echo \u{202e}txt.exe", "a direction mark written out");
+        assert!(key_taken(ViewKind::Table, "s") && key_taken(ViewKind::Log, "n") && key_taken(ViewKind::Table, "q"));
+        assert!(
+            !key_taken(ViewKind::Table, "l") && !key_taken(ViewKind::Inbox, "s") && !key_taken(ViewKind::Table, "rr")
+        );
+    }
+
+    #[test]
+    fn a_log_line_is_drawn_in_pieces_none_over_another_its_colors_and_its_hits() {
+        let theme = crate::theme::Theme::default();
+        let mut log = log::Log::default();
+        log.push(vec![unifyterm_plugin::types::LogLine {
+            text: "\u{1b}[32mGET\u{1b}[0m /cart 200 cart".into(),
+            ..Default::default()
+        }]);
+        let line = &log.lines[0];
+        let hit = gpui::red();
+        let runs = log_runs(line, "CART", &theme, hit);
+        let ranges: Vec<std::ops::Range<usize>> = runs.iter().map(|(range, _)| range.clone()).collect();
+        assert_eq!(ranges, [0..3, 5..9, 14..18], "GET in its color; each cart, case aside, marked");
+        assert!(runs[0].1.color.is_some() && runs[0].1.background_color.is_none());
+        assert!(runs[1].1.color.is_none() && runs[1].1.background_color == Some(hit));
+        assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start), "none over another");
+        assert!(log_runs(line, "", &theme, hit).len() == 1, "no search: the color alone");
     }
 
     #[test]

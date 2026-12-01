@@ -77,6 +77,9 @@ const POLL_TIMES: std::ops::RangeInclusive<u64> = 500..=60_000;
 const MAIL_DAYS: std::ops::RangeInclusive<u32> = 1..=3650;
 /// The most an agent may send in an hour, where it may send.
 const AGENTS_MOST: std::ops::RangeInclusive<u32> = 1..=1000;
+/// The lines a plugin's log view keeps (`[plugins.NAME] log_lines`), and how many by default.
+const LOG_LINES: std::ops::RangeInclusive<u32> = 100..=100_000;
+pub const LOG_LINES_DEFAULT: u32 = 10_000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -668,6 +671,9 @@ pub struct Plugin {
     /// The most an agent may send through it in an hour, where it may send; none: 20.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents_most: Option<u32>,
+    /// The lines its log views keep, the newest; none: [`LOG_LINES_DEFAULT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_lines: Option<u32>,
     /// `[plugins.NAME.settings]`: given to the plugin as they are; UnifyTerm reads none of it.
     pub settings: toml::Table,
 }
@@ -677,6 +683,12 @@ impl Plugin {
     #[must_use]
     pub fn agents_most(&self) -> u32 {
         self.agents_most.unwrap_or(unifyterm_plugin::sent::MOST_DEFAULT)
+    }
+
+    /// The lines its log views keep.
+    #[must_use]
+    pub fn log_lines(&self) -> usize {
+        usize::try_from(self.log_lines.unwrap_or(LOG_LINES_DEFAULT)).unwrap_or(usize::MAX)
     }
 
     /// The settings as the plugin is given them: JSON of the same values, a date or a time as
@@ -1168,6 +1180,15 @@ impl Config {
                     AGENTS_MOST.end()
                 );
             }
+            if let Some(lines) = plugin.log_lines
+                && !LOG_LINES.contains(&lines)
+            {
+                bail!(
+                    "plugins.{name}.log_lines is {lines}: it must be from {} to {}",
+                    LOG_LINES.start(),
+                    LOG_LINES.end()
+                );
+            }
             let views = plugin.view_keys.iter().map(|(view, keys)| (format!("plugins.{name}.view_keys.{view}"), keys));
             for (owner, keys) in std::iter::once((format!("plugins.{name}.keys"), &plugin.keys)).chain(views) {
                 for key in keys {
@@ -1325,6 +1346,14 @@ mod tests {
             "20 unless said"
         );
         assert_eq!(Config::default().mail.agents, Agents::Draft, "draft unless said");
+        // The lines a plugin's log keeps: 10000 unless said, from 100 to 100000.
+        let plain = Config::parse("[plugins.f]\ncommand = [\"x\"]").expect("plain");
+        assert_eq!(plain.plugins["f"].log_lines(), 10_000);
+        let kept = Config::parse("[plugins.f]\ncommand = [\"x\"]\nlog_lines = 100").expect("the least");
+        assert_eq!(kept.plugins["f"].log_lines(), 100);
+        for bad in ["log_lines = 99", "log_lines = 100001"] {
+            assert!(refused(&format!("[plugins.f]\ncommand = [\"x\"]\n{bad}")).contains("log_lines is"), "{bad}");
+        }
         for bad in
             ["[mail]\nagents_most = 0", "[mail]\nagents_most = 1001", "[plugins.f]\ncommand = [\"x\"]\nagents_most = 0"]
         {

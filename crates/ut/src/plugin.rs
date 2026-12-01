@@ -105,11 +105,19 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let kind = match view.kind {
             ViewKind::Inbox => "inbox",
             ViewKind::Agenda => "agenda",
+            ViewKind::Table => "table",
+            ViewKind::Log => "log",
             ViewKind::Unknown => "?",
         };
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
         let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
         let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}", view.id, view.title);
+        if view.kind == ViewKind::Table {
+            let columns: Vec<&str> = view.columns.iter().map(|column| column.title.as_str()).collect();
+            let details = if view.details { "  details" } else { "" };
+            let refresh = view.refresh.map(|every| format!("  read each {every} s")).unwrap_or_default();
+            let _ = writeln!(text, "  {:<12} columns: {}{details}{refresh}", "", columns.join(", "));
+        }
     }
     text.push_str("\nactions\n");
     if m.actions.is_empty() {
@@ -125,12 +133,13 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let key = action.key.as_deref().unwrap_or("-");
         let asks = action.confirm.as_ref().map(|ask| format!("  asks \"{ask}\"")).unwrap_or_default();
         let sends = if action.sends { "  sends" } else { "" };
+        let many = if action.many { "  on every row marked" } else { "" };
         let input = match &action.input {
             Some(Input::Compose) => "  input: compose".to_owned(),
             Some(Input::Form(form)) => format!("  input: a form of {} fields", form.fields.len()),
             Some(Input::Unknown(_)) | None => String::new(),
         };
-        let _ = writeln!(text, "  {:<12} {key}  on {on}{sends}{asks}{input}", action.id);
+        let _ = writeln!(text, "  {:<12} {key}  on {on}{sends}{many}{asks}{input}", action.id);
     }
     text.push_str("\ntools for agents (ut mcp)\n");
     let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
@@ -809,6 +818,30 @@ mod tests {
         let (code, out) = ran(&["check", "keyed"], &settings, &folder.path().join("data"));
         assert_eq!(code.expect("checked"), 0);
         assert!(out.contains("keys (with your settings)") && out.contains("ctrl-alt-f     opens it"), "{out}");
+    }
+
+    #[test]
+    fn check_lists_a_table_s_columns_and_the_actions_on_every_row_marked() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "pods", "kind": "table", "title": "Pods", "details": true, "refresh": 5,
+             "columns": [{"id": "name", "title": "Name"}, {"id": "status", "title": "Status", "kind": "tag"}]},
+            {"id": "plain", "kind": "table", "title": "Plain", "columns": [{"id": "a", "title": "A"}]},
+            {"id": "logs", "kind": "log", "title": "Logs"},
+        ]))
+        .expect("views");
+        m.actions = serde_json::from_value(serde_json::json!([
+            {"id": "restart", "title": "Restart", "key": "r", "on": "item", "many": true, "confirm": "Restart them?"},
+            {"id": "shell", "title": "Shell", "key": "e", "on": "item"},
+        ]))
+        .expect("actions");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        assert!(text.contains("pods         table  \"Pods\""), "{text}");
+        assert!(text.contains("columns: Name, Status  details  read each 5 s"), "{text}");
+        assert!(text.contains("columns: A\n"), "no details, not read again: nothing more said: {text}");
+        assert!(text.contains("logs         log    \"Logs\""), "{text}");
+        assert!(text.contains("restart      r  on item  on every row marked  asks \"Restart them?\""), "{text}");
+        assert!(text.contains("shell        e  on item\n"), "one row: nothing more said: {text}");
     }
 
     #[test]

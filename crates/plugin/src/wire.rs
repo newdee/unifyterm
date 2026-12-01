@@ -10,7 +10,8 @@ use serde_json::Value;
 use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, Badge, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams,
-    ItemsList, ItemsListParams, Log, Notify, PeopleSuggestParams, PeopleSuggested, Status, Thread, ThreadGetParams,
+    ItemsList, ItemsListParams, Log, LogCloseParams, LogEnded, LogLines, LogOpenParams, LogOpened, Notify,
+    PeopleSuggestParams, PeopleSuggested, RowDetails, RowGetParams, RowsList, Status, Thread, ThreadGetParams,
     ToolCallParams, ToolDone, ViewChanged,
 };
 
@@ -88,6 +89,42 @@ impl Call for SuggestPeople {
     type Answer = PeopleSuggested;
 }
 
+/// A page of a table's rows (as `items/list` takes it).
+#[derive(Debug)]
+pub struct ListRows;
+impl Call for ListRows {
+    const METHOD: &'static str = "rows/list";
+    type Params = ItemsListParams;
+    type Answer = RowsList;
+}
+
+/// One row of a table, shown beside it.
+#[derive(Debug)]
+pub struct GetRow;
+impl Call for GetRow {
+    const METHOD: &'static str = "row/get";
+    type Params = RowGetParams;
+    type Answer = RowDetails;
+}
+
+/// A log view's stream begins; its lines come as `log/lines`.
+#[derive(Debug)]
+pub struct OpenLog;
+impl Call for OpenLog {
+    const METHOD: &'static str = "log/open";
+    type Params = LogOpenParams;
+    type Answer = LogOpened;
+}
+
+/// The stream is no longer shown: the plugin stops reading it.
+#[derive(Debug)]
+pub struct CloseLog;
+impl Call for CloseLog {
+    const METHOD: &'static str = "log/close";
+    type Params = LogCloseParams;
+    type Answer = serde_json::Value;
+}
+
 /// An agent calls one of the plugin's tools (one that reads or drafts), through `ut mcp`.
 #[derive(Debug)]
 pub struct CallTool;
@@ -132,6 +169,10 @@ pub enum Notice {
     ViewChanged(ViewChanged),
     Status(Status),
     Log(Log),
+    /// Lines of an open log stream.
+    LogLines(LogLines),
+    /// A log stream ended.
+    LogEnded(LogEnded),
     /// A notification this version does not know: passed over.
     Unknown(String),
 }
@@ -146,6 +187,8 @@ impl Notice {
             "view/changed" => Self::ViewChanged(serde_json::from_value(params).with_context(|| read("view/changed"))?),
             "status" => Self::Status(serde_json::from_value(params).with_context(|| read("status"))?),
             "host/log" => Self::Log(serde_json::from_value(params).with_context(|| read("host/log"))?),
+            "log/lines" => Self::LogLines(serde_json::from_value(params).with_context(|| read("log/lines"))?),
+            "log/ended" => Self::LogEnded(serde_json::from_value(params).with_context(|| read("log/ended"))?),
             other => Self::Unknown(other.to_owned()),
         })
     }
@@ -158,6 +201,8 @@ impl Notice {
             Self::ViewChanged(changed) => notification("view/changed", changed),
             Self::Status(status) => notification("status", status),
             Self::Log(log) => notification("host/log", log),
+            Self::LogLines(lines) => notification("log/lines", lines),
+            Self::LogEnded(ended) => notification("log/ended", ended),
             Self::Unknown(method) => bail!("no notification of the method {method:?} to send"),
         }
     }
@@ -271,6 +316,16 @@ mod tests {
             Notice::ViewChanged(ViewChanged { view: "chats".into(), items: Some(vec!["c1".into()]) }),
             Notice::Status(Status { text: "synced".into(), tone: Tone::Waiting }),
             Notice::Log(Log { text: "started".into() }),
+            Notice::LogLines(crate::types::LogLines {
+                stream: "s1".into(),
+                lines: vec![crate::types::LogLine {
+                    time: 5,
+                    text: "GET / 200".into(),
+                    level: Some(crate::types::Level::Info),
+                    source: Some("api-1".into()),
+                }],
+            }),
+            Notice::LogEnded(crate::types::LogEnded { stream: "s1".into(), why: "exit 137".into() }),
         ];
         for notice in notices {
             let Incoming::Notification { method, params } = decode(&notice.line().expect("written")).expect("read")

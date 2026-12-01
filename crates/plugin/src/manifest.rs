@@ -60,6 +60,56 @@ pub struct View {
     /// (`[plugins.NAME.view_keys]`), and one another command has is not given.
     #[serde(default)]
     pub keys: Vec<String>,
+    /// A table's columns, in order: what each row's cells are read as.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Column>,
+    /// A table: the row chosen is shown beside it (`row/get`).
+    #[serde(default)]
+    pub details: bool,
+    /// A table: read again each so many seconds while it shows ([`REFRESH_LEAST`] to
+    /// [`REFRESH_MOST`]); none: when the plugin says it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<u32>,
+}
+
+/// The shortest and the longest wait between two reads of a table that is read again by itself.
+pub const REFRESH_LEAST: u32 = 2;
+pub const REFRESH_MOST: u32 = 600;
+
+/// A column of a table.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Column {
+    /// Its name in each row's cells.
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub kind: ColumnKind,
+    /// It takes the width left over (none says so: the first does).
+    #[serde(default)]
+    pub grow: bool,
+}
+
+/// What a column's cells are, and so how they are shown and sorted.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ColumnKind {
+    /// Words, sorted as words.
+    #[default]
+    Text,
+    /// A number, at the right, sorted as a number.
+    Number,
+    /// A moment (milliseconds since 1970), shown as how long ago ("3m"), sorted by time.
+    Time,
+    /// A size in bytes, shown in KiB, MiB, GiB.
+    Bytes,
+    /// A share from 0 to 1, drawn as a small bar and a percentage.
+    Share,
+    /// A tag: a word, or a word in one of the theme's colors.
+    Tag,
+    /// One this version does not know: shown as words.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Where a view may be shown.
@@ -82,6 +132,10 @@ pub enum ViewKind {
     Inbox,
     /// A calendar: the events of a day, or of a week.
     Agenda,
+    /// Rows of the columns the view names: containers, pods, jobs.
+    Table,
+    /// Lines that keep coming: a container's, a pod's, several merged.
+    Log,
     #[serde(other)]
     Unknown,
 }
@@ -106,6 +160,10 @@ pub struct Action {
     pub confirm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
+    /// In a table, it acts on every row marked at once (`action/run`'s `items`); without it, on
+    /// the row at the cursor only.
+    #[serde(default)]
+    pub many: bool,
 }
 
 /// What an action acts on.
@@ -265,13 +323,27 @@ impl Manifest {
             }
         }
         self.views.retain(|view| {
-            let known = view.kind != ViewKind::Unknown;
-            if !known {
-                said.push(format!("view {:?}: its kind is not one this UnifyTerm draws", view.id));
+            let why = match view.kind {
+                ViewKind::Unknown => Some("its kind is not one this UnifyTerm draws".to_owned()),
+                ViewKind::Table => table_refusal(&view.columns),
+                ViewKind::Inbox | ViewKind::Agenda | ViewKind::Log => None,
+            };
+            if let Some(why) = &why {
+                said.push(format!("view {:?}: {why}", view.id));
             }
-            known
+            why.is_none()
         });
         for view in &mut self.views {
+            if let Some(asked) = view.refresh {
+                let kept = asked.clamp(REFRESH_LEAST, REFRESH_MOST);
+                if kept != asked {
+                    said.push(format!(
+                        "view {:?}: refresh {asked} is not {REFRESH_LEAST} to {REFRESH_MOST} seconds; {kept} is used",
+                        view.id
+                    ));
+                    view.refresh = Some(kept);
+                }
+            }
             let mut kept: Vec<String> = Vec::new();
             for key in std::mem::take(&mut view.keys) {
                 if !is_view_key(&key) {
@@ -345,6 +417,22 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
         Some(Input::Form(form)) => form_refusal(form),
         Some(Input::Compose) | None => None,
     }
+}
+
+/// Why a table cannot be drawn, if it cannot: it has columns, each named once.
+fn table_refusal(columns: &[Column]) -> Option<String> {
+    if columns.is_empty() {
+        return Some("a table with no columns".into());
+    }
+    for (at, column) in columns.iter().enumerate() {
+        if column.id.trim().is_empty() {
+            return Some("a column of its table has no id".into());
+        }
+        if columns[..at].iter().any(|before| before.id == column.id) {
+            return Some(format!("its table has two columns {:?}", column.id));
+        }
+    }
+    None
 }
 
 /// Why a form cannot be drawn, if it cannot: each field named once, of a kind this version draws,
@@ -510,6 +598,62 @@ mod tests {
         }
         let written = serde_json::to_value(&manifest.actions[0]).expect("written");
         assert_eq!(written["input"], "compose", "written back as it came");
+    }
+
+    #[test]
+    fn a_table_needs_columns_named_once_and_its_refresh_is_kept_within_bounds() {
+        let mut json = feishu();
+        let column = |id: &str, kind: &str| serde_json::json!({"id": id, "title": id, "kind": kind});
+        json["views"] = serde_json::json!([
+            {"id": "pods", "kind": "table", "title": "Pods", "details": true, "refresh": 5, "columns": [
+                column("name", "text"), column("restarts", "number"), column("age", "time"), column("mem", "bytes"),
+                column("cpu", "share"), column("status", "tag"), column("later", "sparkline"),
+                {"id": "node", "title": "Node"}
+            ]},
+            {"id": "logs", "kind": "log", "title": "Logs", "filters": ["All", "Errors"]},
+            {"id": "fast", "kind": "table", "title": "Fast", "refresh": 1, "columns": [column("a", "text")]},
+            {"id": "slow", "kind": "table", "title": "Slow", "refresh": 9000, "columns": [column("a", "text")]},
+            {"id": "bare", "kind": "table", "title": "Bare"},
+            {"id": "twice", "kind": "table", "title": "Twice", "columns": [column("a", "text"), column("a", "tag")]},
+            {"id": "blank", "kind": "table", "title": "Blank", "columns": [column(" ", "text")]}
+        ]);
+        let actions = json["actions"].as_array_mut().expect("actions");
+        actions.push(serde_json::json!({"id": "restart", "title": "Restart", "key": "R", "on": "item", "many": true}));
+        let (manifest, said) = checked(json).expect("used");
+        let ids: Vec<&str> = manifest.views.iter().map(|view| view.id.as_str()).collect();
+        assert_eq!(ids, ["pods", "logs", "fast", "slow"], "{said:?}");
+        let kinds: Vec<ColumnKind> = manifest.views[0].columns.iter().map(|column| column.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ColumnKind::Text,
+                ColumnKind::Number,
+                ColumnKind::Time,
+                ColumnKind::Bytes,
+                ColumnKind::Share,
+                ColumnKind::Tag,
+                ColumnKind::Unknown,
+                ColumnKind::Text
+            ],
+            "a kind it does not know is read, and shown as words; none is text"
+        );
+        assert!(manifest.views[0].details && manifest.views[0].refresh == Some(5));
+        assert_eq!(manifest.views[1].kind, ViewKind::Log);
+        assert_eq!((manifest.views[2].refresh, manifest.views[3].refresh), (Some(2), Some(600)), "kept within bounds");
+        for (id, says) in [
+            ("fast", "refresh 1"),
+            ("slow", "refresh 9000"),
+            ("bare", "no columns"),
+            ("twice", "two columns"),
+            ("blank", "no id"),
+        ] {
+            assert!(said.iter().any(|line| line.contains(&format!("{id:?}")) && line.contains(says)), "{id}: {said:?}");
+        }
+        assert_eq!(said.len(), 5, "{said:?}");
+        assert!(manifest.actions.iter().any(|action| action.id == "restart" && action.many));
+        assert!(!manifest.actions[0].many, "one row unless it says many");
+        let written = serde_json::to_value(&manifest.views[1]).expect("written");
+        assert!(written.get("columns").is_none() && written.get("refresh").is_none(), "a log has neither: {written}");
     }
 
     #[test]

@@ -141,6 +141,9 @@ pub(crate) struct MailView {
     menu: Option<Menu>,
     /// The widths of the window as last drawn.
     widths: Widths,
+    /// The width other columns take beside the view (the plugins' column, the agents'): its
+    /// layout is of what is left.
+    beside: f32,
 }
 
 /// Whether a note is good news.
@@ -191,12 +194,21 @@ impl MailView {
             form: None,
             menu: None,
             widths: Widths::initial(),
+            beside: 0.,
         };
         view.refresh(Read::Always);
         view
     }
 
     /// New settings: the colors, and the mailboxes when they changed.
+    /// The width other columns take beside the view now.
+    pub(crate) fn set_beside(&mut self, beside: f32, cx: &mut Context<'_, Self>) {
+        if (beside - self.beside).abs() > f32::EPSILON {
+            self.beside = beside;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn use_settings(&mut self, settings: Arc<Settings>, cx: &mut Context<'_, Self>) {
         if settings.config.mail != self.settings.config.mail || settings.config.secrets != self.settings.config.secrets
         {
@@ -1122,7 +1134,7 @@ enum Press {
 impl Render for MailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // The widths follow the window, each time it is drawn: resized, full screen, another display.
-        self.widths = Widths::of(f32::from(window.viewport_size().width));
+        self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
         let colors = self.colors();
         let right = if self.form.is_some() {
             self.form_panel(cx)

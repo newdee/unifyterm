@@ -13,9 +13,12 @@ use crate::host::Host;
 use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
-    ItemsListParams, PeopleSuggestParams, PeopleSuggested, Thread, ThreadGetParams,
+    ItemsListParams, LogCloseParams, LogOpenParams, LogOpened, PeopleSuggestParams, PeopleSuggested, RowDetails,
+    RowGetParams, RowsList, Thread, ThreadGetParams,
 };
-use crate::wire::{GetFile, GetThread, ListEvents, ListItems, Notice, RunAction, SuggestPeople};
+use crate::wire::{
+    CloseLog, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, Notice, OpenLog, RunAction, SuggestPeople,
+};
 
 /// The first wait after a plugin ends, and the longest.
 pub const RESTART_FIRST: Duration = Duration::from_secs(30);
@@ -111,6 +114,10 @@ pub enum Ask {
     Action(ActionRunParams),
     Events(EventsListParams),
     People(PeopleSuggestParams),
+    Rows(ItemsListParams),
+    Row(RowGetParams),
+    LogOpen(LogOpenParams),
+    LogClose(LogCloseParams),
 }
 
 /// The plugin's answer to an [`Ask`] of the same kind.
@@ -122,6 +129,10 @@ pub enum Answer {
     Action(ActionDone),
     Events(EventsList),
     People(PeopleSuggested),
+    Rows(RowsList),
+    Row(RowDetails),
+    LogOpened(LogOpened),
+    LogClosed,
 }
 
 /// An [`Ask`], and where its answer goes: the answer, or why there is none.
@@ -219,6 +230,13 @@ fn ask(client: &mut Client, ask: Ask, within: Duration) -> anyhow::Result<Answer
         Ask::Action(params) => Answer::Action(client.call_waiting::<RunAction>(&params, within)?),
         Ask::Events(params) => Answer::Events(client.call_waiting::<ListEvents>(&params, within)?),
         Ask::People(params) => Answer::People(client.call_waiting::<SuggestPeople>(&params, within)?),
+        Ask::Rows(params) => Answer::Rows(client.call_waiting::<ListRows>(&params, within)?),
+        Ask::Row(params) => Answer::Row(client.call_waiting::<GetRow>(&params, within)?),
+        Ask::LogOpen(params) => Answer::LogOpened(client.call_waiting::<OpenLog>(&params, within)?),
+        Ask::LogClose(params) => {
+            client.call_waiting::<CloseLog>(&params, within)?;
+            Answer::LogClosed
+        }
     })
 }
 

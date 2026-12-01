@@ -856,10 +856,11 @@ impl Workspace {
                     if let Some(note) = came.note.clone() {
                         this.note = Some((Note::Plugin(note), std::time::Instant::now()));
                     }
-                    this.tell_plugin_view(&came.views_changed, cx);
+                    this.tell_plugin_view(&came.views_changed, &came.logs, cx);
                     let plugins = &this.plugins;
+                    let side_seen = if this.side_shown { plugin_view::Seen::Yes } else { plugin_view::Seen::No };
                     this.side.update(cx, |side, cx| {
-                        side.use_plugins(plugins, cx);
+                        side.use_plugins(plugins, side_seen, cx);
                         for changed in &came.views_changed {
                             side.view_changed(&changed.plugin, &changed.view, cx);
                         }
@@ -901,11 +902,18 @@ impl Workspace {
         }
         let same = self.plugin_view.as_ref().is_some_and(|one| one.view.read(cx).name() == name);
         if !same {
+            // The view it takes the place of lets go of what it reads (a log's stream).
+            if let Some(old) = self.plugin_view.take() {
+                old.view.update(cx, plugin_view::PluginView::leave);
+            }
             let settings = Arc::clone(&self.settings);
             let view = cx.new(|cx| plugin_view::PluginView::new(name, settings, cx));
             let events =
                 cx.subscribe_in(&view, window, |this, _, event: &plugin_view::PluginEvent, window, cx| match event {
                     plugin_view::PluginEvent::Leave => this.hide_plugin(window, cx),
+                    plugin_view::PluginEvent::OpenTab { title, command } => {
+                        this.open_plugin_tab(title, command, window, cx);
+                    }
                 });
             self.plugin_view = Some(PluginShown { view, shown: true, _events: events });
         }
@@ -913,7 +921,7 @@ impl Workspace {
             one.shown = true;
         }
         self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Plugin(told) if told.name == name));
-        self.tell_plugin_view(&[], cx);
+        self.tell_plugin_view(&[], &[], cx);
         if let Some(one) = &self.plugin_view {
             window.focus(&one.view.read(cx).focus);
         }
@@ -925,11 +933,13 @@ impl Workspace {
         let has_keys = self.side.read(cx).focus.is_focused(window);
         if self.side_shown && has_keys {
             self.side_shown = false;
+            self.tell_beside(cx);
             self.keys_to_shown(window, cx);
         } else {
             self.side_shown = true;
+            self.tell_beside(cx);
             let plugins = &self.plugins;
-            self.side.update(cx, |side, cx| side.use_plugins(plugins, cx));
+            self.side.update(cx, |side, cx| side.use_plugins(plugins, plugin_view::Seen::Yes, cx));
             window.focus(&self.side.read(cx).focus);
         }
         cx.notify();
@@ -972,21 +982,60 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A new tab running `command`, named `title`: a plugin's action asked for it, and the person
+    /// said yes. The terminal shows, at that tab.
+    fn open_plugin_tab(&mut self, title: &str, command: &[String], window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some((program, args)) = command.split_first() else { return };
+        let before = self.tabs.len();
+        self.hide_plugin(window, cx);
+        self.open(Some((program.clone(), args.to_vec())), window, cx);
+        if self.tabs.len() > before
+            && let Some(tab) = self.tabs.last_mut()
+        {
+            title.clone_into(&mut tab.name);
+        }
+    }
+
+    /// The width the columns at the right take (the plugins', the agents'), when they show: the
+    /// mail's and a plugin's view lay themselves out in what is left.
+    fn beside(&self) -> f32 {
+        let side = if self.side_shown { plugin_side::WIDTH } else { 0. };
+        let agents = if self.sidebar.shown { SIDEBAR_WIDTH } else { 0. };
+        side + agents
+    }
+
+    /// The columns at the right came or went: the views beside them are told.
+    fn tell_beside(&mut self, cx: &mut Context<'_, Self>) {
+        let beside = self.beside();
+        self.mail.view.update(cx, |view, cx| view.set_beside(beside, cx));
+        if let Some(one) = &self.plugin_view {
+            one.view.update(cx, |view, cx| view.set_beside(beside, cx));
+        }
+    }
+
     /// The terminal again in place of the plugin's view.
     fn hide_plugin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(one) = &mut self.plugin_view {
             one.shown = false;
         }
+        // Not seen now: a log it shows stops being read at once, not at the next look.
+        self.tell_plugin_view(&[], &[], cx);
         if let Some(tab) = self.tabs.get(self.active) {
             window.focus(&tab.view.read(cx).focus);
         }
         cx.notify();
     }
 
-    /// Tells the plugin's view how its plugin is now, and which views changed.
-    fn tell_plugin_view(&mut self, changed: &[plugins::Changed], cx: &mut Context<'_, Self>) {
+    /// Tells the plugin's view how its plugin is now, whether it is seen, which views changed,
+    /// and what its plugin said of its log streams.
+    fn tell_plugin_view(
+        &mut self,
+        changed: &[plugins::Changed],
+        logs: &[(String, plugins::LogNotice)],
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(one) = &self.plugin_view else { return };
-        let view = one.view.clone();
+        let (view, in_place) = (one.view.clone(), one.shown);
         let name = view.read(cx).name().to_owned();
         let Some(shown) = self.plugins.one(&name).cloned() else {
             // Taken out of the settings: its view goes, the terminal again.
@@ -995,10 +1044,24 @@ impl Workspace {
             return;
         };
         let (asks, folder) = (self.plugins.asker(&name), self.plugins.folder(&name));
+        // Seen while it is in place of the terminal: the mail, or another tab, hides it.
+        let seen = if in_place && !self.mail.shown { plugin_view::Seen::Yes } else { plugin_view::Seen::No };
+        let keep = self
+            .settings
+            .config
+            .plugins
+            .get(&name)
+            .map_or(plugin_view::LOG_KEEP_DEFAULT, unifyterm_config::Plugin::log_lines);
+        let beside = self.beside();
         view.update(cx, |view, cx| {
             view.use_plugin(&shown, asks, folder, cx);
+            view.set_beside(beside, cx);
+            view.seen(seen, keep, cx);
             for changed in changed.iter().filter(|changed| changed.plugin == name) {
                 view.view_changed(&changed.view, changed.items.as_deref(), cx);
+            }
+            for (_, notice) in logs.iter().filter(|(plugin, _)| *plugin == name) {
+                view.log_notice(notice, cx);
             }
         });
     }
@@ -1402,8 +1465,9 @@ impl Workspace {
     /// Shows or hides the agents' sidebar. While it shows, the agents are
     /// asked for every `agents.poll_ms`; while it is hidden, nothing runs.
     fn toggle_agents(&mut self, cx: &mut Context<'_, Self>) {
+        self.sidebar.shown = !self.sidebar.shown;
+        self.tell_beside(cx);
         let sidebar = &mut self.sidebar;
-        sidebar.shown = !sidebar.shown;
         cx.notify();
         if !sidebar.shown {
             return;

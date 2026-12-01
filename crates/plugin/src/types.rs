@@ -273,6 +273,10 @@ pub struct ActionRunParams {
     /// What the form's fields were given, by field id, for an action whose input is a form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<std::collections::BTreeMap<String, FormValue>>,
+    /// The rows marked in a table, for an action that acts on many (`many`); `item` is still the
+    /// row at the cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<String>>,
 }
 
 /// What a form's field was given: text, or the people of a `people` field.
@@ -394,9 +398,12 @@ pub struct ActionDone {
     /// A line to show: what came of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// An item to show now (a chat just started).
+    /// An item to show now (a chat just started; a container's log).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<ItemRef>,
+    /// A command to run in a new tab (a shell in a container): UnifyTerm asks first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<TabOpen>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -404,6 +411,176 @@ pub struct ActionDone {
 pub struct ItemRef {
     pub view: String,
     pub item: String,
+}
+
+/// A command to run in a new tab, shown in full in the question asked before it runs.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TabOpen {
+    /// After the plugin's name in the tab's title.
+    #[serde(default)]
+    pub title: String,
+    /// The program and its arguments; empty (or none given): no tab, the rest of the answer kept.
+    #[serde(default)]
+    pub command: Vec<String>,
+}
+
+/// `rows/list`'s answer: a page of a table.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RowsList {
+    pub rows: Vec<Row>,
+    /// There is more: pass this as `cursor` for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// A row of a table: its cells by column id, read as the column's kind says.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub id: String,
+    #[serde(default)]
+    pub cells: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<RowTone>,
+}
+
+/// How a whole row is marked: faint (stopped, done), or its first cell in one of the theme's colors.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum RowTone {
+    Faint,
+    Color(Color),
+}
+
+impl From<String> for RowTone {
+    fn from(name: String) -> Self {
+        if name == "faint" {
+            return Self::Faint;
+        }
+        Self::Color(serde_json::from_value(serde_json::Value::String(name)).unwrap_or(Color::Unknown))
+    }
+}
+
+impl From<RowTone> for String {
+    fn from(tone: RowTone) -> Self {
+        match tone {
+            RowTone::Faint => "faint".to_owned(),
+            RowTone::Color(color) => {
+                serde_json::to_value(color).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// `row/get`: one row of a table, shown beside it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RowGetParams {
+    pub view: String,
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RowDetails {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub fields: Vec<DetailField>,
+    /// Plain text, shown as it is in a fixed-width font (`kubectl describe`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailField {
+    pub label: String,
+    pub value: String,
+}
+
+/// `log/open`: a log view's stream begins (again).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogOpenParams {
+    pub view: String,
+    /// What it is the log of (a table's row, through an action's `open`); none: the plugin's own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// The time of the last line already shown: the lines after it, none twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Millis>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogOpened {
+    /// What its `log/lines` and `log/ended` name.
+    pub stream: String,
+    #[serde(default)]
+    pub title: String,
+    /// Its sources, when there are several: each line names one.
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+/// `log/close`: the stream is no longer shown.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogCloseParams {
+    pub stream: String,
+}
+
+/// The most lines one `log/lines` may bring: more are let go (and said in the log).
+pub const LOG_LINES_MOST: usize = 1000;
+
+/// `log/lines`: lines of an open stream, oldest first.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLines {
+    pub stream: String,
+    pub lines: Vec<LogLine>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    #[serde(default)]
+    pub time: Millis,
+    /// Plain text; its ANSI colors are drawn in the theme's, every other control sequence left out.
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    /// Which of the stream's sources it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// How much a log line matters.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    /// One this version does not know: shown, as no level.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `log/ended`: the stream has ended (the container stopped), and why.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEnded {
+    pub stream: String,
+    #[serde(default)]
+    pub why: String,
 }
 
 /// `badge`: the number by the plugin in the row of tabs.
@@ -607,6 +784,43 @@ mod tests {
         let form = run.form.expect("its form");
         assert_eq!(form["title"], FormValue::Text("Review".into()));
         assert_eq!(form["people"], FormValue::Many(vec!["lin@example.com".into(), "ops@example.com".into()]));
+    }
+
+    #[test]
+    fn a_table_s_rows_and_a_log_s_lines_read_as_the_plugin_writes_them() {
+        let page: RowsList = serde_json::from_str(
+            r#"{"rows":[
+                {"id":"p1","cells":{"name":"api-7f9c","restarts":2,"status":{"text":"Running","color":"green"}}},
+                {"id":"p2","cells":{},"tone":"red"},{"id":"p3","tone":"faint"},{"id":"p4","tone":"chartreuse"}],
+               "next":"page-2"}"#,
+        )
+        .expect("rows");
+        assert_eq!(page.rows[0].cells["restarts"], serde_json::json!(2));
+        let tones: Vec<Option<RowTone>> = page.rows.iter().map(|row| row.tone).collect();
+        assert_eq!(
+            tones,
+            [None, Some(RowTone::Color(Color::Red)), Some(RowTone::Faint), Some(RowTone::Color(Color::Unknown))],
+            "a color it does not know is read, and drawn as none"
+        );
+        assert_eq!(serde_json::to_value(&page.rows[1]).expect("written")["tone"], "red", "written back as it came");
+        assert_eq!(serde_json::to_value(&page.rows[2]).expect("written")["tone"], "faint");
+        let lines: LogLines = serde_json::from_str(
+            r#"{"stream":"s1","lines":[{"time":5,"text":"up","level":"info","source":"api-1"},
+                {"text":"no time, no level"},{"time":6,"text":"odd","level":"notice"}]}"#,
+        )
+        .expect("lines");
+        let levels: Vec<Option<Level>> = lines.lines.iter().map(|line| line.level).collect();
+        assert_eq!(levels, [Some(Level::Info), None, Some(Level::Unknown)]);
+        assert_eq!((lines.lines[1].time, lines.lines[0].source.as_deref()), (0, Some("api-1")));
+        let done: ActionDone =
+            serde_json::from_str(r#"{"tab":{"title":"sh","command":["kubectl","exec","-it","p1","--","sh"]}}"#)
+                .expect("a tab");
+        assert_eq!(done.tab.expect("its tab").command.len(), 6);
+        let run = ActionRunParams { items: Some(vec!["p1".into(), "p2".into()]), ..ActionRunParams::default() };
+        assert_eq!(serde_json::to_value(&run).expect("written")["items"], serde_json::json!(["p1", "p2"]));
+        assert!(serde_json::to_value(ActionRunParams::default()).expect("written").get("items").is_none());
+        let opened: LogOpened = serde_json::from_str(r#"{"stream":"s1"}"#).expect("fewest fields");
+        assert!(opened.sources.is_empty() && opened.title.is_empty());
     }
 
     #[test]

@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use std::time::Instant;
+
 use gpui::{Context, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div, prelude::*, px};
-use unifyterm_plugin::manifest::Place;
+use unifyterm_plugin::manifest::{Column, Place, ViewKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
-use unifyterm_plugin::types::{Color, Item, ItemsListParams};
+use unifyterm_plugin::types::{Color, ItemsListParams, Millis, RowTone, Tag};
 
 use crate::inbox::keys::Key;
 use crate::inbox::look::{self, Colors};
@@ -34,6 +36,26 @@ pub(crate) enum SideEvent {
     Leave,
 }
 
+/// What a section is of: an inbox's items, or a table's rows (its columns, how often it is read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kind {
+    Items,
+    Table { columns: Vec<Column>, refresh: Option<u32> },
+}
+
+/// A row of a section: an item (its title, words, time, unread), or a table's row (its first
+/// cell, its first tag, how it is marked).
+#[derive(Debug, Clone, PartialEq)]
+struct Line {
+    id: String,
+    title: String,
+    subtitle: String,
+    time: Option<Millis>,
+    unread: bool,
+    tag: Option<Tag>,
+    tone: Option<RowTone>,
+}
+
 /// One view of one plugin, as the column shows it.
 struct Section {
     plugin: String,
@@ -42,15 +64,66 @@ struct Section {
     view: String,
     title: String,
     initials: bool,
-    items: Vec<Item>,
+    kind: Kind,
+    items: Vec<Line>,
     asks: Sender<Request>,
     asked: u64,
+    /// When it was last asked for: a table read again by itself is asked again after its wait.
+    asked_at: Option<Instant>,
 }
 
 impl Section {
     fn is(&self, plugin: &str, view: &str) -> bool {
         self.plugin == plugin && self.view == view
     }
+
+    /// Whether it is a table read again by itself whose wait is over at `now`.
+    fn due(&self, now: Instant) -> bool {
+        match &self.kind {
+            Kind::Table { refresh: Some(every), .. } => self
+                .asked_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(u64::from(*every))),
+            Kind::Table { refresh: None, .. } | Kind::Items => false,
+        }
+    }
+}
+
+/// What a row ends in: a table's row in its tag, an item in when it came.
+fn line_end(item: &Line, theme: &crate::theme::Theme) -> gpui::Div {
+    let colors = Colors::of(theme);
+    match (&item.tag, item.time) {
+        (Some(tag), _) => {
+            let color = crate::accent_of(tag.color, theme).unwrap_or(colors.muted);
+            div()
+                .flex_none()
+                .px(px(6.))
+                .rounded(px(4.))
+                .text_size(px(11.))
+                .bg(color.opacity(0.16))
+                .text_color(color)
+                .child(SharedString::from(tag.text.clone()))
+        }
+        (None, Some(time)) => {
+            div().flex_none().text_size(px(10.5)).text_color(colors.muted).child(SharedString::from(look::when(time)))
+        }
+        (None, None) => div(),
+    }
+}
+
+/// The column's rows of a table's rows: those marked with a color first.
+fn table_lines(rows: &[unifyterm_plugin::types::Row], columns: &[Column]) -> Vec<Line> {
+    crate::plugin_view::table::side_rows(rows, columns, unifyterm_history::now_ms())
+        .into_iter()
+        .map(|row| Line {
+            id: row.id,
+            title: row.first,
+            subtitle: String::new(),
+            time: None,
+            unread: false,
+            tag: row.tag,
+            tone: row.tone,
+        })
+        .collect()
 }
 
 /// The plugins' column.
@@ -81,11 +154,22 @@ impl PluginSide {
 
     /// The plugins as they are now: a section for each side view of each one running, a new one
     /// read; one whose plugin no longer runs goes.
-    pub(crate) fn use_plugins(&mut self, plugins: &Plugins, cx: &mut Context<'_, Self>) {
+    pub(crate) fn use_plugins(
+        &mut self,
+        plugins: &Plugins,
+        seen: crate::plugin_view::Seen,
+        cx: &mut Context<'_, Self>,
+    ) {
         let mut wanted: Vec<Section> = Vec::new();
         for one in plugins.shown().iter().filter(|one| one.state == State::Up) {
             let (Some(manifest), Some(asks)) = (&one.manifest, plugins.asker(&one.name)) else { continue };
-            for view in manifest.views.iter().filter(|view| view.place == Place::Side) {
+            // A log's lines are no rows: a log is shown in the plugin's whole view only.
+            for view in manifest.views.iter().filter(|view| view.place == Place::Side && view.kind != ViewKind::Log) {
+                let kind = if view.kind == ViewKind::Table {
+                    Kind::Table { columns: view.columns.clone(), refresh: view.refresh }
+                } else {
+                    Kind::Items
+                };
                 wanted.push(Section {
                     plugin: one.name.clone(),
                     mark: one.icon.clone(),
@@ -93,15 +177,26 @@ impl PluginSide {
                     view: view.id.clone(),
                     title: view.title.clone(),
                     initials: view.initials,
+                    kind,
                     items: Vec::new(),
                     asks: asks.clone(),
                     asked: 0,
+                    asked_at: None,
                 });
             }
         }
         let same = wanted.len() == self.sections.len()
             && wanted.iter().zip(&self.sections).all(|(want, section)| section.is(&want.plugin, &want.view));
         if same {
+            // A table read again by itself, its wait over: read now, while the column shows.
+            if seen == crate::plugin_view::Seen::No {
+                return;
+            }
+            let now = Instant::now();
+            let due: Vec<usize> = (0..self.sections.len()).filter(|at| self.sections[*at].due(now)).collect();
+            for at in due {
+                self.read(at, cx);
+            }
             return;
         }
         let mut old = std::mem::take(&mut self.sections);
@@ -127,10 +222,12 @@ impl PluginSide {
     fn read(&mut self, at: usize, cx: &mut Context<'_, Self>) {
         let Some(section) = self.sections.get_mut(at) else { return };
         section.asked += 1;
+        section.asked_at = Some(Instant::now());
         let (asked, plugin, view) = (section.asked, section.plugin.clone(), section.view.clone());
         let (reply, answer) = std::sync::mpsc::channel();
         let params = ItemsListParams { view: view.clone(), ..ItemsListParams::default() };
-        if section.asks.send(Request { ask: Ask::List(params), reply }).is_err() {
+        let ask = if matches!(section.kind, Kind::Table { .. }) { Ask::Rows(params) } else { Ask::List(params) };
+        if section.asks.send(Request { ask, reply }).is_err() {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -143,7 +240,25 @@ impl PluginSide {
                 let Some(section) = this.sections.iter_mut().find(|section| section.is(&plugin, &view)) else { return };
                 match got {
                     Ok(Answer::List(page)) if section.asked == asked => {
-                        section.items = page.items.into_iter().take(ROWS_MOST).collect();
+                        section.items = page
+                            .items
+                            .into_iter()
+                            .take(ROWS_MOST)
+                            .map(|item| Line {
+                                id: item.id,
+                                title: item.title,
+                                subtitle: item.subtitle,
+                                time: Some(item.time),
+                                unread: item.unread,
+                                tag: None,
+                                tone: None,
+                            })
+                            .collect();
+                    }
+                    Ok(Answer::Rows(page)) if section.asked == asked => {
+                        if let Kind::Table { columns, .. } = &section.kind {
+                            section.items = table_lines(&page.rows, columns).into_iter().take(ROWS_MOST).collect();
+                        }
                     }
                     Ok(_) => {}
                     Err(why) => log::info!("plugins.{plugin}: the side's {view}: {why}"),
@@ -235,6 +350,12 @@ impl PluginSide {
         let rows = section.items.iter().enumerate().map(|(index, item)| {
             let here = first + index;
             let circle = section.initials.then(|| look::circle_of(theme, &item.title, 24.));
+            let title_color = match item.tone {
+                Some(RowTone::Color(color)) => crate::accent_of(Some(color), theme).unwrap_or(colors.ink),
+                _ => colors.ink,
+            };
+            let faint = item.tone == Some(RowTone::Faint);
+            let end = line_end(item, theme);
             let title = div()
                 .flex()
                 .items_center()
@@ -244,6 +365,7 @@ impl PluginSide {
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(12.5))
+                        .text_color(title_color)
                         .child(SharedString::from(item.title.clone())),
                 )
                 .children(item.unread.then(|| div().flex_none().size(px(6.)).rounded_full().bg(colors.wrong)));
@@ -258,6 +380,7 @@ impl PluginSide {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .when(chosen == Some(here), |row| row.bg(colors.well))
+                .when(faint, |row| row.opacity(0.55))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.at = here;
                     if let Some(open) = this.open_of(here) {
@@ -265,22 +388,14 @@ impl PluginSide {
                     }
                 }))
                 .children(circle)
-                .child(
-                    div().flex_1().min_w_0().child(title).child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .text_color(colors.muted)
-                            .child(SharedString::from(item.subtitle.clone())),
-                    ),
-                )
-                .child(
+                .child(div().flex_1().min_w_0().child(title).children((!item.subtitle.is_empty()).then(|| {
                     div()
-                        .flex_none()
-                        .text_size(px(10.5))
+                        .truncate()
+                        .text_size(px(11.5))
                         .text_color(colors.muted)
-                        .child(SharedString::from(look::when(item.time))),
-                )
+                        .child(SharedString::from(item.subtitle.clone()))
+                })))
+                .child(end)
         });
         div().flex().flex_col().pb_1().child(head).children(rows).into_any_element()
     }
