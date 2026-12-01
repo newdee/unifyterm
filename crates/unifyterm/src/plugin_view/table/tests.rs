@@ -265,3 +265,15 @@ fn a_refresh_reads_the_first_page_anew_and_keeps_the_pages_read_after_it() {
     one_page.read(RowsList { rows: vec![row("a", 0, 0, "x")], next: None }, Page::Again);
     assert_eq!(one_page.next, None, "no page read after the first: the first's answer says");
 }
+
+#[test]
+fn other_rows_drop_what_was_read_and_keep_the_sort_the_marks_and_the_counts() {
+    let mut table = table_of(vec![row("a", 1, 10, "running"), row("b", 2, 20, "exited")]);
+    table.sort = Some((1, Order::Down));
+    table.marked.insert("b".into());
+    (table.asked, table.next) = (4, Some("page-2".into()));
+    let other = table.other_rows();
+    assert!(other.rows.is_empty() && other.next.is_none() && other.details.is_none(), "nothing of the filter before");
+    assert_eq!((other.sort, other.asked), (Some((1, Order::Down)), 4), "the sort and the count stay");
+    assert!(other.marked.contains("b"), "marks stay until the rows come");
+}

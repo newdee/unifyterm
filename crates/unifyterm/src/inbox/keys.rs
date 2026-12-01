@@ -230,6 +230,8 @@ pub(crate) enum Step<Id, P> {
     File(usize, Use),
     /// The keys are on this file now: the card follows.
     FileAt(usize),
+    /// The keys' card scrolled by lines: down (more than 0) or up.
+    CardBy(i32),
     /// `y` on a confirmation.
     Confirmed(P),
     /// Any other key on a confirmation.
@@ -441,6 +443,10 @@ fn overlay_key<Id, P: Clone>(nav: &mut Nav<P>, key: &Key, facts: &Facts<'_, Id>)
         Overlay::Help => {
             if key.is("escape") || key.typed == Some('?') {
                 nav.overlay = None;
+            } else if key.is("down") || key.typed == Some('j') {
+                return Outcome::Do(Step::CardBy(1));
+            } else if key.is("up") || key.typed == Some('k') {
+                return Outcome::Do(Step::CardBy(-1));
             }
         }
         Overlay::Preview { cursor, .. } => {

@@ -9,10 +9,10 @@ use serde_json::Value;
 
 use crate::manifest::Manifest;
 use crate::types::{
-    ActionDone, ActionRunParams, Badge, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams,
-    ItemsList, ItemsListParams, Log, LogCloseParams, LogEnded, LogLines, LogOpenParams, LogOpened, Notify,
-    PeopleSuggestParams, PeopleSuggested, RowDetails, RowGetParams, RowsList, Status, Thread, ThreadGetParams,
-    ToolCallParams, ToolDone, ViewChanged,
+    ActionDone, ActionRunParams, Badge, ChartPoints, EventsList, EventsListParams, FileGetParams, FileGot,
+    InitializeParams, ItemsList, ItemsListParams, Log, LogCloseParams, LogEnded, LogLines, LogOpenParams, LogOpened,
+    Notify, PeopleSuggestParams, PeopleSuggested, RowDetails, RowGetParams, RowsList, SeriesList, SeriesListParams,
+    Status, Thread, ThreadGetParams, ToolCallParams, ToolDone, ViewChanged,
 };
 
 /// The longest line read: a plugin that sends more is not believed (and memory not spent on it).
@@ -116,6 +116,15 @@ impl Call for OpenLog {
     type Answer = LogOpened;
 }
 
+/// A chart's series.
+#[derive(Debug)]
+pub struct ListSeries;
+impl Call for ListSeries {
+    const METHOD: &'static str = "series/list";
+    type Params = SeriesListParams;
+    type Answer = SeriesList;
+}
+
 /// The stream is no longer shown: the plugin stops reading it.
 #[derive(Debug)]
 pub struct CloseLog;
@@ -173,6 +182,8 @@ pub enum Notice {
     LogLines(LogLines),
     /// A log stream ended.
     LogEnded(LogEnded),
+    /// New points of a chart's series.
+    ChartPoints(ChartPoints),
     /// A notification this version does not know: passed over.
     Unknown(String),
 }
@@ -189,6 +200,7 @@ impl Notice {
             "host/log" => Self::Log(serde_json::from_value(params).with_context(|| read("host/log"))?),
             "log/lines" => Self::LogLines(serde_json::from_value(params).with_context(|| read("log/lines"))?),
             "log/ended" => Self::LogEnded(serde_json::from_value(params).with_context(|| read("log/ended"))?),
+            "chart/points" => Self::ChartPoints(serde_json::from_value(params).with_context(|| read("chart/points"))?),
             other => Self::Unknown(other.to_owned()),
         })
     }
@@ -203,6 +215,7 @@ impl Notice {
             Self::Log(log) => notification("host/log", log),
             Self::LogLines(lines) => notification("log/lines", lines),
             Self::LogEnded(ended) => notification("log/ended", ended),
+            Self::ChartPoints(points) => notification("chart/points", points),
             Self::Unknown(method) => bail!("no notification of the method {method:?} to send"),
         }
     }
@@ -326,6 +339,10 @@ mod tests {
                 }],
             }),
             Notice::LogEnded(crate::types::LogEnded { stream: "s1".into(), why: "exit 137".into() }),
+            Notice::ChartPoints(crate::types::ChartPoints {
+                view: "cpu".into(),
+                series: vec![crate::types::SeriesPoints { id: "a".into(), points: vec![[1., 0.5]] }],
+            }),
         ];
         for notice in notices {
             let Incoming::Notification { method, params } = decode(&notice.line().expect("written")).expect("read")

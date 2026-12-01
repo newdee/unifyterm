@@ -494,6 +494,20 @@ pub(crate) enum Card<'a> {
     },
 }
 
+/// How far a line of the keys' card scrolls.
+const CARD_LINE: f32 = 40.;
+
+/// The card scrolled by `lines` (down, more than 0), within its top and its end.
+pub(crate) fn scroll_card(scroll: &gpui::ScrollHandle, lines: i32) {
+    let offset = scroll.offset();
+    let most = scroll.max_offset().height;
+    #[expect(clippy::cast_precision_loss, clippy::as_conversions, reason = "a line or two")]
+    let by = px(CARD_LINE * lines as f32);
+    // Offsets go below nought as the card scrolls down.
+    let y = (offset.y - by).clamp(-most, px(0.));
+    scroll.set_offset(gpui::point(offset.x, y));
+}
+
 /// A card over the inbox, the inbox dimmed under it; `scroll` keeps the file chosen in sight.
 pub(crate) fn card(theme: &Theme, window: f32, shown: &Card<'_>, scroll: &gpui::ScrollHandle) -> gpui::AnyElement {
     let colors = Colors::of(theme);

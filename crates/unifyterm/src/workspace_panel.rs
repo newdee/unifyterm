@@ -400,14 +400,15 @@ impl Workspace {
                 self.panel_shown = false;
                 match target {
                     Target::Mail => {
-                        if self.mail.shown {
-                            self.keys_to_shown(window, cx);
-                        } else {
+                        if !self.mail.shown {
                             self.toggle_mail(window, cx);
                         }
                     }
                     Target::Plugin { name, view } => self.open_plugin(&name, view.as_deref(), window, cx),
                 }
+                // The panel had the keys and goes: they go to what shows now, whether it was shown
+                // anew or showed already (another view of the plugin shown, the mail again).
+                self.keys_to_shown(window, cx);
             }
             Ask::Pin(name) => self.change_settings(
                 &format!("{name}: "),

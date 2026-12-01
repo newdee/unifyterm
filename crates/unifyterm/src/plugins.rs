@@ -16,7 +16,7 @@ use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::Manifest;
 use unifyterm_plugin::runtime::{self, Event, Request, Restart, Spec, Stop};
 use unifyterm_plugin::types::Color;
-use unifyterm_plugin::types::{InitializeParams, LOG_LINES_MOST, LogEnded, LogLines, Notify};
+use unifyterm_plugin::types::{ChartPoints, InitializeParams, LOG_LINES_MOST, LogEnded, LogLines, Notify};
 use unifyterm_plugin::wire::Notice;
 use unifyterm_secrets::Keeper;
 
@@ -165,15 +165,17 @@ pub(crate) struct Came {
     pub(crate) views_changed: Vec<Changed>,
     /// Addresses to open in the browser: a plugin asked, just after the person ran its action.
     pub(crate) opens: Vec<String>,
-    /// What the plugins said of their log streams, in order: the plugin, and what it said.
-    pub(crate) logs: Vec<(String, LogNotice)>,
+    /// What the plugins said to their open views (a log's lines, a chart's points), in order: the
+    /// plugin, and what it said.
+    pub(crate) logs: Vec<(String, ViewNotice)>,
 }
 
-/// What a plugin says of a log stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum LogNotice {
+/// What a plugin says to one of its open views: a log stream's lines or end, a chart's new points.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ViewNotice {
     Lines(LogLines),
     Ended(LogEnded),
+    Points(ChartPoints),
 }
 
 /// What a plugin's thread tells the window.
@@ -385,9 +387,10 @@ impl Plugins {
                             );
                             lines.lines.truncate(LOG_LINES_MOST);
                         }
-                        came.logs.push((name.clone(), LogNotice::Lines(lines)));
+                        came.logs.push((name.clone(), ViewNotice::Lines(lines)));
                     }
-                    Notice::LogEnded(ended) => came.logs.push((name.clone(), LogNotice::Ended(ended))),
+                    Notice::LogEnded(ended) => came.logs.push((name.clone(), ViewNotice::Ended(ended))),
+                    Notice::ChartPoints(points) => came.logs.push((name.clone(), ViewNotice::Points(points))),
                     Notice::Log(_) | Notice::Unknown(_) => {}
                 },
             }
@@ -608,18 +611,28 @@ mod tests {
         tell(Notice::LogLines(lines(2)));
         tell(Notice::LogLines(lines(LOG_LINES_MOST + 5)));
         tell(Notice::LogEnded(LogEnded { stream: "s1".into(), why: "exit 137".into() }));
+        tell(Notice::ChartPoints(ChartPoints {
+            view: "cpu".into(),
+            series: vec![unifyterm_plugin::types::SeriesPoints { id: "a".into(), points: vec![[1., 0.5]; 3] }],
+        }));
         let came = plugins.take(Instant::now());
         let told: Vec<(String, usize)> = came
             .logs
             .iter()
             .map(|(name, notice)| match notice {
-                LogNotice::Lines(lines) => (name.clone(), lines.lines.len()),
-                LogNotice::Ended(_) => (name.clone(), 0),
+                ViewNotice::Lines(lines) => (name.clone(), lines.lines.len()),
+                ViewNotice::Ended(_) => (name.clone(), 0),
+                ViewNotice::Points(points) => (name.clone(), 100 + points.series[0].points.len()),
             })
             .collect();
         assert_eq!(
             told,
-            [("docker".to_owned(), 2), ("docker".to_owned(), LOG_LINES_MOST), ("docker".to_owned(), 0)],
+            [
+                ("docker".to_owned(), 2),
+                ("docker".to_owned(), LOG_LINES_MOST),
+                ("docker".to_owned(), 0),
+                ("docker".to_owned(), 103)
+            ],
             "in order; the second cut to the most a message may bring"
         );
         assert!(!came.changed && came.note.is_none(), "a log changes no button");

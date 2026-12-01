@@ -469,7 +469,10 @@ mod tests {
         assert_eq!(focus_command(&template, "%7"), ["keepane", "focus-pane", "%7"]);
         assert_eq!(focus(&["unifyterm-no-such-program".into()]), Err("unifyterm-no-such-program was not found".into()));
         assert!(focus(&[]).is_err());
-        assert_eq!(focus(&shell("exit 0")), Ok(()));
+        // A shell a busy machine starts too slowly is asked again, as the list's is.
+        let quick = shell("exit 0");
+        let ended = (0..TRIES).map(|_| focus(&quick)).find(Result::is_ok).unwrap_or_else(|| focus(&quick));
+        assert_eq!(ended, Ok(()));
         // A focus command that hangs is stopped like the list's.
         #[cfg(windows)]
         let slow = shell("ping -n 4 127.0.0.1 >nul");

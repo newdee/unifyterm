@@ -71,7 +71,10 @@ fn everywhere_keys_say_what_is_to_be_done() {
         assert_eq!(take(&mut keys, &key("F"), &facts), Outcome::Do(Step::Filter(-1)));
         assert_eq!(take(&mut keys, &key("?"), &facts), Outcome::Done);
         assert_eq!(keys.overlay, Some(Overlay::Help));
-        assert_eq!(take(&mut keys, &key("j"), &facts), Outcome::Done, "the help takes every key");
+        assert_eq!(take(&mut keys, &key("j"), &facts), Outcome::Do(Step::CardBy(1)), "j scrolls the help");
+        assert_eq!(take(&mut keys, &key("up"), &facts), Outcome::Do(Step::CardBy(-1)), "up scrolls it back");
+        assert_eq!(take(&mut keys, &key("x"), &facts), Outcome::Done, "the help takes every other key");
+        assert_eq!(keys.overlay, Some(Overlay::Help), "scrolling leaves it open");
         take(&mut keys, &key("?"), &facts);
         assert_eq!(keys.overlay, None, "? again closes it");
     }

@@ -14,10 +14,11 @@ use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
     ItemsListParams, LogCloseParams, LogOpenParams, LogOpened, PeopleSuggestParams, PeopleSuggested, RowDetails,
-    RowGetParams, RowsList, Thread, ThreadGetParams,
+    RowGetParams, RowsList, SeriesList, SeriesListParams, Thread, ThreadGetParams,
 };
 use crate::wire::{
-    CloseLog, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, Notice, OpenLog, RunAction, SuggestPeople,
+    CloseLog, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, ListSeries, Notice, OpenLog, RunAction,
+    SuggestPeople,
 };
 
 /// The first wait after a plugin ends, and the longest.
@@ -118,6 +119,7 @@ pub enum Ask {
     Row(RowGetParams),
     LogOpen(LogOpenParams),
     LogClose(LogCloseParams),
+    Series(SeriesListParams),
 }
 
 /// The plugin's answer to an [`Ask`] of the same kind.
@@ -133,6 +135,7 @@ pub enum Answer {
     Row(RowDetails),
     LogOpened(LogOpened),
     LogClosed,
+    Series(SeriesList),
 }
 
 /// An [`Ask`], and where its answer goes: the answer, or why there is none.
@@ -233,6 +236,7 @@ fn ask(client: &mut Client, ask: Ask, within: Duration) -> anyhow::Result<Answer
         Ask::Rows(params) => Answer::Rows(client.call_waiting::<ListRows>(&params, within)?),
         Ask::Row(params) => Answer::Row(client.call_waiting::<GetRow>(&params, within)?),
         Ask::LogOpen(params) => Answer::LogOpened(client.call_waiting::<OpenLog>(&params, within)?),
+        Ask::Series(params) => Answer::Series(client.call_waiting::<ListSeries>(&params, within)?),
         Ask::LogClose(params) => {
             client.call_waiting::<CloseLog>(&params, within)?;
             Answer::LogClosed

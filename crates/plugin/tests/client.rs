@@ -8,7 +8,9 @@ use unifyterm_plugin::types::{
     ActionRunParams, Compose, FileGetParams, ItemsListParams, LogCloseParams, LogOpenParams, RowGetParams,
     ThreadGetParams,
 };
-use unifyterm_plugin::wire::{CloseLog, GetFile, GetRow, GetThread, ListItems, ListRows, Notice, OpenLog, RunAction};
+use unifyterm_plugin::wire::{
+    CloseLog, GetFile, GetRow, GetThread, ListItems, ListRows, ListSeries, Notice, OpenLog, RunAction,
+};
 
 mod common;
 
@@ -212,10 +214,14 @@ fn containers(data: &std::path::Path) -> Client {
 
 #[test]
 fn a_table_s_rows_are_listed_filtered_and_one_s_details_given() {
+    use unifyterm_plugin::manifest::ViewKind;
     let data = tempfile::tempdir().expect("a folder");
     let mut client = containers(data.path());
     let kinds: Vec<_> = client.manifest.views.iter().map(|view| view.kind).collect();
-    assert_eq!(kinds, [unifyterm_plugin::manifest::ViewKind::Table, unifyterm_plugin::manifest::ViewKind::Log]);
+    assert_eq!(
+        kinds,
+        [ViewKind::Table, ViewKind::Log, ViewKind::Chart, ViewKind::Chart, ViewKind::Chart, ViewKind::Chart]
+    );
     assert_eq!(client.manifest.views[0].columns.len(), 6);
     let page = |client: &mut Client, filter: Option<&str>| {
         let params =
@@ -303,4 +309,51 @@ fn a_table_s_actions_open_its_log_act_on_the_rows_marked_and_ask_for_a_tab() {
     let marked = client.manifest.actions.iter().filter(|action| action.many).count();
     assert_eq!(marked, 2, "restart and remove act on many");
     assert!(client.manifest.actions.iter().all(|action| !action.many || action.confirm.is_some()), "and ask first");
+}
+
+#[test]
+fn a_chart_s_series_come_for_its_range_and_its_item_and_new_points_follow_once_it_is_read() {
+    use unifyterm_plugin::types::SeriesListParams;
+    let data = tempfile::tempdir().expect("a folder");
+    let mut client = containers(data.path());
+    let now = 1_800_000_000_000_i64;
+    let ask = |client: &mut Client, view: &str, item: Option<&str>, hours: i64| {
+        let params = SeriesListParams {
+            view: view.into(),
+            item: item.map(str::to_owned),
+            from: Some(now - hours * 3_600_000),
+            to: Some(now),
+            ..SeriesListParams::default()
+        };
+        client.call::<ListSeries>(&params).expect("series")
+    };
+    let six_hours = ask(&mut client, "cpu", None, 6);
+    assert_eq!(six_hours.series.len(), 4, "the running containers: three api and postgres");
+    assert!(six_hours.series[0].points.len() > 2000, "more than drawn: {}", six_hours.series[0].points.len());
+    assert!(six_hours.series[0].points.iter().all(|point| (0. ..=1.).contains(&point[1])), "shares");
+    assert_eq!(six_hours.marks.len(), 2);
+    let one = ask(&mut client, "cpu", Some("c9d0"), 1);
+    assert_eq!(
+        one.series.iter().map(|series| series.title.as_str()).collect::<Vec<_>>(),
+        ["shop-worker-1"],
+        "its item's"
+    );
+    let mut came = Vec::new();
+    for _ in 0..20 {
+        for notice in client.notices(Duration::from_millis(250)) {
+            if let Notice::ChartPoints(points) = notice {
+                came.push(points);
+            }
+        }
+        if !came.is_empty() {
+            break;
+        }
+    }
+    let points = came.first().expect("new points once the chart was read");
+    assert_eq!(points.view, "cpu");
+    assert!(points.series.iter().all(|series| series.points.len() == 1));
+    let bars = ask(&mut client, "requests", None, 1);
+    assert_eq!((bars.categories.len(), bars.series.len()), (5, 3));
+    let scatter = ask(&mut client, "latency", None, 1);
+    assert!(scatter.series[1].points.iter().all(|point| point[1] > 120.), "the slow ones apart");
 }

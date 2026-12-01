@@ -861,6 +861,11 @@ impl Workspace {
                     let side_seen = if this.side_shown { plugin_view::Seen::Yes } else { plugin_view::Seen::No };
                     this.side.update(cx, |side, cx| {
                         side.use_plugins(plugins, side_seen, cx);
+                        for (plugin, notice) in &came.logs {
+                            if let plugins::ViewNotice::Points(points) = notice {
+                                side.chart_points(plugin, points, cx);
+                            }
+                        }
                         for changed in &came.views_changed {
                             side.view_changed(&changed.plugin, &changed.view, cx);
                         }
@@ -974,7 +979,10 @@ impl Workspace {
                 }
                 if let Some(one) = &self.plugin_view {
                     let (view, item) = (view.clone(), item.clone());
-                    one.view.update(cx, |shown, cx| shown.open_at(&view, item, cx));
+                    one.view.update(cx, |shown, cx| match item {
+                        Some(item) => shown.open_at(&view, item, cx),
+                        None => shown.open_view(&view, cx),
+                    });
                     window.focus(&one.view.read(cx).focus);
                 }
             }
@@ -1031,7 +1039,7 @@ impl Workspace {
     fn tell_plugin_view(
         &mut self,
         changed: &[plugins::Changed],
-        logs: &[(String, plugins::LogNotice)],
+        logs: &[(String, plugins::ViewNotice)],
         cx: &mut Context<'_, Self>,
     ) {
         let Some(one) = &self.plugin_view else { return };

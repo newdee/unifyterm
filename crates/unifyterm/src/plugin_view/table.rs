@@ -148,6 +148,13 @@ impl Table {
         Self { asked: self.asked, details_asked: self.details_asked, ..Self::default() }
     }
 
+    /// The same table, other rows coming (another filter): what was read goes at once, so that the
+    /// rows of the filter before never show under this one; the sort, the cursor's row, the marks
+    /// (let go as the rows come, those not among them) and the counts stay.
+    pub(crate) fn other_rows(&self) -> Self {
+        Self { rows: Vec::new(), next: None, details: None, first_page: 0, ..self.clone() }
+    }
+
     /// The rows shown, as places among the rows read: those with `query` in a cell (case aside),
     /// in the order of the sort (the plugin's when none, or between rows equal by it).
     pub(crate) fn shown(&self, columns: &[Column], query: &str, now_ms: i64) -> Vec<usize> {

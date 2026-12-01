@@ -11,6 +11,7 @@
 //! over the view ([`form`]).
 
 mod agenda;
+pub(crate) mod chart;
 mod form;
 mod log;
 pub(crate) mod table;
@@ -31,7 +32,7 @@ use unifyterm_plugin::manifest::{Action, Manifest, Scope, View, ViewKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{
     ActionRunParams, Compose, EventsListParams, FileGetParams, Item, ItemsListParams, Level, LogCloseParams,
-    LogOpenParams, RowGetParams, TabOpen, Thread, ThreadGetParams, Waiting,
+    LogOpenParams, RowGetParams, SeriesListParams, TabOpen, Thread, ThreadGetParams, Waiting,
 };
 
 use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Side, Step, Use, Zone};
@@ -160,6 +161,9 @@ pub(crate) struct PluginView {
     log: log::Log,
     log_rows: Vec<u64>,
     log_list: ListState,
+    /// The chart, when the view shown is one, and its values' scroll.
+    chart: chart::Chart,
+    chart_scroll: ScrollHandle,
     /// The place after the last of the log's lines in sight (as the list last said, scrolled).
     log_seen_end: usize,
     seen: Seen,
@@ -211,6 +215,8 @@ impl PluginView {
             log: log::Log::default(),
             log_rows: Vec::new(),
             log_list: Self::log_list(cx),
+            chart: chart::Chart::default(),
+            chart_scroll: ScrollHandle::new(),
             log_seen_end: 0,
             seen: Seen::No,
             beside: 0.,
@@ -314,6 +320,8 @@ impl PluginView {
         self.nav.zone = Zone::List;
         if self.is_log() {
             self.log_of(Some(item), cx);
+        } else if self.is_chart() {
+            self.chart_of(Some(item), cx);
         } else {
             self.read_list(cx);
             self.choose(item, cx);
@@ -416,6 +424,9 @@ impl PluginView {
         if self.is_log() {
             return self.open_log(cx);
         }
+        if self.is_chart() {
+            return self.read_series(cx);
+        }
         let Some(view) = self.current_view() else { return };
         let params = ItemsListParams {
             view: view.id.clone(),
@@ -444,6 +455,96 @@ impl PluginView {
         self.current_view().is_some_and(|view| view.kind == ViewKind::Log)
     }
 
+    /// The chart the view shown draws, when it is a chart.
+    fn chart_spec(&self) -> Option<&unifyterm_plugin::manifest::Chart> {
+        self.current_view().filter(|view| view.kind == ViewKind::Chart).and_then(|view| view.chart.as_ref())
+    }
+
+    fn is_chart(&self) -> bool {
+        self.chart_spec().is_some()
+    }
+
+    /// The chart's series shown, and the x places the cursor goes through.
+    fn chart_now(&self) -> (Vec<usize>, Vec<f64>) {
+        let Some(spec) = self.chart_spec() else { return (Vec::new(), Vec::new()) };
+        let shown = self.chart.shown(&self.query());
+        let places = self.chart.places(spec.x.kind, &shown);
+        (shown, places)
+    }
+
+    /// The x a time chart's range begins at now (none: no range chosen).
+    fn chart_since(&self) -> Option<f64> {
+        let spec = self.chart_spec()?;
+        if spec.x.kind != unifyterm_plugin::manifest::XKind::Time {
+            return None;
+        }
+        let range = unifyterm_plugin::manifest::range_of(spec.ranges.get(self.chart.range)?)?;
+        let since = unifyterm_history::now_ms().saturating_sub(i64::try_from(range.as_millis()).unwrap_or(i64::MAX));
+        Some(chart::from_millis(since))
+    }
+
+    /// Asks for the chart's series: of its filter, what it is of, and the range chosen.
+    fn read_series(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view() else { return };
+        let since = self.chart_since();
+        let params = SeriesListParams {
+            view: view.id.clone(),
+            filter: view.filters.get(self.filter).cloned(),
+            item: self.chart.item.clone(),
+            from: since.map(chart::millis),
+            to: since.map(|_| unifyterm_history::now_ms()),
+        };
+        self.chart.asked += 1;
+        self.chart.asked_at = Some(std::time::Instant::now());
+        let asked = self.chart.asked;
+        self.ask(Ask::Series(params), cx, move |this, got, _| match got {
+            _ if asked != this.chart.asked => {}
+            Ok(Answer::Series(list)) => this.chart.read(list),
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// The chart of `item` shown (an action's `open`, the side column): read anew.
+    fn chart_of(&mut self, item: Option<String>, cx: &mut Context<'_, Self>) {
+        self.chart = self.chart.other_series(item);
+        self.read_series(cx);
+    }
+
+    /// A key on the chart: the cursor, a series shown or hidden, the range, the table, a copy, Tab,
+    /// or one of the plugin's keys; whether it was one.
+    fn chart_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        let Some(spec) = self.chart_spec().cloned() else { return false };
+        let Some(asked) = chart::asked_of(key) else {
+            if key.name == "tab" {
+                self.nav.zone = Zone::Side;
+                return true;
+            }
+            return !host_takes(key) && self.action_key(Zone::List, key, cx);
+        };
+        let (shown, places) = self.chart_now();
+        let listed: Vec<usize> = (0..self.chart.series.len()).collect();
+        let range_was = self.chart.range;
+        self.chart.take(asked, &places, &listed, spec.ranges.len());
+        match asked {
+            chart::Asked::Range(_) if self.chart.range != range_was => {
+                let range = spec.ranges.get(self.chart.range).cloned().unwrap_or_default();
+                self.note = Some((format!("the last {range}"), Tone::Fine));
+                self.read_series(cx);
+            }
+            chart::Asked::Copy => {
+                if let Some(x) = self.chart.at(&places).and_then(|at| places.get(at)) {
+                    let text =
+                        chart::copied(&self.chart, &shown, *x, (spec.x.kind, spec.y.kind), chart::least_step(&places));
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.note = Some(("copied the values at the cursor".into(), Tone::Fine));
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// What is searched for now (nothing: "").
     fn query(&self) -> String {
         self.nav.searching.clone().unwrap_or_default()
@@ -469,6 +570,7 @@ impl PluginView {
         // are let go.
         self.table = self.table.fresh();
         self.log = self.log.fresh();
+        self.chart = self.chart.fresh();
         self.log_rows.clear();
         self.log_list.reset(0);
         self.keep_writing_if_it_stays();
@@ -486,6 +588,17 @@ impl PluginView {
             self.sync_log();
             self.open_log(cx);
         } else {
+            // What was read was of the filter before: it goes before the new is asked for, so that
+            // it never shows under the new filter (for good, when the plugin does not answer).
+            if self.is_table() {
+                self.table = self.table.other_rows();
+            } else if self.is_chart() {
+                self.chart = self.chart.other_series(self.chart.item.clone());
+            } else if self.is_agenda() {
+                self.agenda.events.clear();
+            } else {
+                self.items.clear();
+            }
             self.read_list(cx);
         }
     }
@@ -576,6 +689,8 @@ impl PluginView {
                     self.open_log(cx);
                 } else if self.is_table() {
                     self.read_rows(table::Page::First, cx);
+                } else if self.is_chart() {
+                    self.read_series(cx);
                 }
             }
             (Seen::Yes, Seen::No) => self.close_log(cx),
@@ -583,6 +698,9 @@ impl PluginView {
                 let refresh = self.current_view().and_then(|view| view.refresh);
                 if seen == Seen::Yes && self.is_table() && self.table.due(refresh, std::time::Instant::now()) {
                     self.read_rows(table::Page::Again, cx);
+                }
+                if seen == Seen::Yes && self.is_chart() && self.chart.due(refresh, std::time::Instant::now()) {
+                    self.read_series(cx);
                 }
             }
         }
@@ -657,9 +775,9 @@ impl PluginView {
     }
 
     /// What the plugin said of a log stream: lines of the open one kept, its end said.
-    pub(crate) fn log_notice(&mut self, notice: &crate::plugins::LogNotice, cx: &mut Context<'_, Self>) {
+    pub(crate) fn log_notice(&mut self, notice: &crate::plugins::ViewNotice, cx: &mut Context<'_, Self>) {
         match notice {
-            crate::plugins::LogNotice::Lines(lines) if self.log.is_open(&lines.stream) => {
+            crate::plugins::ViewNotice::Lines(lines) if self.log.is_open(&lines.stream) => {
                 self.log.push(lines.lines.clone());
                 if self.log.follow == log::Follow::On {
                     self.sync_log();
@@ -676,12 +794,20 @@ impl PluginView {
                 cx.notify();
             }
             // Lines while the answer to the open is awaited: kept for it (a few messages at most).
-            crate::plugins::LogNotice::Lines(lines) if matches!(self.log.stream, log::Stream::Opening(_)) => {
+            crate::plugins::ViewNotice::Lines(lines) if matches!(self.log.stream, log::Stream::Opening(_)) => {
                 if self.log.early.len() < log::EARLY_MOST {
                     self.log.early.push(lines.clone());
                 }
             }
-            crate::plugins::LogNotice::Ended(ended) if self.log.is_open(&ended.stream) => {
+            // New points of the chart shown: after its series; those before its range go.
+            crate::plugins::ViewNotice::Points(points)
+                if self.is_chart() && self.current_view().is_some_and(|view| view.id == points.view) =>
+            {
+                let since = self.chart_since();
+                self.chart.push(&points.series, since);
+                cx.notify();
+            }
+            crate::plugins::ViewNotice::Ended(ended) if self.log.is_open(&ended.stream) => {
                 self.log.stream =
                     log::Stream::Ended(if ended.why.is_empty() { "it ended".into() } else { ended.why.clone() });
                 cx.notify();
@@ -810,6 +936,18 @@ impl PluginView {
         }
         if self.is_log() {
             return self.log.item.clone();
+        }
+        if let Some(spec) = self.chart_spec() {
+            // The place at the cursor: a category's name, a moment in milliseconds, a number.
+            let (_, places) = self.chart_now();
+            let x = self.chart.at(&places).and_then(|at| places.get(at)).copied()?;
+            return Some(match spec.x.kind {
+                unifyterm_plugin::manifest::XKind::Category => {
+                    chart::x_text(spec.x.kind, x, &self.chart.categories, f64::INFINITY)
+                }
+                unifyterm_plugin::manifest::XKind::Time => chart::millis(x).to_string(),
+                unifyterm_plugin::manifest::XKind::Number | unifyterm_plugin::manifest::XKind::Unknown => x.to_string(),
+            });
         }
         self.chosen.clone().filter(|id| self.items.iter().any(|item| item.id == *id))
     }
@@ -1000,7 +1138,11 @@ impl PluginView {
         }
         // A table's rows and a log's lines have keys of their own too.
         let own_keys = self.nav.overlay.is_none() && self.nav.zone != Zone::Side && self.nav.mode == Mode::Normal;
-        if own_keys && ((self.is_table() && self.table_key(&key, cx)) || (self.is_log() && self.log_key(&key, cx))) {
+        if own_keys
+            && ((self.is_table() && self.table_key(&key, cx))
+                || (self.is_log() && self.log_key(&key, cx))
+                || (self.is_chart() && self.chart_key(&key, cx)))
+        {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1026,8 +1168,8 @@ impl PluginView {
             Outcome::Done => true,
             Outcome::Do(step) => self.run_step(step, window, cx),
         };
-        // A calendar, a table and a log have two zones: the views, and what the view shows.
-        if (self.is_agenda() || self.is_table() || self.is_log())
+        // A calendar, a table, a log and a chart have two zones: the views, and what the view shows.
+        if (self.is_agenda() || self.is_table() || self.is_log() || self.is_chart())
             && matches!(self.nav.zone, Zone::Conversation | Zone::Compose)
         {
             self.nav.zone = Zone::List;
@@ -1047,6 +1189,8 @@ impl PluginView {
         match step {
             Step::Leave => cx.emit(PluginEvent::Leave),
             Step::Searched if self.is_log() => self.sync_log(),
+            // A chart's search picks among its series: nothing to read again.
+            Step::Searched if self.is_chart() => {}
             Step::Searched => self.read_list(cx),
             Step::Choose(id) => self.choose(id, cx),
             Step::Open(id) => {
@@ -1085,6 +1229,7 @@ impl PluginView {
             Step::NoFiles => self.note = Some(("this message has no files".into(), Tone::Fine)),
             Step::File(index, then) => self.file(index, then, cx),
             Step::FileAt(at) => self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 }),
+            Step::CardBy(lines) => look::scroll_card(&self.overlay_scroll, lines),
             Step::Confirmed(Pending::Run(run)) => self.run_action(run, cx),
             // A "y" pressed as the question came up was meant for something else: nothing runs.
             // A "y" handled before the question could be seen a while (pressed as it came up, or
@@ -1388,6 +1533,13 @@ impl PluginView {
                     }
                     return;
                 }
+                if self.is_chart() {
+                    match open {
+                        Some((_, item)) => self.chart_of(Some(item), cx),
+                        None => self.read_series(cx),
+                    }
+                    return;
+                }
                 self.read_list(cx);
                 match open {
                     Some((_, item)) => self.choose(item, cx),
@@ -1555,13 +1707,16 @@ fn host_takes(key: &Key) -> bool {
 }
 
 /// Whether `key` of a plugin's action is not given in a view of `kind`: UnifyTerm's, or the
-/// table's or the log's own.
+/// table's, the log's or the chart's own.
 fn key_taken(kind: ViewKind, key: &str) -> bool {
     let mut chars = key.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return false };
     let own: &[char] = match kind {
         ViewKind::Table => &['j', 'k', 'g', 'G', 's', 'S', ' '],
         ViewKind::Log => &[' ', 'G', 'g', 'n', 'N', 'f', 'v', 't', 'w', 'y', 'o', 'j', 'k'],
+        ViewKind::Chart => {
+            &['h', 'l', 'H', 'L', 'g', 'G', 't', 'y', '-', '+', '=', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+        }
         ViewKind::Inbox | ViewKind::Agenda | ViewKind::Unknown => return false,
     };
     own.contains(&c) || matches!(c, 'q' | '/' | '?' | 'f' | 'F' | 'h' | '1'..='4')
@@ -1878,6 +2033,177 @@ impl PluginView {
         let font = self.settings.config.font.family.clone();
         let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font));
         div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(main).children(details)
+    }
+
+    /// The chart's series at the side: each its color, its title, its value at the cursor, its key;
+    /// a click shows or hides it.
+    fn chart_series_rows(
+        &self,
+        spec: &unifyterm_plugin::manifest::Chart,
+        x_now: Option<f64>,
+        mono: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<gpui::Stateful<gpui::Div>> {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let entity = cx.entity().downgrade();
+        self.chart
+            .series
+            .iter()
+            .enumerate()
+            .map(|(place, series)| {
+                let hidden = self.chart.hidden.contains(&series.id);
+                let value = x_now
+                    .and_then(|x| chart::value_at(series, x))
+                    .map_or_else(String::new, |value| chart::value_text(spec.y.kind, value));
+                let entity = entity.clone();
+                div()
+                    .id(("chart-series", place))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mx_2()
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .when(hidden, |row| row.opacity(0.4))
+                    .on_click(move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            let listed: Vec<usize> = (0..this.chart.series.len()).collect();
+                            this.chart.take(chart::Asked::Toggle(place), &[], &listed, 0);
+                            cx.notify();
+                        });
+                    })
+                    .child(div().flex_none().size(px(10.)).rounded(px(3.)).bg(chart::color_of(
+                        &self.chart,
+                        place,
+                        theme,
+                    )))
+                    .child(div().flex_1().truncate().child(SharedString::from(series.title.clone())))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(SharedString::from(mono.to_owned()))
+                            .text_color(colors.muted)
+                            .child(SharedString::from(value)),
+                    )
+                    .children((place < 9).then(|| {
+                        div()
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .text_color(colors.muted)
+                            .child(SharedString::from((place + 1).to_string()))
+                    }))
+            })
+            .collect()
+    }
+
+    /// A chart's body: the side with the series under the views (each its color, its value at the
+    /// cursor, shown or hidden), then the chart: its head (the range, following or looking back),
+    /// the drawing or the values, and a line of counts.
+    fn chart_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let Some(spec) = self.chart_spec().cloned() else { return div().flex_1() };
+        let title = self.current_view().map(|view| view.title.clone()).unwrap_or_default();
+        let (shown, places) = self.chart_now();
+        let at = self.chart.at(&places);
+        let span = chart::span_of(&spec, &self.chart, &places, unifyterm_history::now_ms());
+        let bounds = chart::y_bounds(&self.chart, &shown, &places, &spec);
+        let mono = self.settings.config.font.family.clone();
+        let x_now = at.and_then(|at| places.get(at)).copied();
+        let series_rows = self.chart_series_rows(&spec, x_now, &mono, cx);
+        let side = self
+            .side_column(cx)
+            .child(div().px_3().pt_2().pb_1().text_size(px(11.)).text_color(colors.muted).child("SERIES"))
+            .children(series_rows);
+        let chip = |text: String, color: Hsla, on: bool| {
+            div()
+                .flex_none()
+                .px(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(color.opacity(0.5))
+                .when(on, |chip| chip.bg(colors.well))
+                .text_size(px(11.5))
+                .text_color(color)
+                .child(SharedString::from(text))
+        };
+        let live = (spec.x.kind == unifyterm_plugin::manifest::XKind::Time).then(|| {
+            if self.chart.cursor.is_none() {
+                chip("● newest".to_owned(), colors.fine, false)
+            } else {
+                chip("looking back · G newest".to_owned(), colors.waiting, false)
+            }
+        });
+        let ranges = spec.ranges.iter().enumerate().map(|(at, range)| {
+            let on = at == self.chart.range;
+            chip(range.clone(), if on { colors.ink } else { colors.muted }, on)
+        });
+        let of = self.chart.item.clone().map(|item| format!("of {item}")).unwrap_or_default();
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(colors.rule)
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)))
+            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(colors.muted).child(SharedString::from(of)))
+            .child(div().flex_1())
+            .children(live)
+            .children(ranges);
+        let drawing = chart::Drawing { spec: &spec, chart: &self.chart, shown: &shown, places: &places, span, bounds };
+        let middle = if self.chart.series.is_empty() {
+            div().flex_1().p_4().text_size(px(12.5)).text_color(colors.muted).child("No series yet.").into_any_element()
+        } else if self.chart.look == chart::Look::Table {
+            chart::values(theme, &drawing, at, &self.chart_scroll, &mono).into_any_element()
+        } else {
+            chart::plot(theme, &drawing, at, &mono).into_any_element()
+        };
+        let points: usize = shown.iter().map(|at| self.chart.series[*at].points.len()).sum();
+        let mut counts = format!("{} series · {points} points", shown.len());
+        if !self.chart.hidden.is_empty() {
+            let _ = write!(counts, " · {} hidden", self.chart.hidden.len());
+        }
+        if !self.chart.marks.is_empty() {
+            let _ = write!(counts, " · {} marks", self.chart.marks.len());
+        }
+        let note = self.note.as_ref().map(|(text, tone)| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(if *tone == Tone::Wrong { colors.wrong } else { colors.muted })
+                .child(SharedString::from(text.clone()))
+        });
+        let foot = div()
+            .flex()
+            .flex_none()
+            .gap_3()
+            .px_3()
+            .py(px(5.))
+            .border_t_1()
+            .border_color(colors.rule)
+            .text_size(px(12.))
+            .text_color(colors.muted)
+            .child(div().flex_none().child(SharedString::from(counts)))
+            .children(note);
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(self.zone_edge(Zone::List))
+            .child(head)
+            .child(middle)
+            .child(foot);
+        div().flex_1().min_w_0().min_h_0().flex().child(side).child(main)
     }
 
     /// A log's body: the side, then the stream: its head (what it is of, how it is), its lines, and
@@ -2344,6 +2670,7 @@ impl PluginView {
                 &[("j/k", "choose"), ("Enter", "open"), ("s", "save"), ("p", "preview"), ("Esc", "close")]
             }
             (Some(inbox::Overlay::Confirm { .. }), _, _) => &[("y", "yes"), ("any other", "no")],
+            (Some(inbox::Overlay::Help), _, _) => &[("j/k", "scroll"), ("Esc", "close")],
             (Some(_), _, _) => &[("Esc", "close")],
             (None, Mode::Visual, _) => &[("h/l w/b j/k", "select"), ("y", "copy"), ("Esc", "out")],
             (None, Mode::Insert, _) if self.nav.typing_search() => &[("Enter", "done"), ("Esc", "clear")],
@@ -2359,6 +2686,14 @@ impl PluginView {
                 ("Space", "mark"),
                 ("Enter", "details"),
                 ("f", "filter"),
+            ],
+            (None, Mode::Normal, Zone::List) if self.is_chart() => &[
+                ("h/l H/L", "cursor"),
+                ("1-9", "series"),
+                ("-/+", "range"),
+                ("G", "newest"),
+                ("t", "table"),
+                ("/", "series by name"),
             ],
             (None, Mode::Normal, Zone::List) if self.is_log() => &[
                 ("Space", "stop or follow"),
@@ -2446,6 +2781,20 @@ impl PluginView {
                     ("t, w", "times, wrapping"),
                     ("y", "copy the line"),
                     ("o", "open it again (it ended)"),
+                ],
+            ));
+        }
+        if self.views().iter().any(|view| view.kind == ViewKind::Chart) {
+            groups.push(group(
+                "[2] Chart",
+                &[
+                    ("h l, H L", "the cursor: one place, ten"),
+                    ("g G", "the first, the newest (following)"),
+                    ("1-9", "show or hide a series"),
+                    ("- +", "a shorter or longer time"),
+                    ("t", "the values as a table"),
+                    ("y", "copy the values at the cursor"),
+                    ("/", "the series by name"),
                 ],
             ));
         }
@@ -2541,6 +2890,7 @@ impl PluginView {
                     Zone::List if self.is_agenda() => "Calendar",
                     Zone::List if self.is_table() => "Table",
                     Zone::List if self.is_log() => "Log",
+                    Zone::List if self.is_chart() => "Chart",
                     Zone::List => "List",
                     Zone::Conversation => "Conversation",
                     Zone::Compose => "Writing",
@@ -2607,7 +2957,7 @@ impl gpui::EntityInputHandler for PluginView {
             self.nav.searching.get_or_insert_default().push_str(text);
             if self.is_log() {
                 self.sync_log();
-            } else {
+            } else if !self.is_chart() {
                 self.read_list(cx);
             }
         } else if self.nav.mode == Mode::Insert
@@ -2670,6 +3020,8 @@ impl Render for PluginView {
             self.table_body(cx)
         } else if self.is_log() {
             self.log_body(cx)
+        } else if self.is_chart() {
+            self.chart_body(cx)
         } else {
             div().flex_1().min_w_0().min_h_0().flex().child(self.list(cx)).child(self.conversation(cx))
         };

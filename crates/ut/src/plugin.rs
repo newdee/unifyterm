@@ -77,6 +77,28 @@ fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
     text
 }
 
+/// What a view says past its line: a chart's kind, axes, stacking and ranges; a table's columns.
+fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
+    let mut text = String::new();
+    if let (ViewKind::Chart, Some(chart)) = (view.kind, &view.chart) {
+        let ranges =
+            if chart.ranges.is_empty() { String::new() } else { format!("  ranges: {}", chart.ranges.join(", ")) };
+        let stacked = if chart.stacked { "  stacked" } else { "" };
+        let _ = writeln!(
+            text,
+            "  {:<12} {:?} of {:?} by {:?}{stacked}{ranges}",
+            "", chart.kind, chart.y.kind, chart.x.kind
+        );
+    }
+    if view.kind == ViewKind::Table {
+        let columns: Vec<&str> = view.columns.iter().map(|column| column.title.as_str()).collect();
+        let details = if view.details { "  details" } else { "" };
+        let refresh = view.refresh.map(|every| format!("  read each {every} s")).unwrap_or_default();
+        let _ = writeln!(text, "  {:<12} columns: {}{details}{refresh}", "", columns.join(", "));
+    }
+    text
+}
+
 /// What a look says, as `ut plugin check` prints it.
 pub(crate) fn describe(name: &str, looked: &Looked) -> String {
     let m = &looked.manifest;
@@ -107,17 +129,13 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             ViewKind::Agenda => "agenda",
             ViewKind::Table => "table",
             ViewKind::Log => "log",
+            ViewKind::Chart => "chart",
             ViewKind::Unknown => "?",
         };
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
         let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
         let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}", view.id, view.title);
-        if view.kind == ViewKind::Table {
-            let columns: Vec<&str> = view.columns.iter().map(|column| column.title.as_str()).collect();
-            let details = if view.details { "  details" } else { "" };
-            let refresh = view.refresh.map(|every| format!("  read each {every} s")).unwrap_or_default();
-            let _ = writeln!(text, "  {:<12} columns: {}{details}{refresh}", "", columns.join(", "));
-        }
+        text.push_str(&view_more(view));
     }
     text.push_str("\nactions\n");
     if m.actions.is_empty() {
@@ -842,6 +860,22 @@ mod tests {
         assert!(text.contains("logs         log    \"Logs\""), "{text}");
         assert!(text.contains("restart      r  on item  on every row marked  asks \"Restart them?\""), "{text}");
         assert!(text.contains("shell        e  on item\n"), "one row: nothing more said: {text}");
+    }
+
+    #[test]
+    fn check_says_what_a_chart_draws_and_its_ranges() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "cpu", "kind": "chart", "title": "CPU",
+             "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}, "ranges": ["15m", "1h"]}},
+            {"id": "memory", "kind": "chart", "title": "Memory",
+             "chart": {"type": "area", "stacked": true, "x": {"kind": "time"}, "y": {"kind": "bytes"}}},
+        ]))
+        .expect("views");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        assert!(text.contains("cpu          chart  \"CPU\""), "{text}");
+        assert!(text.contains("Line of Share by Time  ranges: 15m, 1h\n"), "{text}");
+        assert!(text.contains("Area of Bytes by Time  stacked\n"), "no ranges: none said: {text}");
     }
 
     #[test]

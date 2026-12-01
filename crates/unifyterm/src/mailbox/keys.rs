@@ -158,6 +158,7 @@ impl MailView {
             Step::File(index, then) => self.attachment(index, then, cx),
             // The card's first child is its title, the files after it: at the first, the title shows too.
             Step::FileAt(at) => self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 }),
+            Step::CardBy(lines) => look::scroll_card(&self.overlay_scroll, lines),
             Step::Confirmed(then) => match then {
                 Pending::SendCompose => self.send_compose(cx),
                 Pending::SendDraft => self.send_draft(cx),
@@ -438,6 +439,7 @@ impl MailView {
                     vec![("j/k", "choose"), ("Enter", "open"), ("s", "save"), ("p", "preview"), ("Esc", "close")]
                 }
                 Some(Overlay::Confirm { .. }) => vec![("y", "yes"), ("any other", "no")],
+                Some(Overlay::Help) => vec![("j/k", "scroll"), ("Esc", "close")],
                 _ => vec![("Esc", "close")],
             };
         }

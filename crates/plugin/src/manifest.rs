@@ -39,7 +39,7 @@ pub struct Manifest {
     pub tools: Vec<Tool>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub id: String,
@@ -70,6 +70,107 @@ pub struct View {
     /// [`REFRESH_MOST`]); none: when the plugin says it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh: Option<u32>,
+    /// A chart: what it draws and how its axes read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<Chart>,
+}
+
+/// What a chart view draws: its type, its axes, whether its series stack, the time ranges the
+/// person may choose between.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Chart {
+    #[serde(rename = "type")]
+    pub kind: ChartKind,
+    #[serde(default)]
+    pub x: XAxis,
+    #[serde(default)]
+    pub y: YAxis,
+    /// Each series on the ones before it (an area, a bar).
+    #[serde(default)]
+    pub stacked: bool,
+    /// The ranges of a time axis (`15m`, `1h`, `7d`), the first shown first; none: what the plugin gives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ChartKind {
+    Line,
+    Area,
+    Bar,
+    Scatter,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct XAxis {
+    #[serde(default)]
+    pub kind: XKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+}
+
+/// What a chart's x is.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum XKind {
+    /// A moment, milliseconds since 1970.
+    #[default]
+    Time,
+    Number,
+    /// A place among the answer's `categories`.
+    Category,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct YAxis {
+    #[serde(default)]
+    pub kind: YKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+}
+
+/// What a chart's y is, and so how its values are written.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum YKind {
+    #[default]
+    Number,
+    /// Bytes: KiB, MiB, GiB.
+    Bytes,
+    /// From 0 to 1: a percentage.
+    Share,
+    /// Milliseconds: ms, s, m.
+    Duration,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A time range as a chart's `ranges` write it (`15m`, `1h`, `6h`, `24h`, `7d`): a whole number
+/// and s, m, h or d. None: not one.
+#[must_use]
+pub fn range_of(text: &str) -> Option<std::time::Duration> {
+    let (number, unit) = text.split_at(text.len().checked_sub(1)?);
+    let number: u64 = number.parse().ok().filter(|number| *number > 0)?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs(number.checked_mul(seconds)?))
 }
 
 /// The shortest and the longest wait between two reads of a table that is read again by itself.
@@ -136,6 +237,8 @@ pub enum ViewKind {
     Table,
     /// Lines that keep coming: a container's, a pod's, several merged.
     Log,
+    /// Series drawn as lines, areas, bars or points.
+    Chart,
     #[serde(other)]
     Unknown,
 }
@@ -326,6 +429,7 @@ impl Manifest {
             let why = match view.kind {
                 ViewKind::Unknown => Some("its kind is not one this UnifyTerm draws".to_owned()),
                 ViewKind::Table => table_refusal(&view.columns),
+                ViewKind::Chart => chart_refusal(view.chart.as_ref()),
                 ViewKind::Inbox | ViewKind::Agenda | ViewKind::Log => None,
             };
             if let Some(why) = &why {
@@ -334,6 +438,15 @@ impl Manifest {
             why.is_none()
         });
         for view in &mut self.views {
+            if let Some(chart) = &mut view.chart {
+                chart.ranges.retain(|range| {
+                    let read = range_of(range).is_some();
+                    if !read {
+                        said.push(format!("view {:?}: its range {range:?} is not a number and s, m, h or d", view.id));
+                    }
+                    read
+                });
+            }
             if let Some(asked) = view.refresh {
                 let kept = asked.clamp(REFRESH_LEAST, REFRESH_MOST);
                 if kept != asked {
@@ -416,6 +529,20 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
         Some(Input::Unknown(why)) => Some(why.clone()),
         Some(Input::Form(form)) => form_refusal(form),
         Some(Input::Compose) | None => None,
+    }
+}
+
+/// Why a chart cannot be drawn, if it cannot: it says what it draws, of a type this version draws.
+fn chart_refusal(chart: Option<&Chart>) -> Option<String> {
+    match chart {
+        None => Some("a chart that says nothing of what it draws (give it chart)".into()),
+        Some(chart) if chart.kind == ChartKind::Unknown => {
+            Some("its chart is of a type this UnifyTerm does not draw".into())
+        }
+        Some(chart) if chart.x.kind == XKind::Unknown => {
+            Some("its chart's x is of a kind this UnifyTerm does not read".into())
+        }
+        Some(_) => None,
     }
 }
 
@@ -654,6 +781,56 @@ mod tests {
         assert!(!manifest.actions[0].many, "one row unless it says many");
         let written = serde_json::to_value(&manifest.views[1]).expect("written");
         assert!(written.get("columns").is_none() && written.get("refresh").is_none(), "a log has neither: {written}");
+    }
+
+    #[test]
+    fn a_chart_says_what_it_draws_and_its_ranges_that_cannot_be_read_are_left_out() {
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "cpu", "kind": "chart", "title": "CPU", "chart": {
+                "type": "line", "x": {"kind": "time"}, "y": {"kind": "share", "min": 0, "max": 1},
+                "ranges": ["15m", "1h", "an hour", "0m", "7d", "3w"]}},
+            {"id": "bars", "kind": "chart", "title": "Requests", "chart": {"type": "bar", "x": {"kind": "category"}, "stacked": true}},
+            {"id": "bare", "kind": "chart", "title": "Bare"},
+            {"id": "pie", "kind": "chart", "title": "Pie", "chart": {"type": "pie"}},
+            {"id": "odd-x", "kind": "chart", "title": "Odd", "chart": {"type": "line", "x": {"kind": "angle"}}},
+            {"id": "plain", "kind": "chart", "title": "Plain", "chart": {"type": "scatter"}}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        let ids: Vec<&str> = manifest.views.iter().map(|view| view.id.as_str()).collect();
+        assert_eq!(ids, ["cpu", "bars", "plain"], "{said:?}");
+        let cpu = manifest.views[0].chart.as_ref().expect("a chart");
+        assert_eq!(
+            (cpu.kind, cpu.x.kind, cpu.y.kind, cpu.y.max),
+            (ChartKind::Line, XKind::Time, YKind::Share, Some(1.))
+        );
+        assert_eq!(cpu.ranges, ["15m", "1h", "7d"], "those that read as a number and a unit");
+        assert!(manifest.views[1].chart.as_ref().is_some_and(|chart| chart.stacked && chart.x.kind == XKind::Category));
+        let plain = manifest.views[2].chart.as_ref().expect("a chart");
+        assert_eq!(
+            (plain.x.kind, plain.y.kind, plain.stacked),
+            (XKind::Time, YKind::Number, false),
+            "time and number unless said"
+        );
+        for (id, says) in [
+            ("cpu", "\"an hour\""),
+            ("cpu", "\"0m\""),
+            ("cpu", "\"3w\""),
+            ("bare", "give it chart"),
+            ("pie", "does not draw"),
+            ("odd-x", "does not read"),
+        ] {
+            assert!(
+                said.iter().any(|line| line.contains(&format!("{id:?}")) && line.contains(says)),
+                "{id} {says}: {said:?}"
+            );
+        }
+        assert_eq!(said.len(), 6, "{said:?}");
+        assert_eq!(range_of("15m"), Some(std::time::Duration::from_mins(15)));
+        assert_eq!(range_of("7d"), Some(std::time::Duration::from_hours(168)));
+        for bad in ["", "m", "1", "-1h", "1.5h", "0s", "99999999999999999999d"] {
+            assert_eq!(range_of(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

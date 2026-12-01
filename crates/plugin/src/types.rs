@@ -574,6 +574,75 @@ pub enum Level {
     Unknown,
 }
 
+/// `series/list`: a chart's series, between `from` and `to` when its x is time and it has ranges.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesListParams {
+    pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// What it is the chart of (a table's row, through an action's `open`); none: the plugin's own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Millis>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesList {
+    #[serde(default)]
+    pub series: Vec<Series>,
+    /// The names of the x places, when the chart's x is a category.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    /// Lines drawn at an x, with a word: a deploy, a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ChartMark>,
+}
+
+/// A series: its points as `[x, y]`, in the order of x.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Series {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    #[serde(default)]
+    pub points: Vec<[f64; 2]>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartMark {
+    pub x: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+}
+
+/// `chart/points`: new points of a chart's series, to go after the ones it has.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartPoints {
+    pub view: String,
+    #[serde(default)]
+    pub series: Vec<SeriesPoints>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesPoints {
+    pub id: String,
+    #[serde(default)]
+    pub points: Vec<[f64; 2]>,
+}
+
 /// `log/ended`: the stream has ended (the container stopped), and why.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -821,6 +890,32 @@ mod tests {
         assert!(serde_json::to_value(ActionRunParams::default()).expect("written").get("items").is_none());
         let opened: LogOpened = serde_json::from_str(r#"{"stream":"s1"}"#).expect("fewest fields");
         assert!(opened.sources.is_empty() && opened.title.is_empty());
+    }
+
+    #[test]
+    fn a_chart_s_series_and_its_new_points_read_as_the_plugin_writes_them() {
+        let list: SeriesList = serde_json::from_str(
+            r#"{"series":[{"id":"a","title":"api-1","color":"cyan","points":[[1,0.2],[2,0.25]]},{"id":"b"}],
+                "categories":["GET /cart"],"marks":[{"x":2,"text":"deploy"}]}"#,
+        )
+        .expect("series");
+        assert_eq!(list.series[0].points, [[1., 0.2], [2., 0.25]]);
+        assert!(list.series[1].points.is_empty() && list.series[1].title.is_empty(), "fewest fields");
+        assert_eq!((list.categories.len(), list.marks[0].text.as_str(), list.marks[0].color), (1, "deploy", None));
+        let empty: SeriesList = serde_json::from_str("{}").expect("nothing at all");
+        assert!(empty.series.is_empty());
+        let points: ChartPoints =
+            serde_json::from_str(r#"{"view":"cpu","series":[{"id":"a","points":[[3,0.3]]}]}"#).expect("points");
+        assert_eq!(points.series[0].points, [[3., 0.3]]);
+        assert!(
+            serde_json::from_str::<SeriesList>(r#"{"series":[{"id":"a","points":[[1]]}]}"#).is_err(),
+            "a point is two numbers"
+        );
+        let asked = SeriesListParams { view: "cpu".into(), from: Some(1), to: Some(2), ..Default::default() };
+        assert_eq!(
+            serde_json::to_value(&asked).expect("written"),
+            serde_json::json!({"view": "cpu", "from": 1, "to": 2})
+        );
     }
 
     #[test]

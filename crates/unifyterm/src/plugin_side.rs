@@ -10,7 +10,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gpui::{Context, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div, prelude::*, px};
-use unifyterm_plugin::manifest::{Column, Place, ViewKind};
+use unifyterm_plugin::manifest::{Column, Place, ViewKind, YKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{Color, ItemsListParams, Millis, RowTone, Tag};
 
@@ -30,8 +30,8 @@ const ANSWER_MOST: Duration = Duration::from_secs(30);
 /// What the column tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SideEvent {
-    /// Show the plugin's whole view, at this item.
-    Open { plugin: String, view: String, item: String },
+    /// Show the plugin's whole view, at this item (none: a chart's series, the whole chart).
+    Open { plugin: String, view: String, item: Option<String> },
     /// Esc: the keys back to what the window shows.
     Leave,
 }
@@ -40,7 +40,15 @@ pub(crate) enum SideEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Items,
-    Table { columns: Vec<Column>, refresh: Option<u32> },
+    Table {
+        columns: Vec<Column>,
+        refresh: Option<u32>,
+    },
+    /// A chart: each series a row, its last points as a small line.
+    Chart {
+        y: YKind,
+        refresh: Option<u32>,
+    },
 }
 
 /// A row of a section: an item (its title, words, time, unread), or a table's row (its first
@@ -54,6 +62,8 @@ struct Line {
     unread: bool,
     tag: Option<Tag>,
     tone: Option<RowTone>,
+    /// A chart's series: its last values, drawn as a small line in its color.
+    spark: Option<(Vec<f64>, Option<Color>)>,
 }
 
 /// One view of one plugin, as the column shows it.
@@ -70,6 +80,8 @@ struct Section {
     asked: u64,
     /// When it was last asked for: a table read again by itself is asked again after its wait.
     asked_at: Option<Instant>,
+    /// A chart's series, their last points: as read, and as new ones came.
+    series: Vec<unifyterm_plugin::types::Series>,
 }
 
 impl Section {
@@ -80,10 +92,10 @@ impl Section {
     /// Whether it is a table read again by itself whose wait is over at `now`.
     fn due(&self, now: Instant) -> bool {
         match &self.kind {
-            Kind::Table { refresh: Some(every), .. } => self
+            Kind::Table { refresh: Some(every), .. } | Kind::Chart { refresh: Some(every), .. } => self
                 .asked_at
                 .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(u64::from(*every))),
-            Kind::Table { refresh: None, .. } | Kind::Items => false,
+            Kind::Table { refresh: None, .. } | Kind::Chart { refresh: None, .. } | Kind::Items => false,
         }
     }
 }
@@ -122,10 +134,40 @@ fn table_lines(rows: &[unifyterm_plugin::types::Row], columns: &[Column]) -> Vec
             unread: false,
             tag: row.tag,
             tone: row.tone,
+            spark: None,
         })
         .collect()
 }
 
+/// A series' points in the order of their x, the last ones only: those the small line draws.
+fn keep_last(points: &mut Vec<[f64; 2]>) {
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let extra = points.len().saturating_sub(crate::plugin_view::chart::SPARK_POINTS);
+    points.drain(..extra);
+}
+
+/// The column's rows of a chart's series: each its title, its last points, its newest value.
+fn chart_lines(series: &[unifyterm_plugin::types::Series], y: YKind) -> Vec<Line> {
+    use crate::plugin_view::chart;
+    series
+        .iter()
+        .enumerate()
+        .map(|(at, one)| {
+            // Its own color, else the one the chart gives it in turn: the same in both.
+            let color = Some(one.color.unwrap_or_else(|| chart::turn_color(at)));
+            Line {
+                id: one.id.clone(),
+                title: if one.title.is_empty() { one.id.clone() } else { one.title.clone() },
+                subtitle: String::new(),
+                time: None,
+                unread: false,
+                tag: one.points.last().map(|point| Tag { text: chart::value_text(y, point[1]), color }),
+                tone: None,
+                spark: Some((chart::spark(one, chart::SPARK_POINTS), color)),
+            }
+        })
+        .collect()
+}
 /// The plugins' column.
 pub(crate) struct PluginSide {
     pub(crate) focus: FocusHandle,
@@ -165,10 +207,10 @@ impl PluginSide {
             let (Some(manifest), Some(asks)) = (&one.manifest, plugins.asker(&one.name)) else { continue };
             // A log's lines are no rows: a log is shown in the plugin's whole view only.
             for view in manifest.views.iter().filter(|view| view.place == Place::Side && view.kind != ViewKind::Log) {
-                let kind = if view.kind == ViewKind::Table {
-                    Kind::Table { columns: view.columns.clone(), refresh: view.refresh }
-                } else {
-                    Kind::Items
+                let kind = match (view.kind, &view.chart) {
+                    (ViewKind::Table, _) => Kind::Table { columns: view.columns.clone(), refresh: view.refresh },
+                    (ViewKind::Chart, Some(chart)) => Kind::Chart { y: chart.y.kind, refresh: view.refresh },
+                    _ => Kind::Items,
                 };
                 wanted.push(Section {
                     plugin: one.name.clone(),
@@ -182,6 +224,7 @@ impl PluginSide {
                     asks: asks.clone(),
                     asked: 0,
                     asked_at: None,
+                    series: Vec::new(),
                 });
             }
         }
@@ -212,6 +255,25 @@ impl PluginSide {
         cx.notify();
     }
     /// The plugin said `view`'s items changed: read again when the column shows it.
+    /// New points of a chart at the side: after its series' points, its rows drawn anew.
+    pub(crate) fn chart_points(
+        &mut self,
+        plugin: &str,
+        points: &unifyterm_plugin::types::ChartPoints,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(section) = self.sections.iter_mut().find(|section| section.is(plugin, &points.view)) else { return };
+        let Kind::Chart { y, .. } = section.kind else { return };
+        for new in &points.series {
+            if let Some(series) = section.series.iter_mut().find(|series| series.id == new.id) {
+                series.points.extend(new.points.iter().copied());
+                keep_last(&mut series.points);
+            }
+        }
+        section.items = chart_lines(&section.series, y).into_iter().take(ROWS_MOST).collect();
+        cx.notify();
+    }
+
     pub(crate) fn view_changed(&mut self, plugin: &str, view: &str, cx: &mut Context<'_, Self>) {
         if let Some(at) = self.sections.iter().position(|section| section.is(plugin, view)) {
             self.read(at, cx);
@@ -226,7 +288,13 @@ impl PluginSide {
         let (asked, plugin, view) = (section.asked, section.plugin.clone(), section.view.clone());
         let (reply, answer) = std::sync::mpsc::channel();
         let params = ItemsListParams { view: view.clone(), ..ItemsListParams::default() };
-        let ask = if matches!(section.kind, Kind::Table { .. }) { Ask::Rows(params) } else { Ask::List(params) };
+        let ask = match section.kind {
+            Kind::Table { .. } => Ask::Rows(params),
+            Kind::Chart { .. } => {
+                Ask::Series(unifyterm_plugin::types::SeriesListParams { view: view.clone(), ..Default::default() })
+            }
+            Kind::Items => Ask::List(params),
+        };
         if section.asks.send(Request { ask, reply }).is_err() {
             return;
         }
@@ -252,8 +320,18 @@ impl PluginSide {
                                 unread: item.unread,
                                 tag: None,
                                 tone: None,
+                                spark: None,
                             })
                             .collect();
+                    }
+                    Ok(Answer::Series(list)) if section.asked == asked => {
+                        if let Kind::Chart { y, .. } = section.kind {
+                            section.series = list.series;
+                            for series in &mut section.series {
+                                keep_last(&mut series.points);
+                            }
+                            section.items = chart_lines(&section.series, y).into_iter().take(ROWS_MOST).collect();
+                        }
                     }
                     Ok(Answer::Rows(page)) if section.asked == asked => {
                         if let Kind::Table { columns, .. } = &section.kind {
@@ -286,7 +364,8 @@ impl PluginSide {
         Some(SideEvent::Open {
             plugin: section.plugin.clone(),
             view: section.view.clone(),
-            item: section.items[item].id.clone(),
+            // A chart's row is a series, not an item of the plugin's: its whole chart opens.
+            item: (!matches!(section.kind, Kind::Chart { .. })).then(|| section.items[item].id.clone()),
         })
     }
 
@@ -388,13 +467,23 @@ impl PluginSide {
                     }
                 }))
                 .children(circle)
-                .child(div().flex_1().min_w_0().child(title).children((!item.subtitle.is_empty()).then(|| {
+                .child(
                     div()
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(colors.muted)
-                        .child(SharedString::from(item.subtitle.clone()))
-                })))
+                        .flex_1()
+                        .min_w_0()
+                        .child(title)
+                        .children((!item.subtitle.is_empty()).then(|| {
+                            div()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(colors.muted)
+                                .child(SharedString::from(item.subtitle.clone()))
+                        }))
+                        .children(item.spark.clone().map(|(values, color)| {
+                            let color = crate::accent_of(color, theme).unwrap_or(colors.accent);
+                            crate::plugin_view::chart::spark_line(&values, color, 150., 20.)
+                        })),
+                )
                 .child(end)
         });
         div().flex().flex_col().pb_1().child(head).children(rows).into_any_element()
@@ -448,5 +537,39 @@ mod tests {
         assert_eq!(moved(0, -1, 3), 0, "the first the first");
         assert_eq!(moved(5, 0, 3), 2, "fewer rows: back into them");
         assert_eq!(moved(3, 1, 0), 0, "none: nought");
+    }
+
+    #[test]
+    fn a_chart_s_series_are_rows_with_their_newest_value_and_their_last_points_in_the_chart_s_color() {
+        use unifyterm_plugin::types::{Color, Series};
+        let points: Vec<[f64; 2]> = (0..100_u32).map(|at| [f64::from(at), f64::from(at) / 100.]).collect();
+        let series = [
+            Series { id: "a1".into(), title: "api-1".into(), color: None, points: points.clone() },
+            Series { id: "db".into(), title: String::new(), color: Some(Color::Red), points: Vec::new() },
+            Series { id: "a2".into(), title: "api-2".into(), color: None, points },
+        ];
+        let lines = chart_lines(&series, YKind::Share);
+        let titles: Vec<&str> = lines.iter().map(|line| line.title.as_str()).collect();
+        assert_eq!(titles, ["api-1", "db", "api-2"], "no title: its id");
+        let tag = lines[0].tag.as_ref().expect("a value");
+        assert_eq!((tag.text.as_str(), tag.color), ("99%", Some(Color::Cyan)), "its newest value, the first color");
+        assert!(lines[1].tag.is_none(), "no points: no value");
+        let (spark, color) = lines[2].spark.clone().expect("a small line");
+        assert_eq!(color, Some(crate::plugin_view::chart::turn_color(2)), "the color the chart gives the third");
+        assert_eq!(spark.len(), crate::plugin_view::chart::SPARK_POINTS, "its last points only");
+        assert_eq!(spark.last(), Some(&0.99));
+        assert_eq!(lines[1].spark.as_ref().map(|(_, color)| *color), Some(Some(Color::Red)), "its own color kept");
+    }
+
+    #[test]
+    fn a_series_at_the_side_keeps_its_last_points_in_order() {
+        let most = crate::plugin_view::chart::SPARK_POINTS;
+        let mut points: Vec<[f64; 2]> = (0..100_u32).rev().map(|at| [f64::from(at), 0.]).collect();
+        keep_last(&mut points);
+        assert_eq!(points.len(), most);
+        assert_eq!((points[0][0], points[most - 1][0]), (60., 99.), "the newest, oldest first");
+        let mut few = vec![[2., 0.], [1., 0.]];
+        keep_last(&mut few);
+        assert_eq!(few, [[1., 0.], [2., 0.]], "fewer: all, in order");
     }
 }

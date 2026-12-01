@@ -1,16 +1,20 @@
-//! A pretend container plugin, for tests and for trying UnifyTerm's table and log views by hand
-//! (`docs/plan-plugins.md`, `table` and `log`): six pretend containers whose CPU changes each read,
-//! one that keeps restarting, one that has exited; each container's log, and the three `api`
-//! containers' merged; nothing real behind any of it. Its actions: `l` the row's log (an action's
-//! `open`), `r` restart and `x` remove (both ask first, both act on every row marked), `e` a shell
-//! in the container (an action's `tab`: this program again, as a pretend shell).
+//! A pretend container plugin, for tests and for trying UnifyTerm's table, log and chart views by
+//! hand (`docs/plan-plugins.md`, `table`, `log` and `chart`): six pretend containers whose CPU
+//! changes each read, one that keeps restarting, one that has exited; each container's log, and the
+//! three `api` containers' merged; four charts: CPU (lines over time, ranges, new points every two
+//! seconds once read, two marks, also at the side), memory (stacked areas of sizes), requests
+//! (stacked bars by endpoint) and latency (dots, the slow ones a series of their own); nothing real
+//! behind any of it. Its actions: `l` the row's log and `c` its CPU (an action's `open`), `r`
+//! restart and `x` remove (both ask first, both act on every row marked), `e` a shell in the
+//! container (an action's `tab`: this program again, as a pretend shell).
 //!
 //!   `fake_containers`                  the plugin, on standard input and output
 //!   `fake_containers --shell NAME`     a pretend shell "in" NAME: it says so, and echoes lines till `exit`
 //!
 //! For a check of the window's bounds, from the environment: `FAKE_CONTAINERS_EMPTY` (no rows),
 //! `FAKE_CONTAINERS_PLAIN` (a table with no details, no filters, not read again by itself),
-//! `FAKE_CONTAINERS_FLOOD=N` (N lines each time a stream says something, more than may be sent).
+//! `FAKE_CONTAINERS_FLOOD=N` (N lines each time a stream says something, more than may be sent),
+//! `FAKE_CONTAINERS_SERIES` = `none` (no series), `one` (each series one point), `empty` (each no points).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,7 +66,16 @@ fn manifest() -> Value {
                 {"id": "memory", "title": "Memory", "kind": "bytes"},
                 {"id": "up", "title": "Up", "kind": "time"}
              ]},
-            {"id": "logs", "kind": "log", "title": "Logs", "filters": ["All", "Errors"]}
+            {"id": "logs", "kind": "log", "title": "Logs", "filters": ["All", "Errors"]},
+            {"id": "cpu", "kind": "chart", "title": "CPU", "place": "side", "chart": {"type": "line",
+             "x": {"kind": "time"}, "y": {"kind": "share", "title": "CPU", "min": 0, "max": 1},
+             "ranges": ["15m", "1h", "6h"]}},
+            {"id": "memory", "kind": "chart", "title": "Memory", "chart": {"type": "area", "stacked": true,
+             "x": {"kind": "time"}, "y": {"kind": "bytes", "title": "Memory"}, "ranges": ["1h"]}},
+            {"id": "requests", "kind": "chart", "title": "Requests", "chart": {"type": "bar", "stacked": true,
+             "x": {"kind": "category", "title": "Endpoint"}, "y": {"kind": "number", "title": "Requests"}}},
+            {"id": "latency", "kind": "chart", "title": "Latency", "chart": {"type": "scatter",
+             "x": {"kind": "number", "title": "Size (KiB)"}, "y": {"kind": "duration", "title": "Latency"}}}
         ],
         "actions": [
             {"id": "logs", "title": "Logs", "key": "l", "on": "item", "views": ["containers"]},
@@ -70,7 +83,8 @@ fn manifest() -> Value {
              "confirm": "Restart these containers?"},
             {"id": "remove", "title": "Remove", "key": "x", "on": "item", "views": ["containers"], "many": true,
              "confirm": "Remove these containers? They cannot be brought back."},
-            {"id": "shell", "title": "Shell", "key": "e", "on": "item", "views": ["containers"]}
+            {"id": "shell", "title": "Shell", "key": "e", "on": "item", "views": ["containers"]},
+            {"id": "cpu", "title": "CPU", "key": "c", "on": "item", "views": ["containers"]}
         ],
         "tools": [{"name": "containers", "title": "The containers and how they are", "readOnly": true}]
     });
@@ -206,6 +220,147 @@ fn stream_lines(out: &Mutex<std::io::Stdout>, open: &Mutex<Option<Open>>) {
     }
 }
 
+/// The CPU chart has been read: its new points are said each [`POINT_EVERY`] from then on.
+static CPU_WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How often the CPU chart gets a new point, and how far apart its points are read.
+const POINT_EVERY: Duration = Duration::from_secs(2);
+const READ_STEP_MS: i64 = 5_000;
+
+/// A number for the pretend values' sums.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    reason = "pretend values: small, or moments within f64's exact range"
+)]
+fn float(number: i64) -> f64 {
+    number as f64
+}
+
+/// A container's pretend CPU at `time` (milliseconds): a slow wave and a fast one, alike on every run.
+fn cpu_at(container: usize, time: i64) -> f64 {
+    let t = float(time) / 60_000.;
+    let k = float(i64::try_from(container).unwrap_or(0));
+    (0.25 + 0.12 * (t / 7. + k).sin() + 0.06 * (t * 1.7 + k * 2.).sin() + if container == 3 { 0.2 } else { 0. })
+        .clamp(0.01, 0.98)
+}
+
+/// The containers a chart is of: the one asked for (an action's `open`), else the running ones.
+fn charted(params: &Value) -> Vec<(usize, &'static str, &'static str)> {
+    let item = params.get("item").and_then(Value::as_str);
+    CONTAINERS
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, _, _, state, ..))| item.map_or(*state == "running", |item| item == *id))
+        .map(|(at, (id, name, ..))| (at, *id, *name))
+        .collect()
+}
+
+/// The series as `FAKE_CONTAINERS_SERIES` asks, to see a chart at its edges: `none` (no series),
+/// `one` (each series its last point only), `empty` (each series with no points).
+fn edge_series(mut list: Value) -> Value {
+    let edge = std::env::var("FAKE_CONTAINERS_SERIES").unwrap_or_default();
+    let Some(all) = list.get_mut("series").and_then(Value::as_array_mut) else { return list };
+    match edge.as_str() {
+        "none" => all.clear(),
+        "one" | "empty" => {
+            for series in all.iter_mut() {
+                if let Some(points) = series.get_mut("points").and_then(Value::as_array_mut) {
+                    let newest = points.pop();
+                    points.clear();
+                    points.extend(newest.filter(|_| edge == "one"));
+                }
+            }
+        }
+        _ => {}
+    }
+    list
+}
+
+/// A chart's series, between `from` and `to` (the last hour when not given).
+fn series(params: &Value) -> Value {
+    let view = params.get("view").and_then(Value::as_str).unwrap_or_default();
+    let to = params.get("to").and_then(Value::as_i64).unwrap_or_else(now_ms);
+    let from = params.get("from").and_then(Value::as_i64).unwrap_or(to - 3_600_000);
+    let count = (to - from).max(0) / READ_STEP_MS;
+    let times: Vec<i64> = (0..=count).map(|n| from + n * READ_STEP_MS).collect();
+    match view {
+        "cpu" => {
+            CPU_WATCHED.store(true, Ordering::Relaxed);
+            let series: Vec<Value> = charted(params)
+                .into_iter()
+                .map(|(at, id, name)| json!({"id": id, "title": name, "points": times.iter().map(|time| json!([time, cpu_at(at, *time)])).collect::<Vec<_>>()}))
+                .collect();
+            json!({"series": series, "marks": [
+                {"x": to - 10 * 60_000, "text": "deploy 2.4.1", "color": "blue"},
+                {"x": to - 4 * 60_000, "text": "worker restarted", "color": "red"}
+            ]})
+        }
+        "memory" => {
+            let series: Vec<Value> = CONTAINERS
+                .iter()
+                .enumerate()
+                .filter(|(_, (.., memory, _))| *memory > 0)
+                .map(|(at, (id, name, .., memory, _))| {
+                    let points: Vec<Value> = times
+                        .iter()
+                        .map(|time| {
+                            json!([
+                                time,
+                                float(i64::try_from(*memory).unwrap_or(0))
+                                    * 1_048_576.
+                                    * 0.05f64.mul_add(
+                                        (float(*time) / 300_000. + float(i64::try_from(at).unwrap_or(0))).sin(),
+                                        1.
+                                    )
+                            ])
+                        })
+                        .collect();
+                    json!({"id": id, "title": name, "points": points})
+                })
+                .collect();
+            json!({"series": series})
+        }
+        "requests" => json!({
+            "categories": ["GET /cart", "GET /items", "POST /orders", "GET /healthz", "PUT /cart"],
+            "series": [
+                {"id": "2xx", "title": "2xx", "color": "green", "points": [[0, 4210], [1, 6890], [2, 1130], [3, 9000], [4, 980]]},
+                {"id": "4xx", "title": "4xx", "color": "yellow", "points": [[0, 120], [1, 340], [2, 60], [3, 0], [4, 45]]},
+                {"id": "5xx", "title": "5xx", "color": "red", "points": [[0, 8], [1, 31], [2, 22], [3, 0], [4, 3]]}
+            ]
+        }),
+        "latency" => {
+            let (mut usual, mut slow) = (Vec::new(), Vec::new());
+            for n in 0..160_u32 {
+                let size = 20. + f64::from((n * 37) % 900);
+                let ms = 8. + size * 0.06 + f64::from((n * 13) % 40) + if n % 23 == 0 { 120. } else { 0. };
+                if ms > 120. { slow.push(json!([size, ms])) } else { usual.push(json!([size, ms])) }
+            }
+            json!({"series": [
+                {"id": "usual", "title": "requests", "points": usual},
+                {"id": "slow", "title": "slower than 120 ms", "color": "red", "points": slow}
+            ]})
+        }
+        _ => json!({"series": []}),
+    }
+}
+
+/// Says the CPU chart's new points, once it has been read, each [`POINT_EVERY`].
+fn chart_points(out: &Mutex<std::io::Stdout>) {
+    loop {
+        std::thread::sleep(POINT_EVERY);
+        if !CPU_WATCHED.load(Ordering::Relaxed) {
+            continue;
+        }
+        let now = now_ms();
+        let series: Vec<Value> = charted(&Value::Null)
+            .into_iter()
+            .map(|(at, id, _)| json!({"id": id, "points": [[now, cpu_at(at, now)]]}))
+            .collect();
+        if let Ok(line) = wire::notification("chart/points", &json!({"view": "cpu", "series": series})) {
+            send(out, &line);
+        }
+    }
+}
 static STREAMS: AtomicU64 = AtomicU64::new(1);
 
 fn run(params: &Value, removed: &Mutex<Vec<String>>) -> Result<Value, (i64, String)> {
@@ -216,6 +371,7 @@ fn run(params: &Value, removed: &Mutex<Vec<String>>) -> Result<Value, (i64, Stri
     );
     match params.get("action").and_then(Value::as_str) {
         Some("logs") => Ok(json!({"open": {"view": "logs", "item": item}})),
+        Some("cpu") => Ok(json!({"open": {"view": "cpu", "item": item}})),
         Some("restart") => {
             Ok(json!({"note": format!("restarted {} (not really: a pretend plugin)", marked.join(", "))}))
         }
@@ -242,6 +398,7 @@ fn answer(
         "initialize" => Ok(manifest()),
         "rows/list" => Ok(rows(params, removed)),
         "row/get" => details(params),
+        "series/list" => Ok(edge_series(series(params))),
         "log/open" => {
             let item = params.get("item").and_then(Value::as_str).map(str::to_owned);
             let id = format!("s{}", STREAMS.fetch_add(1, Ordering::Relaxed));
@@ -306,6 +463,10 @@ fn main() {
     {
         let (out, open) = (Arc::clone(&out), Arc::clone(&open));
         std::thread::spawn(move || stream_lines(&out, &open));
+    }
+    {
+        let out = Arc::clone(&out);
+        std::thread::spawn(move || chart_points(&out));
     }
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
