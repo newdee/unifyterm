@@ -13,6 +13,7 @@
 #   {WAIT:500}                               pause, in milliseconds
 #   {CLICK:x,y} {RCLICK:x,y} {DCLICK:x,y}    a click at a point of the window's content
 #   {MOVE:x,y}                               the pointer to a point, with no button
+#   {CTRLMOVE:x,y}                           the pointer to a point with Ctrl held (a link under it)
 #   {DRAG:x1,y1,x2,y2}                       press, move, release with the left button
 #   {WHEEL:x,y,notches}                      the wheel; positive is up
 #   {SIZE:w,h}                               resize the window
@@ -75,6 +76,19 @@ public static class Win {
     // thread's keyboard state, so this thread shares that state for a
     // moment and marks the modifiers as down in it: still no real key is
     // pressed and no other window sees anything.
+    // The pointer moved with Ctrl held (in the move's flags, and in the keyboard state the window
+    // reads), as the same thread state trick as Combo: no real key is pressed.
+    public static void MoveCtrl(IntPtr h, int x, int y) {
+        uint me = GetCurrentThreadId(), them = GetWindowThreadProcessId(h, IntPtr.Zero);
+        AttachThreadInput(me, them, true);
+        var before = new byte[256]; GetKeyboardState(before);
+        var held = (byte[])before.Clone(); held[0x11] = 0x80; held[0xA2] = 0x80;
+        SetKeyboardState(held);
+        PostMessageW(h, WM_MOUSEMOVE, (IntPtr)0x0008, At(x, y));
+        System.Threading.Thread.Sleep(150);
+        SetKeyboardState(before);
+        AttachThreadInput(me, them, false);
+    }
     public static void Combo(IntPtr h, bool ctrl, bool shift, bool alt, int vk) {
         uint me = GetCurrentThreadId(), them = GetWindowThreadProcessId(h, IntPtr.Zero);
         AttachThreadInput(me, them, true);
@@ -159,6 +173,7 @@ foreach ($part in [regex]::Split($Type, '(\{[A-Z0-9]+(?::[^}]*)?\})')) {
             'SHOT'   { Save-Shot $h (Join-Path (Split-Path $Out) "$arg.png") }
             'MEM'    { $p.Refresh(); [IO.File]::WriteAllText((Join-Path (Split-Path $Out) "$arg.mem"), [string]$p.WorkingSet64) }
             'MOVE'   { [Win]::Move($h, $n[0], $n[1], $false) }
+            'CTRLMOVE' { [Win]::MoveCtrl($h, $n[0], $n[1]) }
             'CLICK'  { [Win]::Move($h, $n[0], $n[1], $false); [Win]::Left($h, $n[0], $n[1], $true); [Win]::Left($h, $n[0], $n[1], $false) }
             'DCLICK' { 1..2 | ForEach-Object { [Win]::Left($h, $n[0], $n[1], $true); [Win]::Left($h, $n[0], $n[1], $false) } }
             'RCLICK' { [Win]::Move($h, $n[0], $n[1], $false); [Win]::Right($h, $n[0], $n[1], $true); [Win]::Right($h, $n[0], $n[1], $false) }
