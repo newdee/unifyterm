@@ -61,9 +61,28 @@ impl Zone {
         Self::ALL.iter().position(|zone| *zone == self).unwrap_or(0) + 1
     }
 
-    pub(crate) fn turned(self, by: isize) -> Self {
-        let at = self.number() - 1;
-        Self::ALL[(at.cast_signed() + by).rem_euclid(4).cast_unsigned()]
+    /// The zone `by` from this one, round, among the zones there are.
+    pub(crate) fn turned(self, by: isize, zones: Zones) -> Self {
+        let there = zones.all();
+        let at = there.iter().position(|zone| *zone == self).unwrap_or(0);
+        there[(at.cast_signed() + by).rem_euclid(there.len().cast_signed()).cast_unsigned()]
+    }
+}
+
+/// Which zones there are: the mail, and a view that takes something written, have all four; a view
+/// that takes nothing written (a feed's articles) has no [4], and its conversation the whole height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Zones {
+    Four,
+    Three,
+}
+
+impl Zones {
+    pub(crate) fn all(self) -> &'static [Zone] {
+        match self {
+            Self::Four => &Zone::ALL,
+            Self::Three => &[Zone::Side, Zone::List, Zone::Conversation],
+        }
     }
 }
 
@@ -205,6 +224,7 @@ pub(crate) struct Facts<'a, Id> {
     pub(crate) messages: &'a [&'a str],
     /// How many files the message the keys of [3] are on has.
     pub(crate) files: usize,
+    pub(crate) zones: Zones,
 }
 
 impl<Id: PartialEq> Facts<'_, Id> {
@@ -289,6 +309,11 @@ pub(crate) fn take<Id: Clone + PartialEq, P: Clone>(
     key: &Key,
     facts: &Facts<'_, Id>,
 ) -> Outcome<Id, P> {
+    // The zone the keys were on went (the view takes nothing written now): the conversation.
+    if !facts.zones.all().contains(&nav.zone) {
+        nav.zone = Zone::Conversation;
+        nav.mode = Mode::Normal;
+    }
     if nav.overlay.is_some() {
         return overlay_key(nav, key, facts);
     }
@@ -324,14 +349,20 @@ fn normal_key<Id: Clone + PartialEq, P: Clone>(nav: &mut Nav<P>, key: &Key, fact
             }
             return Outcome::Do(Step::SideEnter(at));
         }
-        ("tab", _) => nav.zone = nav.zone.turned(if key.shift { -1 } else { 1 }),
+        ("tab", _) => nav.zone = nav.zone.turned(if key.shift { -1 } else { 1 }, facts.zones),
         // Esc takes the search away first; with none, as q, back to the terminal.
         ("escape", _) if nav.searching.is_some() => {
             nav.searching = None;
             return Outcome::Do(Step::Searched);
         }
         ("escape", _) | (_, Some('q')) => return Outcome::Do(Step::Leave),
-        (_, Some(digit @ '1'..='4')) => nav.zone = Zone::ALL[usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1')],
+        // A zone by its number; 4 where there is no [4] goes nowhere.
+        (_, Some(digit @ '1'..='4')) => {
+            let zone = Zone::ALL[usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1')];
+            if facts.zones.all().contains(&zone) {
+                nav.zone = zone;
+            }
+        }
         (_, Some('h')) => nav.zone = if nav.zone == Zone::Side { Zone::Side } else { Zone::List },
         (_, Some('l')) => {
             if matches!(nav.zone, Zone::Side | Zone::List) {

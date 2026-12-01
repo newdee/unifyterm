@@ -25,7 +25,14 @@ fn shift_tab() -> Key {
 
 /// A list of three, the second chosen; a conversation of two messages, the second with two files.
 fn facts<'a>(listed: &'a [i64], chosen: Option<&'a i64>, messages: &'a [&'a str]) -> Facts<'a, i64> {
-    Facts { side: Side { count: 3, first: 0, shown: 0, shape: Shape::Column }, listed, chosen, messages, files: 2 }
+    Facts {
+        side: Side { count: 3, first: 0, shown: 0, shape: Shape::Column },
+        listed,
+        chosen,
+        messages,
+        files: 2,
+        zones: Zones::Four,
+    }
 }
 
 fn nav(zone: Zone) -> Nav<Then> {
@@ -324,8 +331,8 @@ fn brackets_turn_the_side_wherever_the_keys_are() {
 
 #[test]
 fn zones_turn_round_and_a_selection_is_bytes_of_its_text() {
-    assert_eq!(Zone::Compose.turned(1), Zone::Side);
-    assert_eq!(Zone::Side.turned(-1), Zone::Compose);
+    assert_eq!(Zone::Compose.turned(1, Zones::Four), Zone::Side);
+    assert_eq!(Zone::Side.turned(-1, Zones::Four), Zone::Compose);
     assert_eq!(Zone::List.number(), 2);
     let text = "周四 10 点";
     let visual = Visual { message: 0, anchor: 3, caret: 0 };
@@ -358,6 +365,7 @@ fn degenerate_facts_change_nothing_they_should_not() {
         chosen: None,
         messages: &empty_text,
         files: 0,
+        zones: Zones::Four,
     };
     let mut keys = nav(Zone::Side);
     take(&mut keys, &key("j"), &facts);
@@ -379,4 +387,28 @@ fn degenerate_facts_change_nothing_they_should_not() {
     keys.visual = Some(Visual { message: 5, anchor: 0, caret: 0 });
     keys.mode = Mode::Visual;
     assert_eq!(take(&mut keys, &key("y"), &facts), Outcome::NotMine);
+}
+
+#[test]
+fn a_view_that_takes_nothing_written_has_no_fourth_zone() {
+    let three = Facts { zones: Zones::Three, ..facts(&LISTED, Some(&20), &MESSAGES) };
+    let mut keys = nav(Zone::Conversation);
+    assert_eq!(take(&mut keys, &key("4"), &three), Outcome::Done);
+    assert_eq!(keys.zone, Zone::Conversation, "4 goes nowhere");
+    take(&mut keys, &key("tab"), &three);
+    assert_eq!(keys.zone, Zone::Side, "Tab turns round the three");
+    take(&mut keys, &shift_tab(), &three);
+    assert_eq!(keys.zone, Zone::Conversation, "and back, past no [4]");
+    assert_eq!(Zone::Conversation.turned(1, Zones::Three), Zone::Side);
+    assert_eq!(Zone::Side.turned(-1, Zones::Three), Zone::Conversation);
+    // On [4] when it went (the plugin's manifest changed): the keys are on the conversation.
+    let mut writing = nav(Zone::Compose);
+    writing.mode = Mode::Insert;
+    take(&mut writing, &key("j"), &three);
+    assert_eq!((writing.zone, writing.mode), (Zone::Conversation, Mode::Normal));
+    // With the four, as before.
+    let four = facts(&LISTED, Some(&20), &MESSAGES);
+    let mut keys = nav(Zone::List);
+    take(&mut keys, &key("4"), &four);
+    assert_eq!(keys.zone, Zone::Compose);
 }

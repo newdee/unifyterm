@@ -9,7 +9,7 @@ use unifyterm_mail::{Draft, Plan};
 
 use super::compose::Part;
 use super::{MailView, Read, Shown, Tone};
-use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Shape, Side, Step};
+use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Shape, Side, Step, Zones};
 pub(super) use crate::inbox::keys::{Direction, Mode, Use, Zone};
 use crate::inbox::look;
 
@@ -112,7 +112,14 @@ impl MailView {
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_mail().map_or(0, |mail| mail.attachments.len());
         let chosen = self.chosen;
-        let facts = Facts { side: self.side(), listed: &listed, chosen: chosen.as_ref(), messages: &messages, files };
+        let facts = Facts {
+            side: self.side(),
+            listed: &listed,
+            chosen: chosen.as_ref(),
+            messages: &messages,
+            files,
+            zones: Zones::Four,
+        };
         match inbox::take(&mut self.nav, &key, &facts) {
             Outcome::NotMine => false,
             Outcome::Done => true,

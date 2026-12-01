@@ -36,7 +36,7 @@ use unifyterm_plugin::types::{
     LogOpenParams, RowGetParams, SeriesListParams, TabOpen, Thread, ThreadGetParams, Waiting,
 };
 
-use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Shape, Side, Step, Use, Zone};
+use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Shape, Side, Step, Use, Zone, Zones};
 use crate::inbox::look::{self, Colors, Widths};
 use crate::plugins::{Shown, State};
 use crate::terminal::{Backdrop, Settings};
@@ -402,6 +402,12 @@ impl PluginView {
     /// shown when it is opened only from a row (it goes from the list when another is shown).
     fn listed_views(&self) -> Vec<usize> {
         listed_at(self.views(), self.view)
+    }
+
+    /// The zones the view has: [4] only where the plugin takes something written in it (an action
+    /// of the view whose input is `compose`: an answer, something new); a feed's articles are read.
+    fn zones(&self) -> Zones {
+        self.current_view().map_or(Zones::Three, |view| zones_of(self.manifest.as_ref(), &view.id))
     }
 
     /// The views as the keys of [1] see them: a row of pills, the one shown pressed.
@@ -1245,8 +1251,14 @@ impl PluginView {
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_message().map_or(0, |message| message.files.len());
         let chosen = self.chosen.clone();
-        let facts =
-            Facts { side: self.side_facts(), listed: &listed, chosen: chosen.as_ref(), messages: &messages, files };
+        let facts = Facts {
+            side: self.side_facts(),
+            listed: &listed,
+            chosen: chosen.as_ref(),
+            messages: &messages,
+            files,
+            zones: self.zones(),
+        };
         let taken = match inbox::take(&mut self.nav, &key, &facts) {
             Outcome::NotMine => false,
             Outcome::Done => true,
@@ -1794,6 +1806,16 @@ fn host_takes(key: &Key) -> bool {
         || key.typed.is_some_and(|c| unifyterm_plugin::keys::EVERYWHERE.iter().any(|taken| taken.key == c))
 }
 
+/// The zones of the view `view`: [4] only where one of its actions takes something written (`input:
+/// compose`, whatever it is on).
+fn zones_of(manifest: Option<&Manifest>, view: &str) -> Zones {
+    let writes = manifest
+        .iter()
+        .flat_map(|manifest| &manifest.actions)
+        .filter(|action| action.views.is_empty() || action.views.iter().any(|named| named == view))
+        .any(|action| action.input == Some(Input::Compose));
+    if writes { Zones::Four } else { Zones::Three }
+}
 /// Where the person stays when the plugin's views change from `before` to `after`, with the view
 /// `view` of `before` shown at its filter `filter`: the place of that view in `after` (by its id)
 /// and of that filter in it (by its name; none, gone). None: the view is gone.
@@ -2672,7 +2694,8 @@ impl PluginView {
                     .children(draft),
             )
             .children(note)
-            .child(self.compose_box(cx))
+            // Only where something is written (a feed's articles are read): else the conversation takes the height.
+            .when(self.zones() == Zones::Four, |conversation| conversation.child(self.compose_box(cx)))
     }
 
     /// The conversation's messages as bubbles.
@@ -2876,7 +2899,12 @@ impl PluginView {
                 keys.iter().map(|(key, what)| ((*key).to_owned().into(), (*what).to_owned().into())).collect(),
             )
         };
-        let mut groups = vec![group("Everywhere (NORMAL)", &EVERYWHERE_HELP), group("[1] Views", &VIEWS_HELP)];
+        // The zones by number: no 4 where nothing is written.
+        let mut everywhere = EVERYWHERE_HELP.to_vec();
+        if self.zones() == Zones::Three {
+            everywhere[0] = ("1 2 3, Tab, h l", "zones");
+        }
+        let mut groups = vec![group("Everywhere (NORMAL)", &everywhere), group("[1] Views", &VIEWS_HELP)];
         if self.views().iter().any(|view| view.kind == ViewKind::Agenda) {
             groups.push(group(
                 "[2] Calendar",
@@ -2944,7 +2972,9 @@ impl PluginView {
                 ],
             ),
             group("Files", &[("j k", "choose"), ("Enter", "open"), ("s", "save to Downloads"), ("p", "preview")]),
-            group(
+        ]);
+        if self.zones() == Zones::Four {
+            groups.push(group(
                 "[4] Writing (INSERT)",
                 &[
                     ("i, Enter", "write"),
@@ -2953,8 +2983,8 @@ impl PluginView {
                     ("Ctrl+Enter", "send (asks first)"),
                     ("Esc", "NORMAL, the words kept"),
                 ],
-            ),
-        ]);
+            ));
+        }
         groups.extend(self.plugin_keys());
         groups
     }
@@ -3355,11 +3385,38 @@ mod tests {
             chosen: Some(&listed[0]),
             messages: &["one\ntwo"],
             files: 1,
+            zones: Zones::Four,
         };
         let mut nav: inbox::Nav<()> = inbox::Nav { zone, ..inbox::Nav::default() };
         matches!(inbox::take(&mut nav, key, &facts), Outcome::Do(Step::Source(..)))
     }
 
+    #[test]
+    fn only_a_view_that_takes_something_written_has_a_fourth_zone() {
+        let manifest = |actions: serde_json::Value| -> Manifest {
+            serde_json::from_value(serde_json::json!({
+                "protocol": 1, "name": "p", "title": "P", "version": "0",
+                "views": [{"id": "chats", "kind": "inbox", "title": "Chats"}, {"id": "feed", "kind": "inbox", "title": "Feed"}],
+                "actions": actions,
+            }))
+            .expect("a manifest")
+        };
+        let chats = manifest(serde_json::json!([
+            {"id": "reply", "title": "Reply", "key": "r", "on": "thread", "input": "compose", "views": ["chats"]},
+            {"id": "star", "title": "Star", "key": "s", "on": "item"},
+        ]));
+        assert_eq!(zones_of(Some(&chats), "chats"), Zones::Four, "an answer is written");
+        assert_eq!(zones_of(Some(&chats), "feed"), Zones::Three, "the answer is the other view's");
+        let new =
+            manifest(serde_json::json!([{"id": "new", "title": "New", "key": "n", "on": "view", "input": "compose"}]));
+        assert_eq!(zones_of(Some(&new), "feed"), Zones::Four, "something new, on every view");
+        assert_eq!(
+            zones_of(Some(&manifest(serde_json::json!([]))), "feed"),
+            Zones::Three,
+            "a feed's articles are read"
+        );
+        assert_eq!(zones_of(None, "feed"), Zones::Three, "nothing said yet");
+    }
     #[test]
     fn as_the_plugin_s_views_change_the_one_shown_stays_with_its_filter() {
         let views = |json: serde_json::Value| -> Vec<View> { serde_json::from_value(json).expect("views") };
