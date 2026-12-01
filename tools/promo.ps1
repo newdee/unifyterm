@@ -61,6 +61,8 @@ try {
     # ut and the agents' fixture on the demo drive too: a scene's settings name no path of this machine (see Record).
     # In a folder whose name begins with a dot: ls in a scene does not list it.
     $hidden = New-Item -ItemType Directory -Force (Join-Path $demo '.promo')
+    # On Windows ls lists a dot folder all the same: it is hidden the Windows way too, which ls leaves out.
+    $hidden.Attributes = $hidden.Attributes -bor [IO.FileAttributes]::Hidden
     # Nor does git: the prompt's count of untracked files stays as it was.
     Add-Content (Join-Path $demo '.git/info/exclude') '.promo/'
     Copy-Item (Join-Path (Split-Path $Exe) 'ut.exe') $hidden
