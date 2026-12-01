@@ -364,7 +364,7 @@ struct Workspace {
     panel: Entity<plugin_panel::PluginPanel>,
     panel_shown: bool,
     _panel_events: Subscription,
-    catalog: plugin_panel::model::Catalog,
+    sources: workspace_panel::Sources,
     /// A plugin downloaded and greeted from the panel, till the person says yes or no.
     prepared: Option<workspace_panel::Prepared>,
     /// The keys of the plugins' views as last bound.
@@ -686,13 +686,12 @@ impl Workspace {
             panel,
             panel_shown: false,
             _panel_events: panel_events,
-            catalog: plugin_panel::model::Catalog::NotRead,
+            sources: workspace_panel::Sources::default(),
             prepared: None,
             view_keys_bound,
             settings_path,
         };
-        Self::watch_mail(cx);
-        Self::watch_plugins(cx);
+        Self::watch(cx);
         if let Some(file) = file {
             Self::follow_settings(file.path, theme_named, cx);
         }
@@ -745,6 +744,27 @@ impl Workspace {
                 if this.update(cx, Self::look_at_mail).is_err() {
                     break;
                 }
+            }
+        })
+        .detach();
+    }
+
+    /// What the window looks at now and then: the mailbox, the plugins, the plugins' sources.
+    fn watch(cx: &mut Context<'_, Self>) {
+        Self::watch_mail(cx);
+        Self::watch_plugins(cx);
+        Self::watch_sources(cx);
+    }
+
+    /// Reads the plugins' sources when they are due: now, then each hour looks again
+    /// (`updates.check`: a later version of a plugin is said in the panel and on its button).
+    fn watch_sources(cx: &mut Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, Self::read_sources_if_due).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(workspace_panel::LOOK_EVERY).await;
             }
         })
         .detach();
@@ -1147,6 +1167,8 @@ impl Workspace {
         }
         let for_panel = Arc::clone(&self.settings);
         self.panel.update(cx, |panel, cx| panel.use_settings(for_panel, cx));
+        // A plugin added or removed, or updated by `ut plugin update`: its later version again.
+        self.note_later();
         self.refresh_panel(cx);
         let for_mail = Arc::clone(&self.settings);
         self.mail.view.update(cx, |view, cx| view.use_settings(for_mail, cx));
@@ -1785,9 +1807,17 @@ impl Workspace {
             .map(plugins::Shown::unread)
             .sum();
         let key = self.settings.config.keys.plugins.first().map(|key| format!(" · {key}")).unwrap_or_default();
-        let tip: SharedString = format!("Plugins: open a view, manage them, install more{key}").into();
+        let later = &self.sources.later;
+        let out = if later.is_empty() {
+            String::new()
+        } else {
+            let each: Vec<String> = later.iter().map(|(name, version)| format!("{name} {version}")).collect();
+            format!(" · out: {}", each.join(", "))
+        };
+        let tip: SharedString = format!("Plugins: open a view, manage them, install more{key}{out}").into();
         div()
             .id("plugins-panel")
+            .relative()
             .flex_none()
             .flex()
             .items_center()
@@ -1813,6 +1843,12 @@ impl Workspace {
                         .text_size(px(10.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(unread.to_string())),
+                )
+            })
+            // A later version of a plugin is out: a dot in the color of the notice of a newer UnifyTerm.
+            .when(!later.is_empty(), |button| {
+                button.child(
+                    div().absolute().top(px(5.)).right(px(4.)).size(px(6.)).rounded_full().bg(solid(theme.ansi[3])),
                 )
             })
     }

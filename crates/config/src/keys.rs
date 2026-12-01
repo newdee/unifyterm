@@ -342,7 +342,7 @@ pub const KEYS: [Key; 97] = [
     setting(
         "updates.check",
         Kind::Switch,
-        "Once a day, ask GitHub whether a newer UnifyTerm is out, and name it in the row of tabs.",
+        "Once a day, ask GitHub whether a newer UnifyTerm is out, and name it in the row of tabs; and read the plugins' sources for a later version of a plugin installed from one.",
     ),
     setting("mail.address", Kind::Text, "Your mail address: me@example.com. Empty: no mail."),
     setting(

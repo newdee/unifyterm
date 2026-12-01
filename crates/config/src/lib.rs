@@ -518,6 +518,8 @@ impl Default for AgentsConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct UpdatesConfig {
     /// Once a day, ask GitHub for the latest release; a newer one is named in the row of tabs.
+    /// And read the plugins' sources: a later version of a plugin installed from one is said in
+    /// the plugins' panel and on its button.
     pub check: bool,
 }
 

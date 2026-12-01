@@ -672,11 +672,17 @@ fn group(text: &str, colors: &Colors) -> gpui::Div {
 impl Render for PluginPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let colors = self.colors();
+        let updates = self.snapshot.installed.iter().filter(|one| one.latest.is_some()).count();
         let tabs =
             [(Page::Open, "Open"), (Page::Installed, "Installed"), (Page::Install, "Install")].map(|(page, name)| {
                 let on = self.model.page == page;
+                // The installed page counts the plugins with a later version out.
+                let count = (page == Page::Installed && updates > 0)
+                    .then(|| div().text_color(colors.waiting).child(SharedString::from(format!("· {updates}"))));
                 div()
                     .id(SharedString::from(format!("panel-page-{name}")))
+                    .flex()
+                    .gap_1()
                     .px_3()
                     .pb(px(6.))
                     .cursor_pointer()
@@ -692,6 +698,7 @@ impl Render for PluginPanel {
                         cx.notify();
                     }))
                     .child(name)
+                    .children(count)
             });
         let search = (self.model.page != Page::Installed).then(|| {
             let placeholder =

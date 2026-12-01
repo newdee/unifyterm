@@ -211,7 +211,7 @@ UnifyTerm reads the file again whenever it changes, by `ut setting` or by an edi
 | `agents.poll_ms` | `2000` | How often the agents are asked for while the sidebar shows, 500 to 60000 |
 | `agents.command` | `["keepane", "list-agents", "-J"]` | The program that prints the agents as JSON |
 | `agents.focus` | `["keepane", "focus-pane", "{pane}"]` | The program that brings an agent's pane to the front; `{pane}` is its number |
-| `updates.check` | `true` | Once a day, ask GitHub whether a newer UnifyTerm is out, and name it in the row of tabs |
+| `updates.check` | `true` | Once a day, ask GitHub whether a newer UnifyTerm is out, and name it in the row of tabs; and read the plugins' sources for a later version of a plugin installed from one |
 | `mail.address` | | A mail address. Not set: no mailbox here; more mailboxes are `[mail.accounts.NAME]` (see [Mail](#mail)) |
 | `mail.imap` | the domain's | The IMAP server, `host:port` (993, TLS) |
 | `mail.smtp` | the domain's | The SMTP server, `host:port` (465 with TLS, or 587 with STARTTLS) |
@@ -368,7 +368,7 @@ chats = ["f9"]
 app_id = "cli_xxx"
 ```
 
-**The plugins' panel.** Ctrl-Shift-P (`keys.plugins`; Cmd-Shift-P on macOS), or the ⊞ button at the right of the row of tabs, shows it over the terminal; Tab goes through its three pages, Esc closes it. *Open* lists every view there is to open, the mail's too: each with its key, how its plugin is and its unread count; type a few letters of its name (`fs` finds feishu), and Enter, or 1–9, opens it. *Installed* lists the plugins in the settings, with their versions, where they came from, a later version their source has, and each view's key; there `t` puts one in the row of tabs or takes it out, `c` checks it, `u` updates it, `b` starts it with the window or when opened, `k` gives a view another key (Backspace: none), and `x` removes it, asking first. *Install* lists the sources and what they offer: Enter downloads one, checks it, greets it and says what it asks for before you say yes; Alt-A adds a source, `x` takes one away. Only plugins with `pinned = true` have their own button in the row of tabs; the ⊞ button counts the unread of the others.
+**The plugins' panel.** Ctrl-Shift-P (`keys.plugins`; Cmd-Shift-P on macOS), or the ⊞ button at the right of the row of tabs, shows it over the terminal; Tab goes through its three pages, Esc closes it. *Open* lists every view there is to open, the mail's too: each with its key, how its plugin is and its unread count; type a few letters of its name (`fs` finds feishu), and Enter, or 1–9, opens it. *Installed* lists the plugins in the settings, with their versions, where they came from, a later version their source has, and each view's key; there `t` puts one in the row of tabs or takes it out, `c` checks it, `u` updates it, `b` starts it with the window or when opened, `k` gives a view another key (Backspace: none), and `x` removes it, asking first. *Install* lists the sources and what they offer: Enter downloads one, checks it, greets it and says what it asks for before you say yes; Alt-A adds a source, `x` takes one away. Only plugins with `pinned = true` have their own button in the row of tabs; the ⊞ button counts the unread of the others. With `updates.check` on and a plugin installed from a source, the window reads the sources by itself once a day (and when the panel shows, if a day has gone by): a later version puts a dot on the ⊞ button, and *Installed* shows how many plugins have one.
 
 **A view's keys.** A plugin gives each view its keys in its hello: Ctrl-Alt with a letter or a digit, or F1 to F12, so that none takes a key of the shell, of the programs in it, or of the window. `[plugins.NAME.view_keys]` changes them. A key the window or the settings already have, or an earlier plugin in the settings took, is not given: the panel crosses it out and says who has it, and `ut plugin check NAME` says the same.
 
@@ -462,7 +462,7 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | Your own themes | `%APPDATA%\unifyterm\themes` | `~/Library/Application Support/unifyterm/themes` | `~/.config/unifyterm/themes` |
 | History, mail (`mail.db`, its files in `mail-files/`), secrets (`secrets.db`), log, links, command lists (`programs/`) | `%LOCALAPPDATA%\unifyterm` | `~/Library/Application Support/unifyterm` | `~/.local/share/unifyterm` |
 
-The history is one SQLite file, `history.db`; a copy works on every system. `update.json` beside it keeps what GitHub last said about the latest version (`updates.check`): once a day the window asks `api.github.com` for it, telling it only `unifyterm/VERSION`.
+The history is one SQLite file, `history.db`; a copy works on every system. `update.json` beside it keeps what GitHub last said about the latest version (`updates.check`): once a day the window asks `api.github.com` for it, telling it only `unifyterm/VERSION`. With a plugin installed from a source, the same setting has the window read the sources' `plugins.json` once a day.
 
 ## Known limits
 

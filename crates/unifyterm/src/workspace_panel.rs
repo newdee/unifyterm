@@ -4,7 +4,9 @@
 //! program (the sources read, a plugin downloaded and greeted) is done in the background; what the
 //! settings file is told is done as `ut plugin` does it, and the file read again at once.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{AppContext as _, Context, Entity, Window};
@@ -31,6 +33,60 @@ pub(crate) struct Prepared {
     version: String,
     /// The plugin's folder was made for this look: it goes when the install is not taken.
     made_folder: Made,
+}
+
+/// How long what the sources offer is used before they are read again by themselves.
+const READ_EVERY: Duration = Duration::from_hours(24);
+/// How often the window looks whether the sources are due; a read that failed is tried again then.
+pub(crate) const LOOK_EVERY: Duration = Duration::from_hours(1);
+
+/// What the sources offer, as this window knows it, and the later versions of the plugins
+/// installed from them: the panel's installed page and the plugins' button both say these.
+#[derive(Debug, Default)]
+pub(crate) struct Sources {
+    pub(crate) catalog: Catalog,
+    /// When every source was last read (some may have given no answer).
+    read_at: Option<Instant>,
+    /// When the last read began: a read is not begun again within [`LOOK_EVERY`].
+    begun_at: Option<Instant>,
+    /// Counts the reads begun: a read's answer is taken only when no later read began.
+    reads: u64,
+    /// Each plugin installed from a source that offers a later version: its name, that version.
+    pub(crate) later: BTreeMap<String, String>,
+}
+
+impl Sources {
+    /// Whether the sources are to be read again by themselves at `now`: never read, or read
+    /// [`READ_EVERY`] ago, and no read begun within [`LOOK_EVERY`].
+    fn due(&self, now: Instant) -> bool {
+        let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at));
+        since(self.read_at).is_none_or(|since| since >= READ_EVERY)
+            && since(self.begun_at).is_none_or(|since| since >= LOOK_EVERY)
+    }
+}
+
+/// How a read of the sources is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// The person asked: the panel says it reads, and what went wrong.
+    Said,
+    /// By itself (`updates.check`): nothing said; what went wrong goes to the log.
+    Quiet,
+}
+
+/// Each plugin of `installed` (its name, where it came from) whose source offers a later version:
+/// its name, that version.
+fn later_versions(offers: &[Offer], installed: &[(String, source::Installed)]) -> BTreeMap<String, String> {
+    installed
+        .iter()
+        .filter_map(|(name, kept)| {
+            offers
+                .iter()
+                .find(|offer| offer.offered.name == *name && offer.source == kept.source)
+                .filter(|offer| source::later(&offer.offered.version, &kept.version))
+                .map(|offer| (name.clone(), offer.offered.version.clone()))
+        })
+        .collect()
 }
 
 /// Whether a plugin's folder was made for a look.
@@ -135,6 +191,7 @@ impl Workspace {
             return;
         }
         self.panel_shown = true;
+        self.read_sources_if_due(cx);
         let snapshot = self.panel_snapshot();
         self.panel.update(cx, |panel, cx| {
             panel.model.opened();
@@ -207,14 +264,7 @@ impl Workspace {
                 }),
             }
             let from_source = data.as_deref().and_then(|data| source::installed(data, &one.name));
-            let latest = match (&catalog, &from_source) {
-                (Catalog::Read { offers, .. }, Some(kept)) => offers
-                    .iter()
-                    .find(|offer| offer.offered.name == one.name && offer.source == kept.source)
-                    .filter(|offer| source::later(&offer.offered.version, &kept.version))
-                    .map(|offer| offer.offered.version.clone()),
-                _ => None,
-            };
+            let latest = self.sources.later.get(&one.name).cloned();
             installed.push(Installed {
                 name: one.name.clone(),
                 icon: one.icon.clone(),
@@ -243,7 +293,7 @@ impl Workspace {
 
     /// The catalog, each offer with the version installed of it.
     fn catalog_with_installed(&self) -> Catalog {
-        let Catalog::Read { offers, unread } = &self.catalog else { return self.catalog.clone() };
+        let Catalog::Read { offers, unread } = &self.sources.catalog else { return self.sources.catalog.clone() };
         let data = unifyterm_history::data_directory().ok();
         let offers = offers
             .iter()
@@ -405,6 +455,8 @@ impl Workspace {
             Ask::RemoveSource(given) => self.remove_source(&given, cx),
             Ask::ReadCatalog => self.read_catalog(cx),
         }
+        // A plugin installed, updated or removed: its later version is known again.
+        self.note_later();
         self.refresh_panel(cx);
         cx.notify();
     }
@@ -444,27 +496,87 @@ impl Workspace {
         self.panel.update(cx, |panel, cx| panel.busy(Some(text), cx));
     }
 
+    /// The sources read, the person having asked (the install page, a source added or taken away).
     fn read_catalog(&mut self, cx: &mut Context<'_, Self>) {
+        self.read_sources_as(Reading::Said, cx);
+    }
+
+    /// The sources read by themselves when they are due (`updates.check`, and a plugin installed
+    /// from one): when the window opens, each [`LOOK_EVERY`], and when the panel shows.
+    pub(crate) fn read_sources_if_due(&mut self, cx: &mut Context<'_, Self>) {
+        // `ut plugin update` writes down the version it took after the settings: the window may
+        // have read the settings before that, so the later versions are looked at again here too.
+        self.note_later();
+        cx.notify();
+        if !self.settings.config.updates.check || !self.sources.due(Instant::now()) {
+            return;
+        }
         let Ok(data) = unifyterm_history::data_directory() else { return };
-        self.catalog = Catalog::Reading;
-        self.busy("Reading the sources…".to_owned(), cx);
+        if self.settings.config.plugins.keys().any(|name| source::installed(&data, name).is_some()) {
+            self.read_sources_as(Reading::Quiet, cx);
+        }
+    }
+
+    /// Reads the sources in the background. A quiet read keeps what was read before until the
+    /// answer comes; a read begun later wins over one begun before it.
+    fn read_sources_as(&mut self, how: Reading, cx: &mut Context<'_, Self>) {
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        self.sources.reads += 1;
+        self.sources.begun_at = Some(Instant::now());
+        let this_read = self.sources.reads;
+        if how == Reading::Said || self.sources.catalog == Catalog::NotRead {
+            self.sources.catalog = Catalog::Reading;
+        }
+        if how == Reading::Said {
+            self.busy("Reading the sources…".to_owned(), cx);
+        }
         cx.spawn(async move |this, cx| {
             let read = cx.background_spawn(async move { read_sources(&data) }).await;
             let _ = this.update(cx, |this, cx| {
-                match read {
-                    Ok((offers, unread)) => {
-                        this.catalog = Catalog::Read { offers, unread };
-                        this.panel.update(cx, |panel, cx| panel.busy(None, cx));
+                if this.sources.reads != this_read {
+                    return;
+                }
+                match (read, how) {
+                    (Ok((offers, unread)), _) => {
+                        this.sources.catalog = Catalog::Read { offers, unread };
+                        this.sources.read_at = Some(Instant::now());
+                        if how == Reading::Said {
+                            this.panel.update(cx, |panel, cx| panel.busy(None, cx));
+                        }
                     }
-                    Err(error) => {
-                        this.catalog = Catalog::Read { offers: Vec::new(), unread: Vec::new() };
+                    (Err(error), Reading::Said) => {
+                        this.sources.catalog = Catalog::Read { offers: Vec::new(), unread: Vec::new() };
                         this.say_in_panel(format!("{error:#}"), cx);
                     }
+                    (Err(error), Reading::Quiet) => {
+                        log::warn!("plugins: the sources were not read: {error:#}");
+                        // Nothing read before: the install page reads them again, and says why not.
+                        if this.sources.catalog == Catalog::Reading {
+                            this.sources.catalog = Catalog::NotRead;
+                        }
+                    }
                 }
+                this.note_later();
                 this.refresh_panel(cx);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The later versions of the plugins installed from a source, from what the sources offer
+    /// (kept as they were while the sources have not been read).
+    pub(crate) fn note_later(&mut self) {
+        let Catalog::Read { offers, .. } = &self.sources.catalog else { return };
+        let Ok(data) = unifyterm_history::data_directory() else { return };
+        let installed: Vec<(String, source::Installed)> = self
+            .settings
+            .config
+            .plugins
+            .keys()
+            .filter_map(|name| Some((name.clone(), source::installed(&data, name)?)))
+            .collect();
+        self.sources.later = later_versions(offers, &installed);
     }
 
     fn check_plugin(&mut self, name: String, cx: &mut Context<'_, Self>) {
@@ -772,5 +884,64 @@ mod tests {
         );
         assert_eq!(unread.len(), 1);
         assert_eq!(unread[0].0, gone);
+    }
+
+    fn offer(source: &str, name: &str, version: &str) -> Offer {
+        let offered: source::Offered = serde_json::from_value(serde_json::json!({
+            "name": name, "title": name, "version": version, "description": "", "builds": {}
+        }))
+        .expect("an offer");
+        Offer { source: source.to_owned(), offered, installed: None }
+    }
+
+    fn kept(source: &str, version: &str) -> source::Installed {
+        source::Installed { source: source.to_owned(), version: version.to_owned(), program: PathBuf::from("p") }
+    }
+
+    #[test]
+    fn a_later_version_is_one_the_plugin_s_own_source_offers() {
+        let offers = [
+            offer("a/one", "feishu", "0.2.2"),
+            offer("b/two", "mail", "9.0.0"),
+            offer("a/one", "mail", "0.1.0"),
+            offer("a/one", "same", "1.0.0"),
+            offer("a/one", "older", "0.9.0"),
+            offer("a/one", "pre", "1.1.0-rc.1"),
+        ];
+        let installed = [
+            ("feishu".to_owned(), kept("a/one", "0.2.1")),
+            ("mail".to_owned(), kept("a/one", "0.1.0")),
+            ("same".to_owned(), kept("a/one", "1.0.0")),
+            ("older".to_owned(), kept("a/one", "1.0.0")),
+            ("pre".to_owned(), kept("a/one", "1.0.0")),
+            ("gone".to_owned(), kept("c/three", "0.1.0")),
+        ];
+        let later = later_versions(&offers, &installed);
+        let expected: BTreeMap<String, String> =
+            [("feishu", "0.2.2"), ("pre", "1.1.0-rc.1")].map(|(name, version)| (name.into(), version.into())).into();
+        // `mail` 9.0.0 is in another source: not its own. `pre`: as `source::later` orders it.
+        assert_eq!(later, expected);
+        assert_eq!(
+            source::later("1.1.0-rc.1", "1.0.0"),
+            later.contains_key("pre"),
+            "the same order as ut plugin update"
+        );
+        assert!(later_versions(&[], &installed).is_empty(), "nothing offered: nothing later");
+        assert!(later_versions(&offers, &[]).is_empty(), "nothing installed from a source: nothing later");
+    }
+
+    #[test]
+    fn the_sources_are_read_by_themselves_once_a_day_and_tried_again_each_hour() {
+        let start = Instant::now();
+        let mut sources = Sources::default();
+        assert!(sources.due(start), "never read");
+        sources.begun_at = Some(start);
+        assert!(!sources.due(start + LOOK_EVERY / 2), "a read begun: not begun again");
+        assert!(sources.due(start + LOOK_EVERY), "no answer within the hour: tried again");
+        sources.read_at = Some(start + Duration::from_secs(5));
+        assert!(!sources.due(start + LOOK_EVERY), "read: not again within the day");
+        assert!(!sources.due(start + READ_EVERY), "a day after the read began, not after it ended");
+        assert!(sources.due(start + Duration::from_secs(5) + READ_EVERY), "a day after the read");
+        assert!(!sources.due(start), "a clock before the read: not due, no panic");
     }
 }
