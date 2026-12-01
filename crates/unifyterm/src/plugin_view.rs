@@ -15,6 +15,7 @@ pub(crate) mod chart;
 mod form;
 mod log;
 pub(crate) mod table;
+mod threads;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -130,6 +131,8 @@ pub(crate) struct PluginView {
     items: Vec<Item>,
     chosen: Option<String>,
     thread: Option<Thread>,
+    /// The conversations read: one chosen again shows at once while it is read anew.
+    kept: threads::Kept,
     /// The messages whose quoted part shows.
     quotes_open: HashSet<String>,
     nav: inbox::Nav<Pending>,
@@ -145,6 +148,8 @@ pub(crate) struct PluginView {
     /// last is of what no longer shows (another view, another item), and is let go.
     lists_asked: u64,
     threads_asked: u64,
+    /// The last conversation asked that the plugin answered: below the asked, one is being read.
+    threads_answered: u64,
     stream: ScrollHandle,
     list_scroll: ScrollHandle,
     overlay_scroll: ScrollHandle,
@@ -195,6 +200,7 @@ impl PluginView {
             items: Vec::new(),
             chosen: None,
             thread: None,
+            kept: threads::Kept::default(),
             quotes_open: HashSet::new(),
             nav: inbox::Nav::default(),
             writing: None,
@@ -204,6 +210,7 @@ impl PluginView {
             note: None,
             lists_asked: 0,
             threads_asked: 0,
+            threads_answered: 0,
             stream: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
             overlay_scroll: ScrollHandle::new(),
@@ -283,6 +290,8 @@ impl PluginView {
             if !matches!(self.log.stream, log::Stream::Ended(_)) {
                 self.log.stream = log::Stream::Closed;
             }
+            // Nor is what it gave kept: this run may give otherwise.
+            self.kept.clear();
             self.manifest = manifest;
             if self.manifest.is_some() {
                 // First, the first view opened directly (one of one item has no item yet).
@@ -350,19 +359,10 @@ impl PluginView {
     /// Reads the conversation `id` again in place: the message at the cursor stays the one it was.
     fn read_thread_again(&mut self, id: String, cx: &mut Context<'_, Self>) {
         let Some(view) = self.current_view().map(|view| view.id.clone()) else { return };
-        let was = self.current_message().map(|message| message.id.clone());
         self.threads_asked += 1;
         let asked = self.threads_asked;
-        self.ask(Ask::Thread(ThreadGetParams { view, id }), cx, move |this, got, _| match got {
-            _ if asked != this.threads_asked => {}
-            Ok(Answer::Thread(thread)) => {
-                let last = thread.messages.len().saturating_sub(1);
-                this.nav.message_at =
-                    was.and_then(|was| thread.messages.iter().position(|message| message.id == was)).unwrap_or(last);
-                this.thread = Some(thread);
-            }
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+        self.ask(Ask::Thread(ThreadGetParams { view: view.clone(), id }), cx, move |this, got, _| {
+            this.thread_answered(&view, asked, got, threads::Cursor::Kept);
         });
     }
 
@@ -1128,21 +1128,40 @@ impl PluginView {
         if self.chosen.as_ref() != Some(&id) {
             self.quotes_open.clear();
             self.nav.visual = None;
+            // What was read of it last shows at once while it is read anew; else nothing shows
+            // till it is read, not the conversation chosen before.
+            self.thread = self.kept.get(&view, &id).cloned();
+            self.nav.message_at = self.thread.as_ref().map_or(0, |thread| thread.messages.len().saturating_sub(1));
         }
         self.chosen = Some(id.clone());
         self.keep_writing_if_it_stays();
         self.list_scroll.scroll_to_item(self.items.iter().position(|item| item.id == id).unwrap_or(0));
         self.threads_asked += 1;
         let asked = self.threads_asked;
-        self.ask(Ask::Thread(ThreadGetParams { view, id }), cx, move |this, got, _| match got {
-            _ if asked != this.threads_asked => {}
-            Ok(Answer::Thread(thread)) => {
-                this.nav.message_at = thread.messages.len().saturating_sub(1);
-                this.thread = Some(thread);
-            }
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+        self.ask(Ask::Thread(ThreadGetParams { view: view.clone(), id }), cx, move |this, got, _| {
+            this.thread_answered(&view, asked, got, threads::Cursor::FollowsLast);
         });
+    }
+
+    /// The plugin's answer for a conversation of `view`, asked as the `asked`th. A conversation is
+    /// kept (one asked before the last too); it shows when it is of the last asked, the cursor
+    /// placed as `cursor` says. What else it answered is said, of the last asked only.
+    fn thread_answered(&mut self, view: &str, asked: u64, got: Result<Answer, String>, cursor: threads::Cursor) {
+        if let Ok(Answer::Thread(thread)) = &got {
+            self.kept.keep(view, thread.clone());
+        }
+        if asked != self.threads_asked {
+            return;
+        }
+        self.threads_answered = asked;
+        match got {
+            Ok(Answer::Thread(thread)) => {
+                self.nav.message_at = threads::cursor_after(self.thread.as_ref(), self.nav.message_at, &thread, cursor);
+                self.thread = Some(thread);
+            }
+            Ok(_) => self.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => self.note = Some((why, Tone::Wrong)),
+        }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2518,6 +2537,10 @@ impl PluginView {
                 self.status.clone()
             } else if self.items.is_empty() {
                 "Nothing here yet.".to_owned()
+            } else if self.chosen.is_some() && self.threads_answered < self.threads_asked {
+                "reading…".to_owned()
+            } else if self.chosen.is_some() {
+                "This conversation was not read.".to_owned()
             } else {
                 "Choose one on the left.".to_owned()
             };
