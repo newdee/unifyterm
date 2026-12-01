@@ -223,6 +223,7 @@ impl Client {
     fn keep(&mut self, event: Event) {
         match event {
             Event::Message(Incoming::Notification { method, params }) => match Notice::parse(&method, params) {
+                Ok(Notice::ManifestChanged(offered)) => self.take_manifest(*offered),
                 Ok(notice) => self.notices.push(notice),
                 Err(error) => self.said.push(format!("{error:#}")),
             },
@@ -241,6 +242,30 @@ impl Client {
             Event::Message(Incoming::Response { .. }) => {}
             Event::Unreadable(why) | Event::Said(why) => self.said.push(why),
             Event::Ended => self.ended = true,
+        }
+    }
+
+    /// What the plugin offers now, said while it runs (`manifest/changed`): checked as its hello was,
+    /// it is what the plugin offers from now on, and passed on (as checked) with the notices; what
+    /// of it was left out is said. One that names another plugin, or that does not hold to the
+    /// rules, is not taken: the one before stays.
+    fn take_manifest(&mut self, offered: Manifest) {
+        if offered.name != self.manifest.name {
+            self.said.push(format!(
+                "manifest/changed names {:?}, not {:?}: a plugin's name stays while it runs; not taken",
+                offered.name, self.manifest.name
+            ));
+            return;
+        }
+        match offered.check() {
+            Ok((manifest, left_out)) => {
+                for why in left_out {
+                    self.said.push(format!("manifest/changed: left out: {why}"));
+                }
+                self.manifest = manifest.clone();
+                self.notices.push(Notice::ManifestChanged(Box::new(manifest)));
+            }
+            Err(error) => self.said.push(format!("manifest/changed not taken: {error:#}")),
         }
     }
 

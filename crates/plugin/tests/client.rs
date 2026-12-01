@@ -204,6 +204,33 @@ fn what_a_plugin_says_unasked_is_kept_until_asked_for() {
     client.shutdown();
 }
 
+#[test]
+fn what_a_plugin_offers_changes_while_it_runs_and_not_under_another_name() {
+    let data = tempfile::tempdir().expect("a folder");
+    let (mut client, _) =
+        Client::start(&fake(&["--manifest-change", "100"]), &hello(data.path().to_owned()), host(data.path()))
+            .expect("started");
+    assert_eq!(client.manifest.views[0].filters, ["All", "Unread"], "as it said at first");
+    let mut notices = Vec::new();
+    for _ in 0..20 {
+        notices.extend(client.notices(Duration::from_millis(200)));
+        if !notices.is_empty() {
+            break;
+        }
+    }
+    let changed: Vec<_> = notices.iter().filter(|notice| matches!(notice, Notice::ManifestChanged(_))).collect();
+    assert_eq!(changed.len(), 1, "the one under another name is not passed on: {notices:?}");
+    let Notice::ManifestChanged(manifest) = changed[0] else { unreachable!() };
+    assert_eq!(manifest.views[0].id, "pinned", "a view more, first");
+    assert_eq!(manifest.views[1].filters, ["All", "Unread", "Starred"], "passed on as checked");
+    assert_eq!(client.manifest.views[1].filters, ["All", "Unread", "Starred"], "what it offers from now on");
+    assert!(client.manifest.actions.iter().any(|action| action.id == "star"));
+    let said = client.said();
+    assert!(said.iter().any(|line| line.contains("a plugin's name stays while it runs")), "{said:?}");
+    assert_eq!(client.manifest.name, "fake");
+    client.shutdown();
+}
+
 /// The pretend container plugin, greeted.
 fn containers(data: &std::path::Path) -> Client {
     let (client, left_out) =

@@ -284,7 +284,10 @@ impl PluginView {
         if up {
             self.run = shown.run;
         }
-        if manifest != self.manifest || again {
+        if manifest != self.manifest && !again && self.manifest.is_some() && manifest.is_some() {
+            // The same run said it offers otherwise now (`manifest/changed`): what is shown stays.
+            self.manifest_changed(manifest, cx);
+        } else if manifest != self.manifest || again {
             let first = self.manifest.is_none();
             // Another run of the plugin (or none): a stream of the run before is gone with it.
             if !matches!(self.log.stream, log::Stream::Ended(_)) {
@@ -304,6 +307,31 @@ impl PluginView {
         }
         if changed {
             cx.notify();
+        }
+    }
+
+    /// What the plugin offers changed while it runs: the view shown stays (by its id), with the
+    /// filter chosen (by its name) and the item chosen, and is read again (a log's stream goes on);
+    /// a filter gone, the first; the view gone, the first opened directly.
+    fn manifest_changed(&mut self, manifest: Option<Manifest>, cx: &mut Context<'_, Self>) {
+        let before = self.views().to_vec();
+        self.manifest = manifest;
+        match stay_at(&before, self.views(), self.view, self.filter) {
+            Some((view, Some(filter))) => {
+                (self.view, self.filter) = (view, filter);
+                if !self.is_log() {
+                    self.read_list(cx);
+                }
+            }
+            Some((view, None)) => {
+                self.view = view;
+                self.set_filter(0, cx);
+            }
+            None => {
+                let directly = self.views().iter().position(View::listed).unwrap_or(0);
+                self.reset_view(directly, cx);
+                self.read_list(cx);
+            }
         }
     }
 
@@ -595,9 +623,14 @@ impl PluginView {
     /// The view `at` shown in place of the one shown, with its first filter and nothing chosen; a
     /// log that was shown is no longer read, a table starts afresh.
     fn switch_view(&mut self, at: usize, cx: &mut Context<'_, Self>) {
-        if at == self.view {
-            return;
+        if at != self.view {
+            self.reset_view(at, cx);
         }
+    }
+
+    /// The view `at` shown afresh, as [`Self::switch_view`] shows another, even at the place of the
+    /// one shown (another view may be there now: the plugin's views changed).
+    fn reset_view(&mut self, at: usize, cx: &mut Context<'_, Self>) {
         self.close_log(cx);
         (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
         // What was said of the view before is not of this one.
@@ -1759,6 +1792,21 @@ fn is_direction_mark(c: char) -> bool {
 fn host_takes(key: &Key) -> bool {
     matches!(key.name.as_str(), "escape" | "enter" | "tab")
         || key.typed.is_some_and(|c| unifyterm_plugin::keys::EVERYWHERE.iter().any(|taken| taken.key == c))
+}
+
+/// Where the person stays when the plugin's views change from `before` to `after`, with the view
+/// `view` of `before` shown at its filter `filter`: the place of that view in `after` (by its id)
+/// and of that filter in it (by its name; none, gone). None: the view is gone.
+fn stay_at(before: &[View], after: &[View], view: usize, filter: usize) -> Option<(usize, Option<usize>)> {
+    let shown = before.get(view)?;
+    // Of another kind now, it is another view, drawn and read otherwise.
+    let at = after.iter().position(|kept| kept.id == shown.id && kept.kind == shown.kind)?;
+    let filter = match shown.filters.get(filter) {
+        Some(name) => after[at].filters.iter().position(|kept| kept == name),
+        // It had none: kept while it has none still; filters it has now begin at the first.
+        None => after[at].filters.is_empty().then_some(0),
+    };
+    Some((at, filter))
 }
 
 /// The keys of every part, as `?` lists them first.
@@ -3310,6 +3358,36 @@ mod tests {
         };
         let mut nav: inbox::Nav<()> = inbox::Nav { zone, ..inbox::Nav::default() };
         matches!(inbox::take(&mut nav, key, &facts), Outcome::Do(Step::Source(..)))
+    }
+
+    #[test]
+    fn as_the_plugin_s_views_change_the_one_shown_stays_with_its_filter() {
+        let views = |json: serde_json::Value| -> Vec<View> { serde_json::from_value(json).expect("views") };
+        let before = views(serde_json::json!([
+            {"id": "all", "kind": "agenda", "title": "All", "filters": ["All", "Work"]},
+            {"id": "out", "kind": "log", "title": "Out"},
+        ]));
+        // A calendar added: its filter is new, the one chosen moves along.
+        let after = views(serde_json::json!([
+            {"id": "new", "kind": "inbox", "title": "New"},
+            {"id": "all", "kind": "agenda", "title": "All", "filters": ["All", "Home", "Work"]},
+            {"id": "out", "kind": "log", "title": "Out"},
+        ]));
+        assert_eq!(stay_at(&before, &after, 0, 1), Some((1, Some(2))), "by id, by name");
+        assert_eq!(stay_at(&before, &after, 1, 0), Some((2, Some(0))), "no filters before or after");
+        // The filter chosen removed: the view stays, the filter is said gone.
+        let fewer = views(serde_json::json!([{"id": "all", "kind": "agenda", "title": "All", "filters": ["All"]}]));
+        assert_eq!(stay_at(&before, &fewer, 0, 1), Some((0, None)));
+        assert_eq!(stay_at(&before, &fewer, 1, 0), None, "the view gone");
+        // Filters where it had none: begun at the first, as a filter changed.
+        let filtered = views(serde_json::json!([{"id": "out", "kind": "log", "title": "Out", "filters": ["Errors"]}]));
+        assert_eq!(stay_at(&before, &filtered, 1, 0), Some((0, None)));
+        // The same id of another kind is another view.
+        let other = views(
+            serde_json::json!([{"id": "out", "kind": "table", "title": "Out", "columns": [{"id": "a", "title": "A"}]}]),
+        );
+        assert_eq!(stay_at(&before, &other, 1, 0), None);
+        assert_eq!(stay_at(&before, &after, 7, 0), None, "a place that was not there");
     }
 
     #[test]

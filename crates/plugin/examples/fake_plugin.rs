@@ -15,6 +15,9 @@
 //! --crash-after N    end, unasked, after N answers
 //! --notify-every MS  tell of a new message (and the unread count) this often
 //! --change-every MS  add a message to Lin's conversation (c1) this often, and say it changed (view/changed)
+//! --manifest-change MS  after this long, say it offers otherwise (manifest/changed): first under another
+//!                    name (not to be taken), then with a view more first ("Pinned"), a filter more on
+//!                    Chats ("Starred") and an action more
 //! --stderr           write a line on standard error first, and one for the log (`host/log`)
 //! --sloppy           offer an action that sends and asks nothing first
 //! --long             write a line longer than a message may be before each answer
@@ -56,6 +59,7 @@ struct Asked {
     crash_after: Option<u64>,
     notify_every: Option<u64>,
     change_every: Option<u64>,
+    manifest_change: Option<u64>,
     wrong: Vec<Wrong>,
 }
 
@@ -76,6 +80,7 @@ fn asked() -> Asked {
             "--crash-after" => asked.crash_after = number(),
             "--notify-every" => asked.notify_every = number(),
             "--change-every" => asked.change_every = number(),
+            "--manifest-change" => asked.manifest_change = number(),
             "--garbage" => asked.wrong.push(Wrong::Garbage),
             "--stderr" => asked.wrong.push(Wrong::Stderr),
             "--sloppy" => asked.wrong.push(Wrong::Sloppy),
@@ -399,6 +404,31 @@ fn answer(
     }
 }
 
+/// `--manifest-change`: after `after` ms, says it offers otherwise, first under another name (not
+/// to be taken), then with a view more first ("Pinned"), a filter more on Chats ("Starred") and an
+/// action more.
+fn offer_otherwise(asked: &Asked, after: u64, out: Arc<Mutex<std::io::Stdout>>) {
+    let mut renamed = manifest(asked);
+    renamed["name"] = json!("someone-else");
+    let mut more = manifest(asked);
+    if let Some(filters) = more["views"][0]["filters"].as_array_mut() {
+        filters.push(json!("Starred"));
+    }
+    if let Some(actions) = more["actions"].as_array_mut() {
+        actions.push(json!({"id": "star", "title": "Star", "key": "s", "on": "item", "views": ["chats"]}));
+    }
+    // A view more, first: the one shown stays by its id, not its place.
+    if let Some(views) = more["views"].as_array_mut() {
+        views.insert(0, json!({"id": "pinned", "kind": "inbox", "title": "Pinned"}));
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(after));
+        for offered in [renamed, more] {
+            send(&out, &json!({"jsonrpc": "2.0", "method": "manifest/changed", "params": offered}).to_string());
+        }
+    });
+}
+
 fn main() {
     let asked = asked();
     let out = Arc::new(Mutex::new(std::io::stdout()));
@@ -431,6 +461,9 @@ fn main() {
                 }
             }
         });
+    }
+    if let Some(after) = asked.manifest_change {
+        offer_otherwise(&asked, after, Arc::clone(&out));
     }
     if let Some(every) = asked.change_every {
         let out = Arc::clone(&out);

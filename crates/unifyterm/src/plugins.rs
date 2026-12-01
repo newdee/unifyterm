@@ -394,6 +394,17 @@ impl Plugins {
                     }
                     Notice::LogEnded(ended) => came.logs.push((name.clone(), ViewNotice::Ended(ended))),
                     Notice::ChartPoints(points) => came.logs.push((name.clone(), ViewNotice::Points(points))),
+                    // What it offers changed while it runs (checked already): the same run, so its
+                    // counts and its streams stay; its view takes the new views, filters and actions.
+                    Notice::ManifestChanged(manifest) => {
+                        for clash in unifyterm_plugin::keys::taken_in(&manifest) {
+                            log::warn!("plugins.{name}: {clash}, UnifyTerm's key there");
+                        }
+                        (one.icon, one.title, one.accent) =
+                            (manifest.icon.clone(), manifest.title.clone(), manifest.accent);
+                        one.manifest = Some(*manifest);
+                        came.changed = true;
+                    }
                     Notice::Log(_) | Notice::Unknown(_) => {}
                 },
             }

@@ -184,6 +184,9 @@ pub enum Notice {
     LogEnded(LogEnded),
     /// New points of a chart's series.
     ChartPoints(ChartPoints),
+    /// What it offers changed while it runs (a calendar added, and its filter): the whole of it,
+    /// as `initialize` answered. As read, then as checked once the client took it in.
+    ManifestChanged(Box<Manifest>),
     /// A notification this version does not know: passed over.
     Unknown(String),
 }
@@ -201,6 +204,9 @@ impl Notice {
             "log/lines" => Self::LogLines(serde_json::from_value(params).with_context(|| read("log/lines"))?),
             "log/ended" => Self::LogEnded(serde_json::from_value(params).with_context(|| read("log/ended"))?),
             "chart/points" => Self::ChartPoints(serde_json::from_value(params).with_context(|| read("chart/points"))?),
+            "manifest/changed" => Self::ManifestChanged(Box::new(
+                serde_json::from_value(params).with_context(|| read("manifest/changed"))?,
+            )),
             other => Self::Unknown(other.to_owned()),
         })
     }
@@ -216,6 +222,7 @@ impl Notice {
             Self::LogLines(lines) => notification("log/lines", lines),
             Self::LogEnded(ended) => notification("log/ended", ended),
             Self::ChartPoints(points) => notification("chart/points", points),
+            Self::ManifestChanged(manifest) => notification("manifest/changed", manifest),
             Self::Unknown(method) => bail!("no notification of the method {method:?} to send"),
         }
     }
@@ -343,6 +350,13 @@ mod tests {
                 view: "cpu".into(),
                 series: vec![crate::types::SeriesPoints { id: "a".into(), points: vec![[1., 0.5]] }],
             }),
+            Notice::ManifestChanged(Box::new(Manifest {
+                protocol: 1,
+                name: "ics".into(),
+                title: "Calendars".into(),
+                version: "0.1.0".into(),
+                ..Manifest::default()
+            })),
         ];
         for notice in notices {
             let Incoming::Notification { method, params } = decode(&notice.line().expect("written")).expect("read")
