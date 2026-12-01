@@ -9,7 +9,7 @@
 # -Type: plain characters are sent as text (WM_CHAR, the path an input
 # method's finished text takes, so Chinese works). In braces:
 #   {ENTER} {ESC} {TAB} {BACKSPACE} {UP} {DOWN} {LEFT} {RIGHT} {HOME} {END}
-#   {DELETE} {PGUP} {PGDN} {F1}..{F12}      a key
+#   {DELETE} {PGUP} {PGDN} {SPACE} {F1}..{F12}  a key
 #   {WAIT:500}                               pause, in milliseconds
 #   {CLICK:x,y} {RCLICK:x,y} {DCLICK:x,y}    a click at a point of the window's content
 #   {MOVE:x,y}                               the pointer to a point, with no button
@@ -97,7 +97,7 @@ public static class Win {
 [void][Win]::SetProcessDPIAware()
 
 $vk = @{ ENTER = 0x0D; ESC = 0x1B; TAB = 0x09; BACKSPACE = 0x08; UP = 0x26; DOWN = 0x28; LEFT = 0x25; RIGHT = 0x27
-         HOME = 0x24; END = 0x23; DELETE = 0x2E; PGUP = 0x21; PGDN = 0x22
+         HOME = 0x24; END = 0x23; DELETE = 0x2E; PGUP = 0x21; PGDN = 0x22; SPACE = 0x20
          # The keys of punctuation, as a US keyboard has them: {KEY:SHIFT+SLASH} is ?, {KEY:SHIFT+PERIOD} is >.
          SLASH = 0xBF; PERIOD = 0xBE; COMMA = 0xBC }
 1..12 | ForEach-Object { $vk["F$_"] = 0x6F + $_ }
