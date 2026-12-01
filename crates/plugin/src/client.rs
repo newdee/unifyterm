@@ -10,6 +10,8 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -54,6 +56,9 @@ enum Event {
     Ended,
 }
 
+/// A started plugin's pipes: lines to write to it, what it says, and whether its notices are wanted.
+type Pipes = (Sender<String>, Receiver<Event>, Arc<AtomicBool>);
+
 /// A plugin started and greeted.
 #[derive(Debug)]
 pub struct Client {
@@ -66,6 +71,9 @@ pub struct Client {
     /// What it offers, as checked ([`Manifest::check`]).
     pub manifest: Manifest,
     notices: Vec<Notice>,
+    /// Whether its notices are wanted (the window's are; `ut mcp`'s, a tool's only, are not): the
+    /// thread that reads it passes over those not wanted, so that none wait unread.
+    wanted: Arc<AtomicBool>,
     said: Vec<String>,
     ended: bool,
     /// Answers what the plugin asks: its secrets, the browser.
@@ -88,7 +96,7 @@ impl Client {
         unifyterm_process::apart(&mut start);
         let mut child = start.spawn().with_context(|| format!("start {program}"))?;
         match Self::pipes(&mut child) {
-            Ok((to_plugin, events)) => Self::greet(child, to_plugin, events, program, params, host),
+            Ok((to_plugin, events, wanted)) => Self::greet(child, (to_plugin, events, wanted), program, params, host),
             Err(error) => {
                 // Not left running with no one to end it.
                 unifyterm_process::stop(&mut child);
@@ -98,7 +106,7 @@ impl Client {
     }
 
     /// Takes the started plugin's pipes and sets a thread to write to it and two to read it.
-    fn pipes(child: &mut Child) -> Result<(Sender<String>, Receiver<Event>)> {
+    fn pipes(child: &mut Child) -> Result<Pipes> {
         let mut stdin = child.stdin.take().context("the plugin's standard input")?;
         let stdout = child.stdout.take().context("the plugin's standard output")?;
         let stderr = child.stderr.take().context("the plugin's standard error")?;
@@ -115,9 +123,11 @@ impl Client {
             .context("a thread to write to the plugin")?;
         let (send, events) = mpsc::channel();
         let lines = send.clone();
+        let wanted = Arc::new(AtomicBool::new(true));
+        let reader_wants = Arc::clone(&wanted);
         std::thread::Builder::new()
             .name("plugin-out".into())
-            .spawn(move || read_lines(stdout, &lines))
+            .spawn(move || read_lines(stdout, &lines, &reader_wants))
             .context("a thread to read the plugin")?;
         std::thread::Builder::new()
             .name("plugin-err".into())
@@ -130,14 +140,13 @@ impl Client {
                 }
             })
             .context("a thread to read the plugin's errors")?;
-        Ok((to_plugin, events))
+        Ok((to_plugin, events, wanted))
     }
 
     /// Says hello to the started plugin and checks what it offers.
     fn greet(
         child: Child,
-        to_plugin: Sender<String>,
-        events: Receiver<Event>,
+        (to_plugin, events, wanted): Pipes,
         program: &str,
         params: &InitializeParams,
         host: Host,
@@ -149,6 +158,7 @@ impl Client {
             next_id: 0,
             manifest: Manifest::default(),
             notices: Vec::new(),
+            wanted,
             said: Vec::new(),
             ended: false,
             host,
@@ -224,7 +234,8 @@ impl Client {
         match event {
             Event::Message(Incoming::Notification { method, params }) => match Notice::parse(&method, params) {
                 Ok(Notice::ManifestChanged(offered)) => self.take_manifest(*offered),
-                Ok(notice) => self.notices.push(notice),
+                Ok(notice) if self.wanted.load(Ordering::Relaxed) => self.notices.push(notice),
+                Ok(_) => {}
                 Err(error) => self.said.push(format!("{error:#}")),
             },
             // Its secrets, the browser: answered at once, also while it is waited for (it may need
@@ -267,6 +278,14 @@ impl Client {
             }
             Err(error) => self.said.push(format!("manifest/changed not taken: {error:#}")),
         }
+    }
+
+    /// Its notices are not wanted from now on (`ut mcp` uses a plugin's tools only, and never asks
+    /// for them): they are passed over as they come, those kept are let go. A changed manifest is
+    /// still taken (its tools may have changed).
+    pub fn notices_unwanted(&mut self) {
+        self.wanted.store(false, Ordering::Relaxed);
+        self.notices.clear();
     }
 
     /// What the plugin said unasked since the last time, waiting at most `wait` for the first.
@@ -348,7 +367,7 @@ impl Drop for Client {
 
 /// Reads the plugin's lines, each at most [`LINE_MOST`] (more is not kept: the rest of such a
 /// line is passed over), and sends each as a message or as why it is none.
-fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>) {
+fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>, wanted: &AtomicBool) {
     let mut reader = BufReader::new(stdout);
     let limit = u64::try_from(LINE_MOST).unwrap_or(u64::MAX) + 1;
     loop {
@@ -368,6 +387,13 @@ fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>) {
                 continue;
             }
             match wire::decode(&text) {
+                // A notice not wanted is passed over here, so that none wait unread; a changed
+                // manifest is still taken.
+                Ok(Incoming::Notification { method, .. })
+                    if !wanted.load(Ordering::Relaxed) && method != "manifest/changed" =>
+                {
+                    continue;
+                }
                 Ok(message) => Event::Message(message),
                 Err(error) => Event::Unreadable(format!("{error:#}")),
             }

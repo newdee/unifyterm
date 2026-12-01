@@ -60,8 +60,11 @@ impl Toolbox {
 
     fn started(&mut self, plugin: &Plugin) -> Option<Client> {
         match Client::start(&plugin.command, &plugin.params, plugin.host.clone()) {
-            Ok((client, left_out)) => {
+            Ok((mut client, left_out)) => {
                 self.said.extend(left_out.into_iter().map(|why| format!("plugins.{}: left out: {why}", plugin.name)));
+                // Only its tools are used: what it says unasked would wait unread for as long as
+                // `ut mcp` runs.
+                client.notices_unwanted();
                 Some(client)
             }
             Err(error) => {

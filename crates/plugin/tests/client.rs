@@ -231,6 +231,34 @@ fn what_a_plugin_offers_changes_while_it_runs_and_not_under_another_name() {
     client.shutdown();
 }
 
+#[test]
+fn notices_not_wanted_are_not_kept_but_a_changed_manifest_is_taken() {
+    let data = tempfile::tempdir().expect("a folder");
+    let (mut client, _) = Client::start(
+        &fake(&["--notify-every", "50", "--manifest-change", "400"]),
+        &hello(data.path().to_owned()),
+        host(data.path()),
+    )
+    .expect("started");
+    // Some come while they are still wanted, and are let go once they are not.
+    std::thread::sleep(Duration::from_millis(150));
+    let _ = client.said();
+    client.notices_unwanted();
+    let mut kept = Vec::new();
+    for _ in 0..10 {
+        kept.extend(client.notices(Duration::from_millis(100)));
+        if client.manifest.views.iter().any(|view| view.id == "pinned") {
+            break;
+        }
+    }
+    assert!(client.manifest.views.iter().any(|view| view.id == "pinned"), "the changed manifest is taken");
+    assert!(
+        kept.iter().all(|notice| matches!(notice, Notice::ManifestChanged(_))),
+        "no badge, no notify kept: {kept:?}"
+    );
+    client.shutdown();
+}
+
 /// The pretend container plugin, greeted.
 fn containers(data: &std::path::Path) -> Client {
     let (client, left_out) =
