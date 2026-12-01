@@ -1,5 +1,34 @@
 # 验收记录
 
+## 2026-12-02 · 第五版宣传片：六个插件（替换网站上的第四版）
+
+用户说："再做一个宣传视频吧，每个插件都做个 demo 放里面，RSS 的测试地址用 https://dfine.tech/atom.xml。除了解说，是否可以生成一些背景音呢？"之后又定了几件事：docker 和 github 用编造的数据；procs 用真实进程，逐帧检查；ics 用本地演示日历；背景音用合成的氛围铺底；替换第四版；删掉旧剪辑；"直接做完发出去"。
+
+- `tools/promo.ps1 -Cut fifth`：片头、docker、procs、github、ics、rss、feishu、片尾。插件来自 `PROMO_PLUGINS`，即 ut-plugins 的一份克隆，用 release 编译，不碰 ut-plugins 正在用的工作目录。
+  - docker：用插件自带的 `fake_docker`，数据来自 `tools/promo/docker-world.ps1`。数据是编造的 shop 服务，每秒重写一次，CPU 和内存有起伏，日志每秒多一行。
+  - github：用 `fake_gh` 加 `tools/promo/github-world.json`，仓库是编造的 acme/shop。
+  - ics：两个编造的日历，事件按当周日期生成，由 `tools/promo/serve.ps1` 只在 127.0.0.1 上提供。
+  - rss：读 dfine.tech/atom.xml（联网）。
+  - feishu：用插件自带的演示群聊。
+  - docker 和 procs 打开视图前先等 5 分钟，这段时间不截图，让 15 分钟窗口的图表有足够的曲线。
+- procs 用真实进程。录制前以中性的名字（shop-api、postgres、node、cargo）启动 procs 自带的 4 个 `spin` 忙进程，让它们排在最上面；打开视图后、第一帧之前关掉详情面板（里面有程序路径）。
+- 背景音：`tools/promo/music.ps1` 用 ffmpeg 合成，四个和弦轮流出现，低通加回声，-30 LUFS。解说版用 `sidechaincompress`，解说时把背景音再压低。
+- 删掉 second、third、fourth 三种旧剪辑，脚本从 1015 行减到大约 590 行。first 保留，因为 README 的 GIF 由它生成。
+
+检查：
+
+- 试录发现的问题都已修正：
+  - docker 光标停在 grafana，它没有日志：改成先关详情再按 `↓`；
+  - 详情面板占位，CPU 列被藏起来：改成先关掉详情；
+  - 图表只有几秒数据：改成先等 5 分钟；
+  - 从日志按 `[` 后光标回到 grafana：改成按 `]` 看所有容器的 CPU；
+  - github 切到 My PRs 后没有选中：补按 `↓`。
+- 逐帧检查 procs 段（每秒 2 帧、14 帧，原始分辨率）：最上面 4 行是演示进程；没有路径，没有 `C:\Users`。其余是这台机器的进程名（Weixin、claude、keepane、火绒的 HrAppStore 等），用户已同意；"User" 列是 "dfine"，和公开网站同名，所以保留（推断）。
+- 全片每 2 秒抽一帧，共 30 帧，看过每个场景。
+- 音频：中英文版峰值 -4.8 / -4.7 dB；无解说版只有背景音，峰值 -18.4 dB。
+- 网站：`tools/site-check.ps1` 7/7 通过（引用的 28 个文件都在、版本 0.20.0、首次加载 1025 KB）。
+- 隐私检查（`stebe|C:\Users|dfines|100.123|100.89|anureka|/Users/dfine`）：新增内容 0 处。
+
 ## 2026-12-02 · `ut mcp` 不再攒插件的通知（0.20.0）
 
 上一节验收时发现的原有问题，用户说"mcp 那个问题也修了"。
