@@ -1,0 +1,312 @@
+//! The keys UnifyTerm takes before a plugin's actions. An action's key is pressed in the part of
+//! a view its `on` names: an item's on the rows, a view's in the list of views (in a calendar, on
+//! the events too), a thread's or a message's in the conversation. There UnifyTerm's own keys
+//! come first; an action on one of them never runs in that view.
+//!
+//! This is the one list: UnifyTerm's keys are tested against it, `ut plugin check` and the window
+//! say an action's key that is taken, and a plugin's tests can ask [`taken_in`]. A change to it is
+//! said in UnifyTerm's release notes: a key that was free may stop running an action.
+
+use std::fmt;
+
+use crate::manifest::{Manifest, Scope, ViewKind};
+
+/// A key UnifyTerm takes before a plugin's action, and what it does there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taken {
+    pub key: char,
+    pub does: &'static str,
+}
+
+const fn key(key: char, does: &'static str) -> Taken {
+    Taken { key, does }
+}
+
+/// In every part of every view: leaving, help, the search, the filters, the parts.
+pub const EVERYWHERE: [Taken; 10] = [
+    key('q', "leave"),
+    key('?', "help"),
+    key('/', "search"),
+    key('f', "next filter"),
+    key('F', "filter before"),
+    key('h', "to the list"),
+    key('1', "to the views"),
+    key('2', "to the list"),
+    key('3', "to the conversation"),
+    key('4', "to the writing"),
+];
+
+/// Moving in a list: of views, of rows, of messages.
+const MOVES: [Taken; 4] =
+    [key('j', "move down"), key('k', "move up"), key('g', "to the first"), key('G', "to the last")];
+
+/// Where the inbox's own keys come before a plugin's (all but a table's, a log's, a chart's and a
+/// calendar's rows): to the conversation, something new.
+const INBOX: [Taken; 2] = [key('l', "to the conversation"), key('c', "write something new")];
+
+const TABLE_ROWS: [Taken; 7] = [
+    key('j', "move down"),
+    key('k', "move up"),
+    key('g', "first row"),
+    key('G', "last row"),
+    key('s', "sort"),
+    key('S', "sort the other way"),
+    key(' ', "mark the row"),
+];
+
+const LOG_LINES: [Taken; 13] = [
+    key(' ', "pause"),
+    key('G', "follow the end"),
+    key('g', "to the top"),
+    key('n', "next hit"),
+    key('N', "hit before"),
+    key('f', "only the lines found"),
+    key('v', "least level"),
+    key('t', "times"),
+    key('w', "wrap"),
+    key('y', "copy"),
+    key('o', "open again"),
+    key('j', "line down"),
+    key('k', "line up"),
+];
+
+const CHART: [Taken; 20] = [
+    key('h', "cursor left"),
+    key('l', "cursor right"),
+    key('H', "cursor 10 left"),
+    key('L', "cursor 10 right"),
+    key('g', "to the first"),
+    key('G', "to the last"),
+    key('t', "values as a table"),
+    key('y', "copy"),
+    key('-', "shorter range"),
+    key('+', "longer range"),
+    key('=', "longer range"),
+    key('1', "series 1 shown or hidden"),
+    key('2', "series 2 shown or hidden"),
+    key('3', "series 3 shown or hidden"),
+    key('4', "series 4 shown or hidden"),
+    key('5', "series 5 shown or hidden"),
+    key('6', "series 6 shown or hidden"),
+    key('7', "series 7 shown or hidden"),
+    key('8', "series 8 shown or hidden"),
+    key('9', "series 9 shown or hidden"),
+];
+
+const EVENTS: [Taken; 11] = [
+    key('j', "next event"),
+    key('k', "event before"),
+    key('l', "next day"),
+    key('h', "day before"),
+    key(']', "next week"),
+    key('[', "week before"),
+    key('t', "today"),
+    key('w', "day or week"),
+    key('g', "first event"),
+    key('G', "last event"),
+    key('/', "nothing (a calendar is not searched)"),
+];
+
+const CONVERSATION: [Taken; 10] = [
+    key('j', "next message"),
+    key('k', "message before"),
+    key('g', "first message"),
+    key('G', "last message"),
+    key('o', "quoted text shown or hidden"),
+    key('y', "copy the message"),
+    key('v', "select"),
+    key('V', "select lines"),
+    key('>', "quote into the answer"),
+    key('t', "the files"),
+];
+
+/// The keys UnifyTerm takes before an action that is `on` this, in a view of `kind`, each once:
+/// the part's own first (what it does there), then the ones of every part. None where the action
+/// is never offered (a thread's in a table) and in a kind this version does not know.
+#[must_use]
+pub fn taken(kind: ViewKind, on: Scope) -> Vec<Taken> {
+    let parts: &[&[Taken]] = match (kind, on) {
+        (ViewKind::Agenda, Scope::Item | Scope::View) => &[&EVENTS, &EVERYWHERE],
+        (ViewKind::Inbox | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::View) => {
+            &[&MOVES, &INBOX, &EVERYWHERE]
+        }
+        (ViewKind::Inbox, Scope::Item) => &[&MOVES, &INBOX, &EVERYWHERE],
+        (ViewKind::Inbox, Scope::Thread | Scope::Message) => &[&CONVERSATION, &INBOX, &EVERYWHERE],
+        (ViewKind::Table, Scope::Item) => &[&TABLE_ROWS, &EVERYWHERE],
+        (ViewKind::Log, Scope::Item) => &[&LOG_LINES, &EVERYWHERE],
+        (ViewKind::Chart, Scope::Item) => &[&CHART, &EVERYWHERE],
+        (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::Thread | Scope::Message)
+        | (ViewKind::Unknown, _) => &[],
+    };
+    let mut keys: Vec<Taken> = Vec::new();
+    for key in parts.iter().flat_map(|part| part.iter()) {
+        if !keys.iter().any(|kept| kept.key == key.key) {
+            keys.push(*key);
+        }
+    }
+    keys
+}
+
+/// An action's key that UnifyTerm takes first in a view the action stands on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clash {
+    pub action: String,
+    pub key: char,
+    pub view: String,
+    pub kind: ViewKind,
+    pub does: &'static str,
+}
+
+impl fmt::Display for Clash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            ViewKind::Inbox => "inbox",
+            ViewKind::Agenda => "agenda",
+            ViewKind::Table => "table",
+            ViewKind::Log => "log",
+            ViewKind::Chart => "chart",
+            ViewKind::Unknown => "?",
+        };
+        let key = if self.key == ' ' { "space".to_owned() } else { self.key.to_string() };
+        write!(f, "action {}: {key} is taken in view {} ({kind}): {}", self.action, self.view, self.does)
+    }
+}
+
+/// Each action key of `manifest` that UnifyTerm takes first, in each view the action stands on
+/// (an action naming no views stands on every view), in the manifest's order.
+#[must_use]
+pub fn taken_in(manifest: &Manifest) -> Vec<Clash> {
+    let mut clashes = Vec::new();
+    for action in &manifest.actions {
+        let Some(key) = action.key.as_deref().and_then(one_char) else { continue };
+        let stands_on = manifest.views.iter().filter(|view| action.views.is_empty() || action.views.contains(&view.id));
+        for view in stands_on {
+            if let Some(found) = taken(view.kind, action.on).into_iter().find(|taken| taken.key == key) {
+                clashes.push(Clash {
+                    action: action.id.clone(),
+                    key,
+                    view: view.id.clone(),
+                    kind: view.kind,
+                    does: found.does,
+                });
+            }
+        }
+    }
+    clashes
+}
+
+fn one_char(key: &str) -> Option<char> {
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    chars.next().is_none().then_some(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(views: &serde_json::Value, actions: &serde_json::Value) -> Manifest {
+        serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "procs", "title": "Procs", "version": "0.1.0",
+            "views": views, "actions": actions,
+        }))
+        .expect("a manifest")
+    }
+
+    #[test]
+    fn an_item_s_key_a_table_moves_with_is_said() {
+        let m = manifest(
+            &serde_json::json!([{"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}]}]),
+            &serde_json::json!([
+                {"id": "end", "title": "End", "key": "k", "on": "item"},
+                {"id": "force", "title": "Force end", "key": "K", "on": "item"},
+                {"id": "none", "title": "No key", "on": "item"},
+            ]),
+        );
+        let clashes = taken_in(&m);
+        assert_eq!(clashes.len(), 1, "K is free, a keyless action is nothing: {clashes:?}");
+        assert_eq!(clashes[0].to_string(), "action end: k is taken in view procs (table): move up");
+    }
+
+    #[test]
+    fn an_action_naming_no_views_stands_on_every_view() {
+        let m = manifest(
+            &serde_json::json!([
+                {"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}]},
+                {"id": "out", "kind": "log", "title": "Output"},
+                {"id": "cpu", "kind": "chart", "title": "CPU", "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "number"}}},
+            ]),
+            &serde_json::json!([
+                {"id": "next", "title": "Next", "key": "n", "on": "item"},
+                {"id": "only", "title": "Only", "key": "n", "on": "item", "views": ["procs"]},
+            ]),
+        );
+        let said: Vec<String> = taken_in(&m).iter().map(ToString::to_string).collect();
+        assert_eq!(said, ["action next: n is taken in view out (log): next hit"], "n is free in a table and a chart");
+    }
+
+    #[test]
+    fn a_view_s_action_is_pressed_in_the_list_of_views() {
+        let m = manifest(
+            &serde_json::json!([{"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}]}]),
+            &serde_json::json!([
+                {"id": "sweep", "title": "Sweep", "key": "s", "on": "view"},
+                {"id": "close", "title": "Close", "key": "c", "on": "view"},
+            ]),
+        );
+        let said: Vec<String> = taken_in(&m).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            ["action close: c is taken in view procs (table): write something new"],
+            "s sorts the rows only"
+        );
+    }
+
+    #[test]
+    fn each_key_is_listed_once_with_what_its_part_does() {
+        let chart = taken(ViewKind::Chart, Scope::Item);
+        assert_eq!(chart.iter().find(|taken| taken.key == 'h').map(|taken| taken.does), Some("cursor left"));
+        assert_eq!(chart.iter().filter(|taken| taken.key == '1').count(), 1);
+        let log = taken(ViewKind::Log, Scope::Item);
+        assert_eq!(log.iter().find(|taken| taken.key == 'f').map(|taken| taken.does), Some("only the lines found"));
+        assert!(taken(ViewKind::Table, Scope::Thread).is_empty(), "never offered in a table");
+        assert!(taken(ViewKind::Unknown, Scope::Item).is_empty());
+    }
+
+    #[test]
+    fn the_edges_say_only_what_is_so() {
+        let table =
+            serde_json::json!({"id": "t", "kind": "table", "title": "T", "columns": [{"id": "a", "title": "A"}]});
+        let space = serde_json::json!([{"id": "mark", "title": "Mark", "key": " ", "on": "item"}]);
+        assert!(taken_in(&manifest(&serde_json::json!([]), &space)).is_empty(), "no views: it stands on none");
+        let elsewhere = serde_json::json!([{"id": "a", "title": "A", "key": "k", "on": "item", "views": ["gone"]}]);
+        assert!(taken_in(&manifest(&serde_json::json!([table]), &elsewhere)).is_empty(), "a view not there");
+        let said: Vec<String> =
+            taken_in(&manifest(&serde_json::json!([table]), &space)).iter().map(ToString::to_string).collect();
+        assert_eq!(said, ["action mark: space is taken in view t (table): mark the row"]);
+        let odd = serde_json::json!([{"id": "o", "kind": "map", "title": "Map"},
+            {"id": "row", "kind": "log", "title": "Row", "opened": "from-item"}]);
+        let both = serde_json::json!([{"id": "a", "title": "A", "key": "j", "on": "item"},
+            {"id": "b", "title": "B", "key": "J", "on": "item"}]);
+        let said: Vec<String> = taken_in(&manifest(&odd, &both)).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            ["action a: j is taken in view row (log): line down"],
+            "a kind not known takes nothing; J is not j"
+        );
+    }
+
+    /// The whole list. A change here is a change plugins feel: say it in the release notes.
+    #[test]
+    fn the_list_as_released() {
+        let shown = |kind, on| -> String { taken(kind, on).iter().map(|taken| taken.key).collect() };
+        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fFh1234");
+        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/Fh1234");
+        assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF");
+        assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklh][twgG/q?fF1234");
+        assert_eq!(shown(ViewKind::Agenda, Scope::View), "jklh][twgG/q?fF1234");
+        assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fFh1234");
+        assert_eq!(shown(ViewKind::Table, Scope::View), "jkgGlcq?/fFh1234");
+        assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234");
+    }
+}

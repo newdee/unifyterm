@@ -339,6 +339,9 @@ impl Plugins {
                     for why in left_out {
                         log::warn!("plugins.{name}: left out: {why}");
                     }
+                    for clash in unifyterm_plugin::keys::taken_in(&manifest) {
+                        log::warn!("plugins.{name}: {clash}, UnifyTerm's key there");
+                    }
                     (one.icon, one.title, one.accent) =
                         (manifest.icon.clone(), manifest.title.clone(), manifest.accent);
                     one.manifest = Some(manifest);

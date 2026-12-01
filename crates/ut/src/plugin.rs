@@ -160,6 +160,14 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         };
         let _ = writeln!(text, "  {:<12} {key}  on {on}{sends}{many}{asks}{input}", action.id);
     }
+    // A warning, not a refusal: the action still runs in the views where its key is free.
+    let clashes = unifyterm_plugin::keys::taken_in(m);
+    if !clashes.is_empty() {
+        text.push_str("\nkeys UnifyTerm takes first (the action does not run there)\n");
+        for clash in &clashes {
+            let _ = writeln!(text, "  {clash}");
+        }
+    }
     text.push_str("\ntools for agents (ut mcp)\n");
     let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
     for tool in &m.tools {
@@ -877,6 +885,31 @@ mod tests {
         assert!(text.contains("cpu          chart  \"CPU\""), "{text}");
         assert!(text.contains("Line of Share by Time  ranges: 15m, 1h\n"), "{text}");
         assert!(text.contains("Area of Bytes by Time  stacked\n"), "no ranges: none said: {text}");
+    }
+
+    #[test]
+    fn check_says_an_action_s_key_unifyterm_takes_first() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}]},
+        ]))
+        .expect("views");
+        m.actions = serde_json::from_value(serde_json::json!([
+            {"id": "end", "title": "End", "key": "k", "on": "item"},
+            {"id": "kill", "title": "Force end", "key": "X", "on": "item"},
+        ]))
+        .expect("actions");
+        let text = describe("fake", &Looked { manifest: m.clone(), left_out: vec![], said: vec![], millis: 1 });
+        assert!(
+            text.contains(
+                "\nkeys UnifyTerm takes first (the action does not run there)\n  action end: k is taken in view procs (table): move up\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("action kill"), "X is free: {text}");
+        m.actions.remove(0);
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        assert!(!text.contains("takes first"), "no key taken: nothing said: {text}");
     }
 
     #[test]

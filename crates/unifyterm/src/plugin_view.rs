@@ -549,7 +549,7 @@ impl PluginView {
                 self.nav.zone = Zone::Side;
                 return true;
             }
-            return !host_takes(key) && self.action_key(Zone::List, key, cx);
+            return rows_hand_over(ViewKind::Chart, key) && self.action_key(Zone::List, key, cx);
         };
         let (shown, places) = self.chart_now();
         let listed: Vec<usize> = (0..self.chart.series.len()).collect();
@@ -896,7 +896,7 @@ impl PluginView {
                 return true;
             }
             // UnifyTerm's own keys come before a plugin's (the help says which of its keys are not given).
-            None if host_takes(key) => return false,
+            None if !rows_hand_over(ViewKind::Table, key) => return false,
             None => return self.action_key(Zone::List, key, cx),
         }
         // The cursor's place after a sort or a move: kept in sight, its details read.
@@ -918,7 +918,7 @@ impl PluginView {
                 self.nav.zone = Zone::Side;
                 return true;
             }
-            return !host_takes(key) && self.action_key(Zone::List, key, cx);
+            return rows_hand_over(ViewKind::Log, key) && self.action_key(Zone::List, key, cx);
         };
         let query = self.query();
         let shown = self.log.shown(&query);
@@ -1105,7 +1105,8 @@ impl PluginView {
             self.note = Some(("a calendar is not searched: h and l go through the days".into(), Tone::Fine));
             return true;
         }
-        self.action_key(Zone::List, key, cx)
+        // UnifyTerm's own keys come before a plugin's, as on a table's rows.
+        rows_hand_over(ViewKind::Agenda, key) && self.action_key(Zone::List, key, cx)
     }
 
     /// Opens the item `id`: its conversation is read from the plugin (that is reading it). In a
@@ -1731,27 +1732,50 @@ fn is_direction_mark(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Whether a key in a table or a log is UnifyTerm's, before any plugin's: leaving, help, the search,
-/// the filters, the zones.
+/// Whether a key on a table's rows, a log's lines, a chart or a calendar's events is UnifyTerm's,
+/// before any plugin's: leaving, help, the search, the filters, the zones
+/// ([`unifyterm_plugin::keys::EVERYWHERE`]).
 fn host_takes(key: &Key) -> bool {
     matches!(key.name.as_str(), "escape" | "enter" | "tab")
-        || key.typed.is_some_and(|c| matches!(c, 'q' | '/' | '?' | 'f' | 'F' | 'h' | '1'..='4'))
+        || key.typed.is_some_and(|c| unifyterm_plugin::keys::EVERYWHERE.iter().any(|taken| taken.key == c))
 }
 
-/// Whether `key` of a plugin's action is not given in a view of `kind`: UnifyTerm's, or the
-/// table's, the log's or the chart's own.
-fn key_taken(kind: ViewKind, key: &str) -> bool {
-    let mut chars = key.chars();
-    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
-    let own: &[char] = match kind {
-        ViewKind::Table => &['j', 'k', 'g', 'G', 's', 'S', ' '],
-        ViewKind::Log => &[' ', 'G', 'g', 'n', 'N', 'f', 'v', 't', 'w', 'y', 'o', 'j', 'k'],
-        ViewKind::Chart => {
-            &['h', 'l', 'H', 'L', 'g', 'G', 't', 'y', '-', '+', '=', '1', '2', '3', '4', '5', '6', '7', '8', '9']
-        }
-        ViewKind::Inbox | ViewKind::Agenda | ViewKind::Unknown => return false,
+/// The plugin's keys as `?` lists them, each with what it runs, whether it asks first, and the
+/// first view where UnifyTerm takes it first and for what.
+fn plugin_key_lines(manifest: &Manifest) -> Vec<(String, String)> {
+    let clashes = unifyterm_plugin::keys::taken_in(manifest);
+    manifest
+        .actions
+        .iter()
+        .filter_map(|action| {
+            let key = action.key.clone()?;
+            let asks = if asked_first(action).is_some() { " (asks first)" } else { "" };
+            let taken = clashes
+                .iter()
+                .find(|clash| clash.action == action.id)
+                .and_then(|clash| {
+                    let view = manifest.views.iter().find(|view| view.id == clash.view)?;
+                    Some(format!(" (not in {}: UnifyTerm's {} there)", view.title, clash.does))
+                })
+                .unwrap_or_default();
+            Some((key, format!("{}{asks}{taken}", action.title)))
+        })
+        .collect()
+}
+
+/// Whether a table's rows, a log's lines, a chart or a calendar's events hand `key` to the
+/// plugin's actions: not a key of their own, Tab, or UnifyTerm's. Their keys are listed in
+/// [`unifyterm_plugin::keys`], and tested against this.
+fn rows_hand_over(kind: ViewKind, key: &Key) -> bool {
+    let own = match kind {
+        // Esc with rows marked unmarks them: Esc is UnifyTerm's either way.
+        ViewKind::Table => table::asked_of(key, 0).is_some(),
+        ViewKind::Log => log::asked_of(key).is_some(),
+        ViewKind::Chart => chart::asked_of(key).is_some(),
+        ViewKind::Agenda => agenda::move_of(key).is_some() || key.typed == Some('/'),
+        ViewKind::Inbox | ViewKind::Unknown => return false,
     };
-    own.contains(&c) || matches!(c, 'q' | '/' | '?' | 'f' | 'F' | 'h' | '1'..='4')
+    !own && key.name != "tab" && !host_takes(key)
 }
 
 /// The sort as said after `s` or `S`: the column and the way, or the plugin's order.
@@ -2859,25 +2883,12 @@ impl PluginView {
         groups
     }
 
-    /// The plugin's keys, as `?` shows them: what each runs, whether it asks first, and where a key
-    /// of UnifyTerm's comes before it (in a table or a log).
+    /// The plugin's keys, as `?` shows them: what each runs, whether it asks first, and the first
+    /// view where a key of UnifyTerm's comes before it.
     fn plugin_keys(&self) -> Option<look::Group> {
-        let actions: Vec<(SharedString, SharedString)> = self
-            .manifest
-            .iter()
-            .flat_map(|manifest| &manifest.actions)
-            .filter_map(|action| {
-                let key = action.key.clone()?;
-                let asks = if asked_first(action).is_some() { " (asks first)" } else { "" };
-                let taken = self
-                    .views()
-                    .iter()
-                    .filter(|view| action.views.is_empty() || action.views.contains(&view.id))
-                    .find(|view| key_taken(view.kind, &key))
-                    .map(|view| format!(" (not in {}: UnifyTerm's key there)", view.title))
-                    .unwrap_or_default();
-                Some((key.into(), format!("{}{asks}{taken}", action.title).into()))
-            })
+        let actions: Vec<(SharedString, SharedString)> = plugin_key_lines(self.manifest.as_ref()?)
+            .into_iter()
+            .map(|(key, said)| (key.into(), said.into()))
             .collect();
         (!actions.is_empty()).then(|| ("The plugin's".into(), actions))
     }
@@ -3250,10 +3261,71 @@ mod tests {
             "a line break written out"
         );
         assert_eq!(words(&["echo", "\u{202e}txt.exe"]), r"echo \u{202e}txt.exe", "a direction mark written out");
-        assert!(key_taken(ViewKind::Table, "s") && key_taken(ViewKind::Log, "n") && key_taken(ViewKind::Table, "q"));
-        assert!(
-            !key_taken(ViewKind::Table, "l") && !key_taken(ViewKind::Inbox, "s") && !key_taken(ViewKind::Table, "rr")
+    }
+
+    /// A character key as GPUI gives it: space by its name, a letter by itself, small.
+    fn typed(c: char) -> Key {
+        let name = if c == ' ' { "space".to_owned() } else { c.to_lowercase().collect() };
+        Key { name, typed: Some(c), ctrl: false, shift: c.is_uppercase() }
+    }
+
+    /// Whether the inbox's keys hand `key` to the plugin in `zone` (the list of views, an inbox's
+    /// list, the conversation): there an action on it runs.
+    fn handed_over(zone: Zone, key: &Key) -> bool {
+        let listed = ["a".to_owned(), "b".to_owned()];
+        let facts = Facts {
+            side: Side { count: 2, first: 0 },
+            listed: &listed,
+            chosen: Some(&listed[0]),
+            messages: &["one\ntwo"],
+            files: 1,
+        };
+        let mut nav: inbox::Nav<()> = inbox::Nav { zone, ..inbox::Nav::default() };
+        matches!(inbox::take(&mut nav, key, &facts), Outcome::Do(Step::Source(..)))
+    }
+
+    #[test]
+    fn the_help_says_where_unifyterm_takes_a_plugin_s_key_first() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "procs", "title": "Procs", "version": "0.1.0",
+            "views": [{"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}]}],
+            "actions": [
+                {"id": "end", "title": "End", "key": "k", "on": "item", "confirm": "End it?"},
+                {"id": "kill", "title": "Force end", "key": "X", "on": "item"},
+                {"id": "none", "title": "No key", "on": "item"},
+            ],
+        }))
+        .expect("a manifest");
+        assert_eq!(
+            plugin_key_lines(&manifest),
+            [
+                ("k".to_owned(), "End (asks first) (not in Processes: UnifyTerm's move up there)".to_owned()),
+                ("X".to_owned(), "Force end".to_owned()),
+            ]
         );
+    }
+
+    /// Every character key, through the keys as they are taken, against the plugin crate's list:
+    /// a key UnifyTerm takes first is listed, a key it hands to the plugin is not.
+    #[test]
+    fn the_keys_taken_before_a_plugin_s_are_the_plugin_crate_s_list() {
+        for c in ' '..='~' {
+            let key = typed(c);
+            let cases = [
+                (ViewKind::Table, Scope::Item, !rows_hand_over(ViewKind::Table, &key)),
+                (ViewKind::Log, Scope::Item, !rows_hand_over(ViewKind::Log, &key)),
+                (ViewKind::Chart, Scope::Item, !rows_hand_over(ViewKind::Chart, &key)),
+                (ViewKind::Agenda, Scope::Item, !rows_hand_over(ViewKind::Agenda, &key)),
+                (ViewKind::Inbox, Scope::Item, !handed_over(Zone::List, &key)),
+                (ViewKind::Inbox, Scope::Thread, !handed_over(Zone::Conversation, &key)),
+                (ViewKind::Inbox, Scope::View, !handed_over(Zone::Side, &key)),
+                (ViewKind::Table, Scope::View, !handed_over(Zone::Side, &key)),
+            ];
+            for (kind, on, takes) in cases {
+                let listed = unifyterm_plugin::keys::taken(kind, on).iter().any(|taken| taken.key == c);
+                assert_eq!(listed, takes, "{c:?} in a {kind:?} view, an action on {on:?}");
+            }
+        }
     }
 
     #[test]
