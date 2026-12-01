@@ -1,13 +1,13 @@
 {
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "One terminal for Windows, macOS and Linux: the same Unix commands everywhere, a command history you can search as you type.",
   "homepage": "https://github.com/newdee/unifyterm",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/newdee/unifyterm/releases/download/v0.14.1/unifyterm-v0.14.1-windows-x86_64.zip",
-      "hash": "dc44e39398073adb3fb92f7852c0fc0a1a0c57a1dd82ff76aff72a2a47dd4904",
-      "extract_dir": "unifyterm-v0.14.1-windows-x86_64"
+      "url": "https://github.com/newdee/unifyterm/releases/download/v0.15.0/unifyterm-v0.15.0-windows-x86_64.zip",
+      "hash": "2d70db23dbef00a02b1a1a7cec3f3eb40e1031af755f6faad501f30898f3b8df",
+      "extract_dir": "unifyterm-v0.15.0-windows-x86_64"
     }
   },
   "bin": [
