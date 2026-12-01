@@ -4,21 +4,21 @@
 # with ffmpeg. Nothing is mocked up, and nothing touches the user's own data:
 # every scene has a throwaway data directory and settings file.
 #
-#   pwsh tools/promo.ps1 [-Cut first|second|third|fourth] [-Exe target/release/unifyterm.exe] [-Out docs/media] [-Stills site/img] [-Narrate] [-Only s2,s3]
+#   pwsh tools/promo.ps1 [-Cut first|fifth] [-Exe target/release/unifyterm.exe] [-Out docs/media] [-Stills site/img] [-Narrate] [-Only s2,s3]
 #
-# Two videos: `first` (0.2.4: the commands, the history, pictures, a model's explanation, the agents,
-# the settings) and `second` (0.3.0 to 0.6.2: themes, a command for a sentence, the model's sources,
-# command lists, the row of tabs, keys of your own), and `third` (0.7.0 to 0.8.0: the themes with a
-# character, the prompt from the theme, the mail), and `fourth` (0.9.0 to 0.14.0: plugins from a source,
-# the plugins' panel, each view's key, a plugin's calendar and form, the mail, Feishu). The fourth's voice
-# is VoiceStudio's on this machine (tools/voicestudio.ps1), the others' edge-tts.
-# Writes OUT/unifyterm-promo.mp4 and OUT/unifyterm-promo.gif (no sound); the second video's files are
-# named unifyterm-promo-2. With -Narrate also OUT/unifyterm-promo-zh.mp4 and -en.mp4 (-2-zh, -2-en). With -Stills (first video), also one
-# picture of the window for each scene (the site's pictures, cut to the rows that have
-# something in them): hero.png, commands.png, history.png, media.png, explain.png, agents.png, settings.png. Needs ffmpeg and Microsoft Edge (for the cards).
+# Two videos. `first` (0.2.4: the commands, the history, pictures, a model's explanation, the agents,
+# the settings) is the README's GIF; its voice is edge-tts. `fifth` (0.20: each plugin of ut-plugins,
+# its plugins from PROMO_PLUGINS) is the site's video; its voice is VoiceStudio's on this machine
+# (tools/voicestudio.ps1), with a quiet pad made here under it (tools/promo/music.ps1). The videos
+# made for 0.3 to 0.14 were taken out of this script on 2026-12-02 (git history has them).
+# Writes OUT/unifyterm-promo.mp4 and OUT/unifyterm-promo.gif (the first: no sound); the fifth video's
+# files are named unifyterm-promo-5, its mp4 with the pad. With -Narrate also OUT/<name>-zh.mp4 and
+# -en.mp4. With -Stills (first video), also one picture of the window for each scene (the site's
+# pictures, cut to the rows that have something in them): hero.png, commands.png, history.png,
+# media.png, explain.png, agents.png, settings.png. Needs ffmpeg and Microsoft Edge (for the cards).
 # -Only records the scenes named and joins them alone, without the cards: for trying a scene out.
 param(
-    [ValidateSet('first', 'second', 'third', 'fourth')][string]$Cut = 'first',
+    [ValidateSet('first', 'fifth')][string]$Cut = 'first',
     [string]$Exe = (Join-Path (Split-Path $PSScriptRoot) 'target/release/unifyterm.exe'),
     [string]$Out = (Join-Path (Split-Path $PSScriptRoot) 'docs/media'),
     [string]$Stills = '',
@@ -70,20 +70,18 @@ try {
     # Larger letters than the default: the window is shown smaller in the video and the GIF.
     $big = "[font]`nsize = 20`n"
     # The words on the cards, one line a scene (written by an agent from the README, checked against it).
-    $caption = if ($Cut -eq 'fourth') { @{
-        # The fourth video's words: written from the README and the scenes.
-        subtitle = 'Plugins: installed, opened and used in the terminal'
-        points   = 'Plugin sources &middot; The plugins'' panel &middot; A key for each view &middot; Mail &middot; Feishu'
-        install  = 'Install a plugin from a source; it says what it asks for first'
-        panel    = '<b>Ctrl-Shift-P</b>: every view in one panel, with its key'
-        calendar = 'A plugin gives the events; UnifyTerm draws the calendar and the form'
-        # Not 'keys': a hashtable's .Keys would be that line, not the names.
-        viewkeys = 'Each view has its own key; <b>k</b> in the panel changes it'
-        mail     = 'Mail in the same window: <b>Ctrl-Shift-M</b>'
-        feishu   = 'Feishu chats through the Feishu plugin; a reply asks first'
-        side     = '<b>Ctrl-Shift-K</b>: new messages beside the terminal'
+    $caption = if ($Cut -eq 'fifth') { @{
+        # The fifth video's words: one line for each plugin, written from the plugins' READMEs.
+        subtitle = 'Six plugins, used in the terminal'
+        points   = 'Docker &middot; Processes &middot; GitHub &middot; Calendars &middot; RSS &middot; Feishu'
+        docker   = 'Docker: containers, their logs and their CPU, as they change'
+        procs    = 'Processes: the busiest first, and the machine''s charts'
+        github   = 'GitHub: notifications and your pull requests, with their checks'
+        ics      = 'Calendars from ICS links, by day and by week'
+        rss      = 'RSS and Atom feeds, articles read as text'
+        feishu   = 'Feishu chats: a conversation read before shows at once'
         install_end = 'Windows &middot; macOS &middot; Linux &middot; MIT License'
-    } } elseif ($Cut -eq 'first') { @{
+    } } else { @{
         subtitle = 'One terminal for Windows, macOS and Linux'
         points   = '99+ Unix commands &middot; Searchable history &middot; Media previews &middot; Agent sidebar'
         s2       = 'Run 99 bundled Unix commands in Windows PowerShell'
@@ -96,116 +94,34 @@ try {
         s9       = 'Enter full screen with <b>F11</b> (<b>Cmd-Enter</b> on macOS)'
         s10      = 'Tab bar shows new versions and how to upgrade'
         install  = 'Install it from the UnifyTerm website'
-    } } elseif ($Cut -eq 'third') { @{
-        # The third video's words: written by ChatGPT from the facts and the scenes, checked against the README.
-        subtitle = 'Themes, prompts, and email in one terminal'
-        points   = '17 themes &middot; Built-in prompt &middot; Email &middot; Agent drafts'
-        roster   = '17 built-in themes, switched with <b>ut theme</b>'
-        characters = 'Switch between drake, clay, and lyre character themes'
-        prompt   = 'Directory, Git status, and command exit codes, built in'
-        mail     = '<b>Ctrl+Shift+M</b>: email as conversations, quotes folded'
-        draft    = 'Agents prepare drafts. Only you can send emails'
-        note     = 'New mail: an unread count and a note in the window'
-        setup    = 'Common providers need only the address; a proxy when needed'
-        install  = 'Windows &middot; macOS &middot; Linux &middot; MIT License'
-    } } else { @{
-        # The second video's words: written by ChatGPT from the README and the scenes, checked against the README.
-        subtitle = 'A cross-platform GUI terminal for Windows, macOS and Linux'
-        points   = 'What is new from 0.3.0 to 0.6.2'
-        themes   = 'Nine built-in themes, switched from the command line'
-        look     = 'Custom themes with wallpaper and a redesigned interface'
-        ask      = 'Turn natural language into commands you can review'
-        sources  = 'Connect hosted models, local servers, or agent CLIs'
-        lists    = 'OpenCLI command lists provide help without a model'
-        fix      = 'Correct mistyped commands using local command lists'
-        explain  = 'Press <b>Ctrl-Shift-E</b>: explained without calling a model'
-        tabbar   = 'Hide the tab bar with <b>Ctrl-Shift-B</b>, show it at the top edge'
-        shortcuts = 'Customize shortcuts for ten window actions'
-        install  = 'Install UnifyTerm: website and GitHub'
     } }
     # What is said over each part, one line a part, in each language (written by an agent from the README).
     # With -Narrate each language's lines are spoken (edge-tts: the words go to Microsoft's speech service)
     # and each part lasts until its longest line is said; OUT/unifyterm-promo-<language>.mp4 has that voice.
-    $narration = if ($Cut -eq 'fourth') { [ordered]@{
+    $narration = if ($Cut -eq 'fifth') { [ordered]@{
         zh = @{
-            engine   = 'voicestudio'
-            voice    = 'UnifyTerm 中文旁白'
-            title    = 'UnifyTerm 0.14，插件可以从插件源安装，所有界面从一个面板进入。'
-            install  = '在面板的安装页选一个插件，程序先下载、核对，再列出它要做的事，你确认后才装上。'
-            panel    = '按下 Ctrl+Shift+P，邮件和每个插件的界面都列在这里，输入几个字母就能找到。'
-            calendar = '插件只给数据，日历和表单由 UnifyTerm 来画，用键盘就能操作。'
-            viewkeys = '每个界面有自己的快捷键，可以在面板里改，冲突的键会标出来。'
-            mail     = '邮件也在同一个窗口里，按 Ctrl+Shift+M 打开。'
-            feishu   = '飞书插件把飞书的消息带进终端，回复之前会先问你。'
-            side     = '按 Ctrl+Shift+K，新消息显示在终端旁边，手上的工作不用停。'
-            end      = '支持 Windows、macOS 和 Linux，采用 MIT 协议开源。'
+            engine = 'voicestudio'
+            voice  = 'UnifyTerm 中文旁白'
+            title  = 'UnifyTerm 0.20，这里是六个插件，都在终端里使用。'
+            docker = 'Docker 插件列出容器和它们的 CPU、内存。按 l 看日志，按右方括号看所有容器的 CPU 曲线。'
+            procs  = '进程插件把最忙的进程排在前面。按右方括号，切到整台机器的图表。'
+            github = 'GitHub 插件显示你的通知和拉取请求，每个检查是否通过都能看到。'
+            ics    = '日历插件读取 ICS 链接，按天或者按周显示日程。'
+            rss    = 'RSS 插件订阅网站，文章以纯文本显示，没读过的排在前面。'
+            feishu = '飞书插件把聊天带进终端。切回读过的会话，内容马上显示。'
+            end    = '支持 Windows、macOS 和 Linux，采用 MIT 协议开源。'
         }
         en = @{
-            engine   = 'voicestudio'
-            voice    = 'UnifyTerm English narrator'
-            title    = 'UnifyTerm 0.14 installs plugins from a source, and opens every view from one panel.'
-            install  = 'Pick a plugin on the install page. It is downloaded and checked, and you see what it asks for before you say yes.'
-            panel    = 'Press Ctrl+Shift+P: the mail and every plugin view are listed here. Type a few letters to find one.'
-            calendar = 'A plugin gives the data. UnifyTerm draws the calendar and the form, and you use them with the keyboard.'
-            viewkeys = 'Each view has its own key. You can change it in the panel, and a key in conflict is marked.'
-            mail     = 'The mail is in the same window. Press Ctrl+Shift+M.'
-            feishu   = 'The Feishu plugin brings your Feishu messages into the terminal, and asks before it sends a reply.'
-            side     = 'Press Ctrl+Shift+K to see new messages beside the terminal while you keep working.'
-            end      = 'Available on Windows, macOS, and Linux, under the MIT License.'
-        }
-    } } elseif ($Cut -eq 'third') { [ordered]@{
-        zh = @{
-            voice      = 'zh-CN-XiaoxiaoNeural'
-            title      = 'UnifyTerm 0.8.0，新增主题角色、内置提示符和邮件功能。'
-            roster     = '内置十七套主题，其中八套包含角色形象，用命令即时切换。'
-            characters = '鲸鱼、龙和抱竖琴的女孩等角色，铺满窗口和侧栏，配色随主题变化。'
-            prompt     = '打开后，提示符显示目录、Git 分支、改动状态和命令退出码。'
-            mail       = '按下 Ctrl+Shift+M，窗口变成邮箱，邮件按对话显示成气泡。'
-            draft      = 'Agent 可以写回复草稿，只有你点击发送，邮件才会发出。'
-            note       = '在终端里收到新邮件时，标签栏显示未读数，右下角弹出提示，按快捷键或点提示就能查看。'
-            setup      = '常见邮箱只要填地址；国外邮箱可以走代理，连接失败会自动重试。'
-            end        = '支持 Windows、macOS 和 Linux，使用 Rust 开发，采用 MIT 协议开源。'
-        }
-        en = @{
-            voice      = 'en-US-AriaNeural'
-            title      = 'UnifyTerm 0.8.0 introduces character themes, a built-in prompt, and email.'
-            roster     = 'Browse 17 built-in themes with ut theme, then switch instantly by name.'
-            characters = 'Switch between character themes, including whale, drake, clay, and lyre.'
-            prompt     = 'Once turned on, the prompt shows the directory, the Git branch, changes, and failed exit codes.'
-            mail       = 'Press Ctrl+Shift+M to read email as conversations, with folded quotes and theme colors.'
-            draft      = 'Agents can prepare reply drafts, but only you can send an email.'
-            note       = 'New mail updates the unread count and shows a note in the window; the shortcut or a click opens it.'
-            setup      = 'Common providers need only your address. Use a proxy when needed; failed connections are retried.'
-            end        = 'Available on Windows, macOS, and Linux. Built with Rust and released under the MIT License.'
-        }
-    } } elseif ($Cut -eq 'second') { [ordered]@{
-        zh = @{
-            voice   = 'zh-CN-XiaoxiaoNeural'
-            title   = 'UnifyTerm 是一款支持 Windows、macOS 和 Linux 的图形终端。'
-            themes  = '内置九套主题，可以查看色样并通过命令即时切换。'
-            look    = '主题文件可设置壁纸、侧栏图片、透明度、毛玻璃和圆角。'
-            ask     = '输入自然语言，模型生成命令并放到输入行，检查后再执行。'
-            sources = '模型可以来自在线服务、本机模型服务器或已有的 Agent 命令行。'
-            lists   = '登记命令清单后，输入 git st 即可查看子命令和说明，无需模型。'
-            fix     = '命令拼错时，程序根据命令清单提供修正建议。'
-            explain = '按下快捷键，程序根据命令清单逐词解释，无需调用模型。'
-            tabbar  = '按快捷键隐藏标签栏，鼠标移到窗口顶边即可重新显示。'
-            shortcuts = '可以在设置中修改十个窗口操作的快捷键。'
-            end     = 'UnifyTerm 0.6.2，安装方式和项目源码请访问官网及 GitHub。'
-        }
-        en = @{
-            voice   = 'en-US-AriaNeural'
-            title   = 'UnifyTerm is a graphical terminal for Windows, macOS, and Linux.'
-            themes  = 'Choose from nine built-in themes and switch between them from the command line.'
-            look    = 'Theme files support wallpaper, sidebar pictures, opacity, blur, and rounded corners.'
-            ask     = 'Describe what you need, and the model puts a command on the input line for review.'
-            sources = 'Connect a hosted model, a local model server, or an existing agent CLI.'
-            lists   = 'Register an OpenCLI list to see Git subcommands and descriptions without a model.'
-            fix     = 'Mistyped commands can be corrected using the registered command list.'
-            explain = 'Explain each word of a listed command locally, without calling a model.'
-            tabbar  = 'Hide the tab bar with a shortcut, then move the pointer to the top edge to show it again.'
-            shortcuts = 'Customize the keyboard shortcuts for ten window actions in settings.'
-            end     = 'Get UnifyTerm 0.6.2. Visit the website for installation and GitHub for the source code.'
+            engine = 'voicestudio'
+            voice  = 'UnifyTerm English narrator'
+            title  = 'UnifyTerm 0.20. Here are six plugins, all used in the terminal.'
+            docker = 'The Docker plugin lists the containers with their CPU and memory. Press l for the logs, and the right bracket for every container''s CPU.'
+            procs  = 'The processes plugin puts the busiest first. Press the right bracket for the whole machine''s charts.'
+            github = 'The GitHub plugin shows your notifications and pull requests, and whether each check passed.'
+            ics    = 'The calendar plugin reads ICS links, and shows the events by day or by week.'
+            rss    = 'The RSS plugin follows websites. Articles are shown as text, the unread ones first.'
+            feishu = 'The Feishu plugin brings your chats into the terminal. A conversation you read before shows at once.'
+            end    = 'Available on Windows, macOS, and Linux, under the MIT License.'
         }
     } } else { [ordered]@{
         zh = @{
@@ -478,328 +394,180 @@ try {
         finally { if ($null -ne $noColor) { $env:NO_COLOR = $noColor }; Remove-Item "${drive}:\config.toml" -ErrorAction SilentlyContinue }
         Save-Still 'ss' 'settings' 620
     }
-    } elseif ($Cut -eq 'second') {
-    # The second video. Each scene reads a settings file on the demo drive, so what `ut theme` and
-    # `ut setting` print names no path of this machine; and with colors, for the themes' samples.
-    function Wanted([string]$scene) { -not $Only -or $Only -contains $scene }
-    function Record-Second([string]$scene, [string]$toml, [string]$keys, [hashtable]$data = @{}) {
-        $config = "${drive}:\settings.toml"
-        $noColor = $env:NO_COLOR; Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
-        try { Record $scene $toml $keys $data $config }
-        finally { if ($null -ne $noColor) { $env:NO_COLOR = $noColor }; Remove-Item $config -ErrorAction SilentlyContinue }
-    }
-    function Theme([string]$name) { "[theme]`nname = `"$name`"`n" }
-    $fixture = $demoFixture
-    $ut = $demoUt
-    $agents = "[agents]`ncommand = ['$ut', 'cat', '$fixture']`n"
-
-    # 2. The themes: the list with each one's colors, then two of them put to use.
-    if (Wanted 'themes') {
-        $script:frame = 0
-        $keys = (Typed 'themes' 'ut theme') + '{ENTER}' + (Shots 'themes' 14) + (Typed 'themes' 'ut theme aurora') + '{ENTER}' + (Shots 'themes' 16) + (Typed 'themes' 'ut theme paper') + '{ENTER}' + (Shots 'themes' 18)
-        Record-Second 'themes' '' $keys
-        $clips += Join-Scene 'themes' (Save-Backdrop 'b-themes' $caption.themes) 1.2
-    }
-
-    # 3. A wallpaper, the sidebar with the theme's picture at its foot, the list as you type.
-    if (Wanted 'look') {
-        $script:frame = 0
-        $seed = '{WAIT:300}git --version{ENTER}{WAIT:900}git log --oneline -3{ENTER}{WAIT:900}git status --short{ENTER}{WAIT:900}cls{ENTER}{WAIT:700}'
-        $keys = $seed + (Shots 'look' 4 200) + (Typed 'look' 'git') + (Shots 'look' 6) + '{KEY:CTRL+N}' + (Shots 'look' 8) + '{ESC}{BACKSPACE}{BACKSPACE}{BACKSPACE}' + (Shots 'look' 2) + (Typed 'look' 'cat notes.md | head -6') + '{ENTER}' + (Shots 'look' 12)
-        Record-Second 'look' ((Theme 'aurora') + "wallpaper = `"aurora.png`"`nwallpaper_opacity = 0.35`n" + $agents + "sidebar = true`n") $keys
-        $clips += Join-Scene 'look' (Save-Backdrop 'b-look' $caption.look) 1.4
-    }
-
-    # 4. A command for a sentence (a model on this machine: tools/fake-model.ps1 with the command it gives).
-    if (Wanted 'ask') {
-        $script:frame = 0
-        $port = 8767
-        $asked = Join-Path $work 'asked.json'
-        [IO.File]::WriteAllText($asked, (@{ 'the five largest files here' = @{ command = 'ls -lhS | head -n 6'; note = 'ls -S puts the largest first; head keeps the first six lines' } } | ConvertTo-Json))
-        $model = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\fake-model.ps1`" -Port $port -Log `"$(Join-Path $work 'model-ask.jsonl')`" -DelaySeconds 1 -Asked `"$asked`"" -PassThru -WindowStyle Hidden
-        Start-Sleep 2
-        try {
-            $env:UNIFYTERM_PROMO_KEY = 'promo'
-            $ai = (Theme 'eclipse') + "[history]`ncandidates = false`n[ai]`nprovider = `"anthropic`"`nmodel = `"claude-haiku-5-5`"`nbase_url = `"http://localhost:$port`"`napi_key_env = `"UNIFYTERM_PROMO_KEY`"`nsuggest = false`n"
-            $keys = (Typed 'ask' '# the five largest files here') + (Shots 'ask' 4) + '{ENTER}' + (Shots 'ask' 18 100) + '{ENTER}' + (Shots 'ask' 14)
-            Record-Second 'ask' $ai $keys @{ 'ai-consent' = "Anthropic claude-haiku-5-5 http://localhost:$port" }
-        } finally { Stop-Process -Id $model.Id -Force -ErrorAction SilentlyContinue; Remove-Item Env:UNIFYTERM_PROMO_KEY -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'ask' (Save-Backdrop 'b-ask' $caption.ask) 1.4
-    }
-
-    # 5. Where the model is: the list `ut setting` offers for ai.provider.
-    if (Wanted 'sources') {
-        $script:frame = 0
-        $keys = (Typed 'sources' 'ut setting') + '{ENTER}' + (Shots 'sources' 6 150) + '/' + (Typed 'sources' 'provider') + (Shots 'sources' 4 150) + '{ENTER}' + (Shots 'sources' 4 150) + '{ENTER}' + (Shots 'sources' 6 150) + '{DOWN}' + (Shots 'sources' 3 150) + '{DOWN}' + (Shots 'sources' 3 150) + '{DOWN}' + (Shots 'sources' 6 150)
-        Record-Second 'sources' (Theme 'day') $keys
-        $clips += Join-Scene 'sources' (Save-Backdrop 'b-sources' $caption.sources) 1.2
-    }
-
-    # 6 to 8. A command list (git's, from the OpenCLI project's examples): its words as you type, a
-    # correction, an explanation, all in one window and without a model.
-    if ((Wanted 'lists') -or (Wanted 'fix') -or (Wanted 'explain')) {
-        Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/spectreconsole/open-cli/main/examples/git.json' -OutFile "${drive}:\git.json"
-        $script:frame = 0
-        $keys = (Typed 'lists' 'ut program add git.json') + '{ENTER}' + (Shots 'lists' 8) + (Typed 'lists' 'git st') + (Shots 'lists' 16) + '{ESC}' + ('{BACKSPACE}' * 6) +
-            (Typed 'fix' 'git comit -m x') + '{ENTER}' + (Shots 'fix' 20 100) + '{ESC}{WAIT:300}' +
-            (Typed 'explain' 'git log --oneline -n 3') + (Shots 'explain' 3) + '{KEY:CTRL+SHIFT+E}' + (Shots 'explain' 20 100)
-        try { Record-Second 'lists' (Theme 'phosphor') $keys }
-        finally { Remove-Item "${drive}:\git.json" -ErrorAction SilentlyContinue }
-        foreach ($scene in 'lists', 'fix', 'explain') { if (Wanted $scene) { $clips += Join-Scene $scene (Save-Backdrop "b-$scene" $caption[$scene]) 1.2 } }
-    }
-
-    # 9. The row of tabs out of the way, and back with the pointer at the top edge.
-    if (Wanted 'tabbar') {
-        $script:frame = 0
-        $keys = (Typed 'tabbar' 'ls') + '{ENTER}' + (Shots 'tabbar' 6) + '{KEY:CTRL+SHIFT+B}' + (Shots 'tabbar' 18 120) + '{MOVE:480,2}' + (Shots 'tabbar' 22 150)
-        Record-Second 'tabbar' (Theme 'night') $keys
-        $clips += Join-Scene 'tabbar' (Save-Backdrop 'b-tabbar' $caption.tabbar) 1.2
-    }
-
-    # 10. A key of your own for the sidebar, used at once.
-    if (Wanted 'shortcuts') {
-        $script:frame = 0
-        $keys = (Typed 'shortcuts' 'ut setting set keys.agents ctrl-alt-a') + '{ENTER}' + (Shots 'shortcuts' 8) + '{KEY:CTRL+ALT+A}' + (Shots 'shortcuts' 16 150)
-        Record-Second 'shortcuts' ((Theme 'paper-dark') + $agents) $keys
-        $clips += Join-Scene 'shortcuts' (Save-Backdrop 'b-shortcuts' $caption.shortcuts) 1.4
-    }
-    } elseif ($Cut -eq 'third') {
-    # The third video: the themes with a character, the prompt from the theme, the mail. The mail is
-    # a pretend mailbox on this machine (the mail crate's example fake_mailbox), never a real one.
-    function Wanted([string]$scene) { -not $Only -or $Only -contains $scene }
-    function Record-Third([string]$scene, [string]$toml, [string]$keys, [hashtable]$data = @{}) {
-        $config = "${drive}:\settings.toml"
-        $noColor = $env:NO_COLOR; Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
-        try { Record $scene $toml $keys $data $config }
-        finally { if ($null -ne $noColor) { $env:NO_COLOR = $noColor }; Remove-Item $config -ErrorAction SilentlyContinue }
-    }
-    function Theme([string]$name) { "[theme]`nname = `"$name`"`n" }
-    $fixture = $demoFixture
-    $ut = $demoUt
-    $agents = "[agents]`nsidebar = true`ncommand = ['$ut', 'cat', '$fixture']`n"
-    $fakeMailbox = Join-Path (Split-Path $Exe) 'examples\fake_mailbox.exe'
-    # A pretend mailbox for one scene (another mail after `$later` seconds, when given), and the [mail] settings that read it.
-    function Start-Mailbox([string]$scene, [int]$later = 0) {
-        $port = Get-Random -Minimum 20000 -Maximum 40000
-        $said = Join-Path $work "mailbox-$scene.txt"
-        $arguments = if ($later -gt 0) { "$port $later" } else { "$port" }
-        $process = Start-Process $fakeMailbox -ArgumentList $arguments -RedirectStandardOutput $said -PassThru -WindowStyle Hidden
-        for ($i = 0; $i -lt 50 -and -not ((Test-Path $said) -and (Get-Content $said -Raw) -match 'smtp 127\.0\.0\.1:(\d+)'); $i++) { Start-Sleep -Milliseconds 100 }
-        $smtp = [regex]::Match((Get-Content $said -Raw), 'smtp 127\.0\.0\.1:(\d+)').Groups[1].Value
-        $toml = "[mail]`naddress = `"me@example.com`"`nimap = `"127.0.0.1:$port`"`nsmtp = `"127.0.0.1:$smtp`"`npassword_command = [`"cmd`", `"/c`", `"echo s3cret`"]`n"
-        @{ process = $process; toml = $toml }
-    }
-
-    # 2. The themes there are, then one with a character: behind the text and at the sidebar's foot.
-    if (Wanted 'roster') {
-        $script:frame = 0
-        $keys = (Typed 'roster' 'ut theme') + '{ENTER}' + (Shots 'roster' 16) + (Typed 'roster' 'ut theme whale') + '{ENTER}' + (Shots 'roster' 22)
-        Record-Third 'roster' $agents $keys
-        $clips += Join-Scene 'roster' (Save-Backdrop 'b-roster' $caption.roster) 1.2
-    }
-
-    # 3. Other characters, one after another.
-    if (Wanted 'characters') {
-        $script:frame = 0
-        $keys = (Shots 'characters' 4 200) + (Typed 'characters' 'ut theme drake') + '{ENTER}' + (Shots 'characters' 14) + (Typed 'characters' 'ut theme clay') + '{ENTER}' + (Shots 'characters' 14) + (Typed 'characters' 'ut theme lyre') + '{ENTER}' + (Shots 'characters' 16)
-        Record-Third 'characters' ((Theme 'whale') + $agents) $keys
-        $clips += Join-Scene 'characters' (Save-Backdrop 'b-characters' $caption.characters) 1.2
-    }
-
-    # 4. UnifyTerm's prompt, in the theme's colors: git's branch, a change, a failed command.
-    if (Wanted 'prompt') {
-        $script:frame = 0
-        $keys = (Shots 'prompt' 4 200) + (Typed 'prompt' 'git log --oneline -2') + '{ENTER}' + (Shots 'prompt' 8) + (Typed 'prompt' 'echo hi > hello.txt') + '{ENTER}' + (Shots 'prompt' 8) + (Typed 'prompt' 'ls nothing') + '{ENTER}' + (Shots 'prompt' 14)
-        try { Record-Third 'prompt' ((Theme 'twin') + "[prompt]`nenabled = true`n") $keys }
-        finally { Remove-Item "${drive}:\hello.txt" -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'prompt' (Save-Backdrop 'b-prompt' $caption.prompt) 1.2
-    }
-
-    # 5. The mail in place of the terminal: the conversations, the bubbles, another conversation.
-    if (Wanted 'mail') {
-        $script:frame = 0
-        $mailbox = Start-Mailbox 'mail'
-        try {
-            $keys = (Typed 'mail' 'ut mail list') + '{WAIT:1500}{ENTER}' + (Shots 'mail' 18) + '{KEY:CTRL+SHIFT+M}' + (Shots 'mail' 18) + '{DOWN}' + (Shots 'mail' 12) + '{UP}' + (Shots 'mail' 8)
-            Record-Third 'mail' ((Theme 'whale') + $mailbox.toml) $keys
-        } finally { Stop-Process -Id $mailbox.process.Id -Force -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'mail' (Save-Backdrop 'b-mail' $caption.mail) 1.2
-    }
-
-    # 6. An agent's draft (here ut mail draft, as an agent would call it), shown in a dashed box, sent by the person.
-    if (Wanted 'draft') {
-        $script:frame = 0
-        $mailbox = Start-Mailbox 'draft'
-        [IO.File]::WriteAllText("${drive}:\reply.txt", "可以，定周四 10:00。我周三晚上把构建和测试跑完，结果发到群里。")
-        try {
-            $keys = '{WAIT:1500}' + (Typed 'draft' 'ut mail draft 3 reply.txt --by claude') + '{ENTER}' + (Shots 'draft' 10) + '{KEY:CTRL+SHIFT+M}' + (Shots 'draft' 16) + '{CLICK:$SENDX,$SENDY}' + (Shots 'draft' 18)
-            $keys = $keys.Replace('$SENDX', $env:PROMO_SEND_X ?? '897').Replace('$SENDY', $env:PROMO_SEND_Y ?? '508')
-            Record-Third 'draft' ((Theme 'paper-dark') + $mailbox.toml) $keys
-        } finally { Stop-Process -Id $mailbox.process.Id -Force -ErrorAction SilentlyContinue; Remove-Item "${drive}:\reply.txt" -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'draft' (Save-Backdrop 'b-draft' $caption.draft) 1.2
-    }
-
-    # 7. New mail while the terminal shows: the count in the row of tabs, the note; Ctrl+Shift+M opens it (the newest is chosen).
-    if (Wanted 'note') {
-        $script:frame = 0
-        $mailbox = Start-Mailbox 'note' 16
-        try {
-            $keys = '{WAIT:1500}' + (Typed 'note' 'git status --short') + '{ENTER}' + (Shots 'note' 75) + '{KEY:CTRL+SHIFT+M}' + (Shots 'note' 16)
-            Record-Third 'note' ((Theme 'drake') + $mailbox.toml) $keys
-        } finally { Stop-Process -Id $mailbox.process.Id -Force -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'note' (Save-Backdrop 'b-note' $caption.note) 1.2
-    }
-
-    # 8. The mailbox's settings: a proxy for a mailbox abroad, then the [mail] settings in ut setting.
-    # example.com's servers are not known: nothing is asked of any server here.
-    if (Wanted 'setup') {
-        $script:frame = 0
-        $keys = (Typed 'setup' 'ut setting set mail.proxy socks5://127.0.0.1:7890') + '{ENTER}' + (Shots 'setup' 8) + (Typed 'setup' 'ut setting') + '{ENTER}' + (Shots 'setup' 6 150) + '/' + (Typed 'setup' 'mail') + (Shots 'setup' 18 150)
-        Record-Third 'setup' ((Theme 'day') + "[mail]`naddress = `"me@example.com`"`n") $keys
-        $clips += Join-Scene 'setup' (Save-Backdrop 'b-setup' $caption.setup) 1.2
-    }
-    } else {
-    # The fourth video: the plugins. Every plugin here is the tests' fake_plugin shown as a calendar
-    # (FAKE_PLUGIN_TITLE, _ICON, _VIEWS), from a source on the demo drive (no network); the mail is
-    # fake_mailbox; Feishu is the Feishu plugin with made-up chats (its demo: lark_cli is its tests' fake_lark,
-    # reading a copy of feishu/demo/world.json), when PROMO_FEISHU names the plugin and PROMO_FEISHU_DEMO the
-    # folder of the ut-plugins repository it was built from.
+    } elseif ($Cut -eq 'fifth') {
+    # The fifth video: each plugin of ut-plugins, as it is released, from PROMO_PLUGINS (a checkout of
+    # ut-plugins built with `cargo build --release --workspace --bins` and `--examples`). Nothing is of
+    # this machine but the processes: docker and github are their tests' pretend docker and gh over
+    # made-up worlds (tools/promo/), the calendars are made up and served on 127.0.0.1, the feed is
+    # the owner's site's, Feishu is its demo's made-up chats. The procs scene shows this machine's
+    # processes: look at every frame before the video goes out.
     # Each settings file names a key_command: no scene reads or makes a key in this machine's keychain.
     function Wanted([string]$scene) { -not $Only -or $Only -contains $scene }
-    function Record-Fourth([string]$scene, [string]$toml, [string]$keys, [hashtable]$data = @{}) {
+    function Record-Fifth([string]$scene, [string]$toml, [string]$keys) {
         $config = "${drive}:\settings.toml"
         $noColor = $env:NO_COLOR; Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
-        $env:FAKE_PLUGIN_TITLE = 'Calendar'; $env:FAKE_PLUGIN_ICON = 'C'; $env:FAKE_PLUGIN_VIEWS = 'calendar'
         $secrets = "[secrets]`nkey_command = [`"cmd`", `"/c`", `"echo a key printed for the video only`"]`n"
-        try { Record $scene ($toml + $secrets) $keys $data $config }
+        try { Record $scene ($toml + $secrets) $keys @{} $config }
         finally {
             if ($null -ne $noColor) { $env:NO_COLOR = $noColor }
             Remove-Item $config -ErrorAction SilentlyContinue
-            Remove-Item Env:FAKE_PLUGIN_TITLE, Env:FAKE_PLUGIN_ICON, Env:FAKE_PLUGIN_VIEWS -ErrorAction SilentlyContinue
         }
     }
     function Theme([string]$name) { "[theme]`nname = `"$name`"`n" }
-    $fakePlugin = Join-Path (Split-Path $Exe) 'examples\fake_plugin.exe'
-    $fakeMailbox = Join-Path (Split-Path $Exe) 'examples\fake_mailbox.exe'
-    # The source: a plugins.json on the demo drive offering the calendar (a copy of fake_plugin), and two
-    # more for the list; the page shows file:///U:/plugins/plugins.json, no path of this machine.
+    $repo = $env:PROMO_PLUGINS
+    if (-not $repo -or -not (Test-Path (Join-Path $repo 'target\release\unifyterm-docker.exe'))) {
+        throw 'promo: PROMO_PLUGINS names no ut-plugins checkout built with cargo build --release (the fifth video records its plugins)'
+    }
+    # The plugins and the pretend programs on the demo drive: the settings name no path of this machine.
     $plugins = "${drive}:\plugins"; New-Item -ItemType Directory -Force $plugins | Out-Null
-    Copy-Item $fakePlugin "$plugins\calendar.exe"
-    $sha = (Get-FileHash "$plugins\calendar.exe" -Algorithm SHA256).Hash.ToLower()
-    $platform = 'windows-x86_64'
-    $catalog = @{ format = 1; plugins = @(
-        @{ name = 'calendar'; title = 'Calendar'; description = 'your calendars, by day and by week'; version = '0.1.0'; builds = @{ $platform = @{ url = "file:///${drive}:/plugins/calendar.exe"; sha256 = $sha } } },
-        @{ name = 'notes'; title = 'Notes'; description = 'Markdown notes, by tag'; version = '0.2.0'; builds = @{ $platform = @{ url = "file:///${drive}:/plugins/calendar.exe"; sha256 = $sha } } },
-        @{ name = 'weather'; title = 'Weather'; description = 'the weather, three days'; version = '0.1.0'; builds = @{ $platform = @{ url = "file:///${drive}:/plugins/calendar.exe"; sha256 = $sha } } }
-    ) } | ConvertTo-Json -Depth 6
-    [IO.File]::WriteAllText("$plugins\plugins.json", $catalog)
-    $source = @{ 'plugin-sources.json' = "[`"file:///${drive}:/plugins/plugins.json`"]" }
-    $calendar = "[plugins.calendar]`ncommand = [`"${drive}:\\plugins\\calendar.exe`"]`nbackground = true`npinned = true`n"
-    # A pretend mailbox, as the third video has it.
-    function Start-Mailbox([string]$scene) {
+    foreach ($name in 'docker', 'procs', 'github', 'ics', 'rss', 'feishu') { Copy-Item (Join-Path $repo "target\release\unifyterm-$name.exe") $plugins }
+    foreach ($name in 'fake_docker', 'fake_gh', 'fake_lark') { Copy-Item (Join-Path $repo "target\release\examples\$name.exe") $plugins }
+    function Plugin([string]$name, [string]$settings) {
+        "[plugins.$name]`ncommand = [`"${drive}:\\plugins\\unifyterm-$name.exe`"]`nbackground = true`npinned = true`n[plugins.$name.settings]`nlocale = `"en`"`n$settings"
+    }
+
+    # Docker: the made-up containers of a shop, their log, a container's CPU.
+    if (Wanted 'docker') {
+        $script:frame = 0
+        $world = "${drive}:\docker-demo"
+        $mover = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\promo\docker-world.ps1`" -Dir $world -Seconds 480" -PassThru -WindowStyle Hidden
+        try {
+            for ($i = 0; $i -lt 50 -and -not (Test-Path "$world\world.json"); $i++) { Start-Sleep -Milliseconds 100 }
+            $toml = (Theme 'paper-dark') + (Plugin 'docker' "docker = [`"${drive}:\\plugins\\fake_docker.exe`", `"--fake-dir`", `"${drive}:\\docker-demo`"]`nrefresh_seconds = 2`n")
+            # Five minutes before the view opens (no pictures taken): the charts have that much behind them,
+            # a third of their 15 minutes. Enter closes the details (the CPU and memory columns show), the
+            # cursor goes down from grafana to shop-api-1 (its log grows a line a second); ] from the log is the
+            # CPU chart of every container.
+            $keys = '{WAIT:300000}{KEY:CTRL+ALT+D}' + (Shots 'docker' 10 150) + '{ENTER}' + (Shots 'docker' 8 150) + '{DOWN}' + (Shots 'docker' 8 150) + '{KEY:L}' + (Shots 'docker' 22 200) + '{KEY:RBRACKET}' + (Shots 'docker' 20 250)
+            Record-Fifth 'docker' $toml $keys
+        } finally { Stop-Process -Id $mover.Id -Force -ErrorAction SilentlyContinue; Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+        $clips += Join-Scene 'docker' (Save-Backdrop 'b-docker' $caption.docker) 1.2
+    }
+
+    # Processes: this machine's, the busiest first, then the machine's charts with ].
+    if (Wanted 'procs') {
+        $script:frame = 0
+        # Four busy processes of neutral names (procs' own spin example, renamed), the busiest: they head the
+        # table. The rest of the rows are this machine's: the owner agreed to their names (2026-12-02); the
+        # details, with a program's path, are closed before the first picture.
+        $busy = "${drive}:\procs-demo"; New-Item -ItemType Directory -Force $busy | Out-Null
+        $spinning = foreach ($name in 'shop-api', 'postgres', 'node', 'cargo') {
+            Copy-Item (Join-Path $repo 'target\release\examples\spin.exe') "$busy\$name.exe"
+            Start-Process "$busy\$name.exe" -ArgumentList 'busy 480 promo' -PassThru -WindowStyle Hidden
+        }
+        try {
+            $toml = (Theme 'whale') + (Plugin 'procs' "refresh_seconds = 2`n")
+            # Five minutes before the view opens, as the docker scene: the machine's charts have that much behind them.
+            $keys = '{WAIT:300000}{KEY:CTRL+ALT+P}{WAIT:1500}{ENTER}' + (Shots 'procs' 16 200) + '{KEY:RBRACKET}' + (Shots 'procs' 18 250) + '{KEY:RBRACKET}' + (Shots 'procs' 12 250)
+            Record-Fifth 'procs' $toml $keys
+        } finally {
+            $spinning | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 500
+            Remove-Item $busy -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $clips += Join-Scene 'procs' (Save-Backdrop 'b-procs' $caption.procs) 1.2
+    }
+
+    # GitHub: the made-up notifications of acme/shop, one opened, then the pull requests with ].
+    if (Wanted 'github') {
+        $script:frame = 0
+        $world = "${drive}:\gh-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Item "$PSScriptRoot\promo\github-world.json" "$world\world.json"
+        $toml = (Theme 'paper-dark') + (Plugin 'github' "gh = [`"${drive}:\\plugins\\fake_gh.exe`", `"--fake-dir`", `"${drive}:\\gh-demo`"]`nmark_read = false`n")
+        $keys = '{WAIT:3000}{KEY:CTRL+ALT+G}' + (Shots 'github' 14 150) + '{ENTER}' + (Shots 'github' 16 150) + '{KEY:RBRACKET}' + (Shots 'github' 8 150) + '{DOWN}' + (Shots 'github' 14 150)
+        try { Record-Fifth 'github' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+        $clips += Join-Scene 'github' (Save-Backdrop 'b-github' $caption.github) 1.2
+    }
+
+    # Calendars: two made-up ones of this week, served on 127.0.0.1; the day, then the week.
+    if (Wanted 'ics') {
+        $script:frame = 0
+        $served = "${drive}:\ics-demo"; New-Item -ItemType Directory -Force $served | Out-Null
+        $monday = (Get-Date).Date.AddDays(-(([int](Get-Date).DayOfWeek + 6) % 7))
+        function Get-Calendar([string]$name, [object[]]$events) {
+            $lines = @('BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//UnifyTerm promo//EN', "X-WR-CALNAME:$name")
+            $n = 0
+            foreach ($event in $events) {
+                $n++
+                $start = $monday.AddDays($event[0]).AddHours($event[1]); $end = $start.AddMinutes($event[2])
+                $lines += 'BEGIN:VEVENT', "UID:$name-$n@promo.invalid", "DTSTAMP:$($monday.ToString('yyyyMMdd'))T000000Z",
+                    "DTSTART:$($start.ToString('yyyyMMddTHHmmss'))", "DTEND:$($end.ToString('yyyyMMddTHHmmss'))", "SUMMARY:$($event[3])"
+                if ($event.Count -gt 4) { $lines += "LOCATION:$($event[4])" }
+                $lines += 'END:VEVENT'
+            }
+            ($lines + 'END:VCALENDAR') -join "`r`n"
+        }
+        # Each event: the day from Monday, the hour, minutes, what, where.
+        $team = [Collections.Generic.List[object[]]]::new()
+        foreach ($day in 0..4) { $team.Add(@($day, 9.5, 15, 'Standup', 'Room 4')) }
+        $team.Add(@(1, 14, 60, 'Release review', 'Room 2'))
+        $team.Add(@(2, 11, 60, 'Design review: checkout'))
+        $team.Add(@(3, 16, 45, 'Retro'))
+        $team.Add(@(4, 10.5, 30, 'Ship 2.5'))
+        $own = [Collections.Generic.List[object[]]]::new()
+        $own.Add(@(1, 8, 30, 'Dentist'))
+        $own.Add(@(2, 12.5, 60, 'Lunch with Alex', 'Noodle bar'))
+        $own.Add(@(4, 18, 60, 'Climbing'))
+        [IO.File]::WriteAllText("$served\team.ics", (Get-Calendar 'Team' $team))
+        [IO.File]::WriteAllText("$served\me.ics", (Get-Calendar 'Me' $own))
         $port = Get-Random -Minimum 20000 -Maximum 40000
-        $said = Join-Path $work "mailbox-$scene.txt"
-        $process = Start-Process $fakeMailbox -ArgumentList "$port" -RedirectStandardOutput $said -PassThru -WindowStyle Hidden
-        for ($i = 0; $i -lt 50 -and -not ((Test-Path $said) -and (Get-Content $said -Raw) -match 'smtp 127\.0\.0\.1:(\d+)'); $i++) { Start-Sleep -Milliseconds 100 }
-        $smtp = [regex]::Match((Get-Content $said -Raw), 'smtp 127\.0\.0\.1:(\d+)').Groups[1].Value
-        $toml = "[mail]`naddress = `"me@example.com`"`nimap = `"127.0.0.1:$port`"`nsmtp = `"127.0.0.1:$smtp`"`npassword_command = [`"cmd`", `"/c`", `"echo s3cret`"]`n"
-        @{ process = $process; toml = $toml }
-    }
-
-    # 2. A plugin installed from a source, in the panel: the list, what it asks for, yes.
-    if (Wanted 'install') {
-        $script:frame = 0
-        $keys = (Shots 'install' 4 200) + '{KEY:CTRL+SHIFT+P}' + (Shots 'install' 8) + '{TAB}' + (Shots 'install' 6) + '{TAB}' + (Shots 'install' 14 150) +
-            '{DOWN}' + (Shots 'install' 6) + '{ENTER}' + (Shots 'install' 40 150) + 'y' + (Shots 'install' 14 150) + '{TAB}' + (Shots 'install' 10) + '{ENTER}' + (Shots 'install' 18 150)
-        Record-Fourth 'install' (Theme 'paper-dark') $keys $source
-        $clips += Join-Scene 'install' (Save-Backdrop 'b-install' $caption.install) 1.2
-    }
-
-    # 3. The panel: the mail and the calendar's view with their keys, found by letters, opened.
-    if (Wanted 'panel') {
-        $script:frame = 0
-        $mailbox = Start-Mailbox 'panel'
+        $server = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\promo\serve.ps1`" -Dir $served -Port $port -Seconds 120" -PassThru -WindowStyle Hidden
         try {
-            $keys = '{WAIT:2500}' + (Shots 'panel' 4 200) + '{KEY:CTRL+SHIFT+P}' + (Shots 'panel' 14) + (Typed 'panel' 'cal') + (Shots 'panel' 10) + '{ENTER}' + (Shots 'panel' 18 150)
-            Record-Fourth 'panel' ((Theme 'paper-dark') + $calendar + $mailbox.toml) $keys
-        } finally { Stop-Process -Id $mailbox.process.Id -Force -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'panel' (Save-Backdrop 'b-panel' $caption.panel) 1.2
+            Start-Sleep -Seconds 2
+            $calendars = "calendars = [`n  { name = `"Team`", url = `"http://127.0.0.1:$port/team.ics`", color = `"blue`" },`n  { name = `"Me`", url = `"http://127.0.0.1:$port/me.ics`", color = `"green`" },`n]`n"
+            $toml = (Theme 'day') + (Plugin 'ics' $calendars)
+            $keys = '{WAIT:3500}{KEY:CTRL+ALT+C}' + (Shots 'ics' 12 150) + '{KEY:J}' + (Shots 'ics' 6) + '{KEY:L}' + (Shots 'ics' 8) + '{KEY:W}' + (Shots 'ics' 16 150)
+            Record-Fifth 'ics' $toml $keys
+        } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; Remove-Item $served -Recurse -Force -ErrorAction SilentlyContinue }
+        $clips += Join-Scene 'ics' (Save-Backdrop 'b-ics' $caption.ics) 1.2
     }
 
-    # 4. The calendar a plugin gives, by day and week, and its form for a new event.
-    if (Wanted 'calendar') {
+    # RSS: the owner's site's feed (the network), its articles, one read as text.
+    if (Wanted 'rss') {
         $script:frame = 0
-        # Command keys as keys ({KEY:J}): a letter alone is sent as text, which only a field takes.
-        $keys = '{WAIT:2000}{KEY:CTRL+ALT+C}' + (Shots 'calendar' 12 150) + '{KEY:J}' + (Shots 'calendar' 6) + '{KEY:J}' + (Shots 'calendar' 6) + '{KEY:W}' + (Shots 'calendar' 14 150) + '{KEY:N}' + (Shots 'calendar' 8) + '{ENTER}' + (Shots 'calendar' 3) +
-            (Typed 'calendar' 'Release review') + (Shots 'calendar' 16 150) + '{ESC}' + (Shots 'calendar' 4) + '{ESC}' + (Shots 'calendar' 8)
-        Record-Fourth 'calendar' ((Theme 'day') + $calendar) $keys
-        $clips += Join-Scene 'calendar' (Save-Backdrop 'b-calendar' $caption.calendar) 1.2
+        $toml = (Theme 'paper-dark') + (Plugin 'rss' "feeds = [`n  { url = `"https://dfine.tech/atom.xml`" },`n]`n")
+        $keys = '{WAIT:5000}{KEY:CTRL+ALT+R}' + (Shots 'rss' 14 150) + '{DOWN}' + (Shots 'rss' 6) + '{ENTER}' + (Shots 'rss' 20 150)
+        Record-Fifth 'rss' $toml $keys
+        $clips += Join-Scene 'rss' (Save-Backdrop 'b-rss' $caption.rss) 1.2
     }
 
-    # 5. A view's key: shown in the panel, changed there with k, then pressed.
-    if (Wanted 'viewkeys') {
+    # Feishu: its demo's made-up chats; one read, another, and the first again at once.
+    if (Wanted 'feishu') {
         $script:frame = 0
-        $keys = '{WAIT:2000}{KEY:CTRL+SHIFT+P}' + (Shots 'viewkeys' 6) + '{TAB}' + (Shots 'viewkeys' 14 150) + 'k' + (Shots 'viewkeys' 8 150) + '{F9}' + (Shots 'viewkeys' 16 150) + '{ESC}' + (Shots 'viewkeys' 4) + '{F9}' + (Shots 'viewkeys' 16 150)
-        Record-Fourth 'viewkeys' ((Theme 'paper-dark') + $calendar) $keys
-        $clips += Join-Scene 'viewkeys' (Save-Backdrop 'b-viewkeys' $caption.viewkeys) 1.2
-    }
-
-    # 6. The mail in the same window.
-    if (Wanted 'mail') {
-        $script:frame = 0
-        $mailbox = Start-Mailbox 'mail'
-        try {
-            $keys = '{WAIT:2500}' + (Shots 'mail' 4 200) + '{KEY:CTRL+SHIFT+M}' + (Shots 'mail' 16 150) + '{DOWN}' + (Shots 'mail' 12) + '{UP}' + (Shots 'mail' 10)
-            Record-Fourth 'mail' ((Theme 'whale') + $mailbox.toml) $keys
-        } finally { Stop-Process -Id $mailbox.process.Id -Force -ErrorAction SilentlyContinue }
-        $clips += Join-Scene 'mail' (Save-Backdrop 'b-mail' $caption.mail) 1.2
-    }
-
-    # 7 and 8. Feishu, with made-up chats: its chats and a reply that asks first; new messages at the side.
-    $feishu = $env:PROMO_FEISHU
-    $feishuRepo = $env:PROMO_FEISHU_DEMO
-    if ($feishu -and $feishuRepo -and ((Wanted 'feishu') -or (Wanted 'side'))) {
-        # The plugin, the pretend lark-cli and the chats on the demo drive: the settings name no path of this machine.
         $world = "${drive}:\feishu-demo"; New-Item -ItemType Directory -Force $world | Out-Null
-        Copy-Item $feishu "$plugins\unifyterm-feishu.exe"
-        Copy-Item (Join-Path $feishuRepo 'target\debug\examples\fake_lark.exe') "$plugins\fake_lark.exe"
-        $feishuToml = "[plugins.feishu]`ncommand = [`"${drive}:\\plugins\\unifyterm-feishu.exe`"]`nbackground = true`npinned = true`n" +
+        Copy-Item (Join-Path $repo 'feishu\demo\world.json') $world -Force
+        $toml = (Theme 'paper-dark') + "[plugins.feishu]`ncommand = [`"${drive}:\\plugins\\unifyterm-feishu.exe`"]`nbackground = true`npinned = true`n" +
             "[plugins.feishu.settings]`nlark_cli = [`"${drive}:\\plugins\\fake_lark.exe`", `"--fake-dir`", `"${drive}:\\feishu-demo`"]`nlocale = `"zh-CN`"`n"
-        # Each scene starts from the same chats: a reply changes the copy.
-        function Reset-World { Copy-Item (Join-Path $feishuRepo 'feishu\demo\world.json') $world -Force; Remove-Item (Join-Path $world 'calls.jsonl') -ErrorAction SilentlyContinue }
-        if (Wanted 'feishu') {
-            $script:frame = 0
-            Reset-World
-            $keys = '{WAIT:3000}{KEY:CTRL+ALT+F}' + (Shots 'feishu' 14 150) + '{DOWN}' + (Shots 'feishu' 6) + '{ENTER}' + (Shots 'feishu' 14 150) + '{KEY:R}' + (Shots 'feishu' 6) +
-                (Typed 'feishu' '好的，周四上午十点见。') + (Shots 'feishu' 8) + '{KEY:CTRL+ENTER}' + (Shots 'feishu' 18 150) + '{KEY:Y}' + (Shots 'feishu' 18 150)
-            Record-Fourth 'feishu' ((Theme 'paper-dark') + $feishuToml) $keys
-            $clips += Join-Scene 'feishu' (Save-Backdrop 'b-feishu' $caption.feishu) 1.2
-        }
-        if (Wanted 'side') {
-            $script:frame = 0
-            Reset-World
-            $keys = '{WAIT:3000}' + (Typed 'side' 'git log --oneline -3') + '{ENTER}' + (Shots 'side' 6) + '{KEY:CTRL+SHIFT+K}' + (Shots 'side' 18 150) + '{DOWN}' + (Shots 'side' 8) + '{ESC}' + (Shots 'side' 10)
-            Record-Fourth 'side' ((Theme 'paper-dark') + $feishuToml) $keys
-            $clips += Join-Scene 'side' (Save-Backdrop 'b-side' $caption.side) 1.2
-        }
-    } elseif (-not $Only) {
-        Write-Warning 'promo: PROMO_FEISHU and PROMO_FEISHU_DEMO name no Feishu plugin: its two scenes are left out'
+        $keys = '{WAIT:3000}{KEY:CTRL+ALT+F}' + (Shots 'feishu' 12 150) + '{DOWN}' + (Shots 'feishu' 12 150) + '{DOWN}' + (Shots 'feishu' 12 150) + '{UP}' + (Shots 'feishu' 12 150)
+        try { Record-Fifth 'feishu' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+        $clips += Join-Scene 'feishu' (Save-Backdrop 'b-feishu' $caption.feishu) 1.2
     }
-    Remove-Item $plugins, "${drive}:\feishu-demo" -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $plugins -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     # 7. How to get it.
     if (-not $Only) {
-        $end = Save-Card 'end' "<div style='height:720px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px'><div style='display:flex;align-items:center;gap:18px'><div style='width:84px;height:84px'>$mark</div><div style='font-size:56px;font-weight:700;letter-spacing:-1.5px;color:#ece7dc'>Unify<b>Term</b></div></div><div style='font-size:28px'>$(if ($Cut -eq 'fourth') { $caption.install_end } else { $caption.install })</div><div style='font-size:26px;line-height:1.7;text-align:center'><b>https://dfine.tech/unifyterm/</b><br>https://github.com/newdee/unifyterm</div></div>"
+        $end = Save-Card 'end' "<div style='height:720px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px'><div style='display:flex;align-items:center;gap:18px'><div style='width:84px;height:84px'>$mark</div><div style='font-size:56px;font-weight:700;letter-spacing:-1.5px;color:#ece7dc'>Unify<b>Term</b></div></div><div style='font-size:28px'>$(if ($Cut -eq 'fifth') { $caption.install_end } else { $caption.install })</div><div style='font-size:26px;line-height:1.7;text-align:center'><b>https://dfine.tech/unifyterm/</b><br>https://github.com/newdee/unifyterm</div></div>"
         $clips += Join-Card $end 3.4 'c-end' 'end'
     }
 
     # All of it, then the GIF.
-    $name = if ($Only) { 'unifyterm-promo-try' } elseif ($Cut -eq 'fourth') { 'unifyterm-promo-4' } elseif ($Cut -eq 'second') { 'unifyterm-promo-2' } elseif ($Cut -eq 'third') { 'unifyterm-promo-3' } else { 'unifyterm-promo' }
+    $name = if ($Only) { 'unifyterm-promo-try' } elseif ($Cut -eq 'fifth') { 'unifyterm-promo-5' } else { 'unifyterm-promo' }
     $list = Join-Path $work 'all.txt'
     [IO.File]::WriteAllLines($list, @($clips | ForEach-Object { "file '$($_ -replace '\\', '/')'" }))
     $mp4 = Join-Path $Out "$name.mp4"
     ffmpeg -v error -y -f concat -safe 0 -i $list -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -movflags +faststart $mp4
+    # The fifth video has a quiet pad under it (tools/promo/music.ps1, made here): under the pictures alone,
+    # and under each voice, lower still while the voice speaks.
+    $pad = $null
+    if ($Cut -eq 'fifth') {
+        $pad = Join-Path $work 'pad.wav'
+        $seconds = [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $mp4)
+        pwsh -NoProfile -File (Join-Path $PSScriptRoot 'promo\music.ps1') -Seconds $seconds -Out $pad
+        $silent = Join-Path $work 'silent.mp4'
+        Move-Item $mp4 $silent
+        ffmpeg -v error -y -i $silent -i $pad -map 0:v -map 1:a -c:v copy -c:a aac -b:a 160k -shortest -movflags +faststart $mp4
+    }
     $gif = Join-Path $Out "$name.gif"
     ffmpeg -v error -y -i $mp4 -vf "fps=10,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" $gif
     # Each language's voice over the same pictures: a part's line starts 0.3 s into its clip, silence fills the rest.
@@ -817,7 +585,12 @@ try {
             $voice = Join-Path $work "voice-$language.wav"
             ffmpeg -v error -y -f concat -safe 0 -i $voiceList -c copy $voice
             $spoken = Join-Path $Out "$name-$language.mp4"
-            ffmpeg -v error -y -i $mp4 -i $voice -map 0:v -map 1:a -c:v copy -c:a aac -b:a 160k -shortest -movflags +faststart $spoken
+            if ($pad) {
+                $ducked = '[1:a]asplit=2[v][key];[2:a][key]sidechaincompress=threshold=0.02:ratio=8:attack=30:release=500[bed];[v][bed]amix=inputs=2:normalize=0:duration=first[a]'
+                ffmpeg -v error -y -i $mp4 -i $voice -i $pad -filter_complex $ducked -map 0:v -map '[a]' -c:v copy -c:a aac -b:a 160k -shortest -movflags +faststart $spoken
+            } else {
+                ffmpeg -v error -y -i $mp4 -i $voice -map 0:v -map 1:a -c:v copy -c:a aac -b:a 160k -shortest -movflags +faststart $spoken
+            }
             "promo: {0} ({1:N1} s)" -f $spoken, [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $spoken)
         }
     }
