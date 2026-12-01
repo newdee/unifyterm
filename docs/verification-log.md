@@ -1,5 +1,28 @@
 # 验收记录
 
+## 2026-12-02 · `ut mcp` 不再攒插件的通知（0.20.0）
+
+上一节验收时发现的原有问题，用户说"mcp 那个问题也修了"。
+
+- 定性：结构缺陷。`Client` 把通知都留着，等主人来取，但 `ut mcp` 从来不取。问题有两层：`notices` 列表只增不减；agent 空闲时（`ut mcp` 阻塞在读 stdin 上），插件发来的消息先堆在读取线程到 `Client` 之间的通道里。协议本来就写着为 `ut mcp` 启动的插件"不必收新消息"，所以在 `Client` 上让主人说明"不要通知"。
+- 修改：
+  - `Client` 加一个和读取线程共享的 `wanted` 标志（`Arc<AtomicBool>`）。`notices_unwanted()` 把它关掉，并清掉已经留着的通知。
+  - 读取线程遇到不要的通知直接丢掉（`manifest/changed` 除外，它会更新工具列表）。`keep` 也会丢掉标志关掉之前已经进了通道的那些。
+  - `Tools::started` 启动插件后调用 `notices_unwanted()`。窗口的运行时不调用，行为不变。
+  - 默认仍然是"要通知"：窗口的插件在 initialize 之后马上发的 badge 不会丢。
+- 会不会引入新 bug：只有 `ut mcp` 关掉了标志；`ut plugin check` 和窗口不受影响，原有测试都通过。
+
+验收（共 3 轮，连续干净）：
+
+1. 静态 + 测试（计数，干净 1）：fmt、clippy 0；unifyterm 289、plugin 40、client 16（新增 `notices_not_wanted_are_not_kept_but_a_changed_manifest_is_taken`）、runtime 10、tools 3、ut 136，其余 4/4/3，全部通过。
+2. 机制通路，进程内存（计数，干净 2）：`ut mcp` 配一个每 5 ms 发一组通知的假插件，`tools/list` 让插件启动后保持空闲，每 5 秒记一次私有内存：
+   - 修复后：35 秒内一直是 1.9–2.0 MB，来一个请求之后还是 1.9 MB。
+   - 变异代码（不调用 `notices_unwanted`）：3.6、5.1、6.8、8.2、9.9、11.3、12.8 MB，来一个请求之后 13.9 MB。
+   - 代码已恢复，哈希一致。
+3. 可复现性（计数，干净 3）：新测试连跑 5 次都通过（0.45–0.46 秒）；内存再测一次修复后的版本，一直是 2.0 MB。
+
+- 没改的（推断）：插件写到 stderr 的行，在 agent 空闲时也会进通道，要等下一个请求才被取走并写进日志。一般插件很少写 stderr，所以这次没有限制。
+
 ## 2026-12-02 · 插件运行中可以换清单：`manifest/changed`（0.20.0）
 
 ut-plugins（keepane #63，用户同意它发来）提议：插件的清单只在 initialize 时读一次。ics 加了日历、rss 加了订阅之后，新的筛选和动作要重启插件才出现。
