@@ -417,10 +417,11 @@ mod tests {
             (0..TRIES).map(|_| ask(&print)).find(|agents| *agents != Agents::TooSlow).unwrap_or(Agents::TooSlow);
         assert_eq!(listed, Agents::listed(vec![Agent { pane: "%3".into(), ..Agent::default() }]));
         assert_eq!(ask(&["unifyterm-no-such-program".into()]), Agents::NoProgram("unifyterm-no-such-program".into()));
-        assert_eq!(
-            ask(&shell("echo keepane: no server running 1>&2 && exit 1")),
-            Agents::Failed("keepane: no server running".into())
-        );
+        // A shell started too slowly is asked again too (it failed so once, on a busy machine).
+        let failing = shell("echo keepane: no server running 1>&2 && exit 1");
+        let failed =
+            (0..TRIES).map(|_| ask(&failing)).find(|agents| *agents != Agents::TooSlow).unwrap_or(Agents::TooSlow);
+        assert_eq!(failed, Agents::Failed("keepane: no server running".into()));
         #[cfg(windows)]
         let slow = shell("ping -n 4 127.0.0.1 >nul");
         #[cfg(not(windows))]
