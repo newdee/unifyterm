@@ -150,7 +150,11 @@ function Save-Shot([IntPtr]$h, [string]$path) {
 # land there: the tab starts where this script was started. (/ for \: a path
 # that ends in \ would take the closing quote with it.)
 $here = (Get-Location).Path.Replace('\', '/')
-$p = Start-Process -FilePath $Exe -ArgumentList "--cwd `"$here`" $App" -PassThru
+# Started as from the desktop, where no NO_COLOR is set: with it, PowerShell in
+# the tab drops every escape sequence it prints (colors, OSC 8 links).
+$noColor = $env:NO_COLOR; Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
+try { $p = Start-Process -FilePath $Exe -ArgumentList "--cwd `"$here`" $App" -PassThru }
+finally { if ($null -ne $noColor) { $env:NO_COLOR = $noColor } }
 $deadline = (Get-Date).AddSeconds(20)
 while ((Get-Date) -lt $deadline) {
     $p.Refresh()
