@@ -151,6 +151,18 @@ impl Snapshot {
     }
 }
 
+/// A link on screen: what it opens, and the cells it takes (each line's columns), to be marked.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Link {
+    pub(crate) url: String,
+    pub(crate) cells: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+/// Whether an address is one a click may open: the web's only.
+fn web(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
 /// How pasted text is sent to the program.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum Paste {
@@ -764,6 +776,60 @@ impl Screen {
         viewport_to_point(self.term.grid().display_offset(), Point::new(line, Column(column)))
     }
 
+    /// The link under a cell of the view, for Ctrl-click: one a program wrote (OSC 8), else a web
+    /// address in the words there (with the lines it is wrapped with). Only the web's (http, https).
+    pub(crate) fn link_at(&self, line: usize, column: usize) -> Option<Link> {
+        let (columns, lines) = (self.term.columns(), self.term.screen_lines());
+        if line >= lines || column >= columns {
+            return None;
+        }
+        let grid = self.term.grid();
+        let wraps = |line: usize| grid[self.point(line, columns - 1)].flags.contains(Flags::WRAPLINE);
+        // The lines this one is wrapped with, as far as the view shows them.
+        let mut top = line;
+        while top > 0 && wraps(top - 1) {
+            top -= 1;
+        }
+        let mut bottom = line;
+        while bottom + 1 < lines && wraps(bottom) {
+            bottom += 1;
+        }
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        let places: Vec<(usize, usize)> = (top..=bottom)
+            .flat_map(|line| (0..columns).map(move |column| (line, column)))
+            .filter(|(line, column)| !grid[self.point(*line, *column)].flags.intersects(spacer))
+            .collect();
+        let cells_of = |taken: &[(usize, usize)]| {
+            let mut cells: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+            for &(line, column) in taken {
+                // A wide character takes its spacer's cell too.
+                let width = if grid[self.point(line, column)].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                match cells.last_mut() {
+                    Some((last, range)) if *last == line => range.end = range.end.max(column + width),
+                    _ => cells.push((line, column..column + width)),
+                }
+            }
+            cells
+        };
+        // The right half of a wide character is its spacer, not in `places`: the character it is of.
+        let at = places.iter().rposition(|place| place.0 == line && place.1 <= column)?;
+        let (line, column) = places[at];
+        if let Some(written) = grid[self.point(line, column)].hyperlink() {
+            let url = written.uri().to_owned();
+            let same: Vec<(usize, usize)> = places
+                .iter()
+                .copied()
+                .filter(|(line, column)| {
+                    grid[self.point(*line, *column)].hyperlink().is_some_and(|other| other.id() == written.id())
+                })
+                .collect();
+            return web(&url).then(|| Link { url, cells: cells_of(&same) });
+        }
+        let chars: Vec<char> = places.iter().map(|(line, column)| grid[self.point(*line, *column)].c).collect();
+        let range = crate::link::address_at(&chars, at)?;
+        Some(Link { url: chars[range.clone()].iter().collect(), cells: cells_of(&places[range]) })
+    }
+
     pub(crate) fn snapshot(&self) -> Snapshot {
         let (columns, lines) = (self.term.columns(), self.term.screen_lines());
         let content = self.term.renderable_content();
@@ -973,6 +1039,83 @@ pub(crate) mod tests {
         Screen::new(columns, lines, HISTORY, Theme::default(), None)
     }
 
+    #[test]
+    fn a_web_address_on_screen_is_a_link_with_the_cells_it_takes() {
+        let mut screen = quiet(40, 3);
+        screen.feed(b"see https://example.com/x now");
+        let link = screen.link_at(0, 8).expect("a link");
+        assert_eq!((link.url.as_str(), link.cells.as_slice()), ("https://example.com/x", &[(0, 4..25)][..]));
+        assert_eq!(screen.link_at(0, 25), None, "the space after it");
+        assert_eq!(screen.link_at(0, 1), None, "words before it");
+        assert_eq!(screen.link_at(5, 1), None, "below the screen");
+        assert_eq!(screen.link_at(0, 99), None, "right of it");
+        // Wider characters before it: each cell where it is.
+        let mut wide = quiet(40, 2);
+        wide.feed("中文 https://x.org".as_bytes());
+        let link = wide.link_at(0, 6).expect("a link");
+        assert_eq!((link.url.as_str(), link.cells.as_slice()), ("https://x.org", &[(0, 5..18)][..]));
+        // The right half of a wide character in an address: the same address.
+        let mut wide_address = quiet(40, 2);
+        wide_address.feed("https://例子.cn/x".as_bytes());
+        assert_eq!(
+            wide_address.link_at(0, 9).map(|link| link.url),
+            Some("https://例子.cn/x".to_owned()),
+            "例's right half"
+        );
+        let mut ends_wide = quiet(40, 2);
+        ends_wide.feed("https://例子.中国 x".as_bytes());
+        let link = ends_wide.link_at(0, 16).expect("a link");
+        assert_eq!(
+            (link.url.as_str(), link.cells.as_slice()),
+            ("https://例子.中国", &[(0, 0..17)][..]),
+            "its last character's both halves"
+        );
+    }
+
+    #[test]
+    fn a_link_is_found_where_the_view_shows_it_scrolled_back_or_at_a_line_s_edge() {
+        let mut screen = quiet(20, 3);
+        screen.feed(b"https://h.org/one\r\n1\r\n2\r\n3\r\n4\r\n5");
+        assert_eq!(screen.link_at(0, 3), None, "scrolled out of view");
+        screen.scroll(5);
+        let row = screen.rows().iter().position(|row| row.starts_with("https://h.org/one")).expect("in view again");
+        assert_eq!(screen.link_at(row, 3).map(|link| link.url), Some("https://h.org/one".to_owned()));
+        // An address that fills its line to the last cell, the next line its own.
+        let mut edge = quiet(17, 3);
+        edge.feed(b"https://h.org/one\r\nnext");
+        let link = edge.link_at(0, 16).expect("a link");
+        assert_eq!((link.url.as_str(), link.cells.as_slice()), ("https://h.org/one", &[(0, 0..17)][..]));
+        assert_eq!(edge.link_at(1, 1), None, "the line after it");
+        // Blank cells, and an empty screen.
+        assert_eq!(quiet(10, 2).link_at(1, 9), None);
+    }
+    #[test]
+    fn an_address_wrapped_over_two_lines_is_one_link() {
+        let mut screen = quiet(20, 3);
+        screen.feed(b"go https://example.com/a/long/way ok");
+        let link = screen.link_at(1, 2).expect("a link");
+        assert_eq!(link.url, "https://example.com/a/long/way");
+        assert_eq!(link.cells, [(0, 3..20), (1, 0..13)], "its part on each line");
+        assert_eq!(screen.link_at(0, 5).map(|link| link.url), Some(link.url), "from its first line too");
+    }
+
+    #[test]
+    fn a_link_a_program_writes_opens_its_address_when_it_is_the_web_s() {
+        let mut screen = quiet(40, 2);
+        screen
+            .feed(b"\x1b]8;;https://a.org/x\x1b\\click\x1b]8;;\x1b\\ here \x1b]8;;file:///c/x\x1b\\file\x1b]8;;\x1b\\");
+        let link = screen.link_at(0, 2).expect("a link");
+        assert_eq!((link.url.as_str(), link.cells.as_slice()), ("https://a.org/x", &[(0, 0..5)][..]), "its words");
+        assert_eq!(screen.link_at(0, 7), None, "words outside it");
+        assert_eq!(screen.link_at(0, 12), None, "not the web's: not opened");
+        // A link written over wide characters: their right halves are in it too.
+        let mut wide = quiet(40, 2);
+        wide.feed("\x1b]8;;https://b.org\x1b\\链接\x1b]8;;\x1b\\".as_bytes());
+        assert_eq!(
+            wide.link_at(0, 3).map(|link| (link.url, link.cells)),
+            Some(("https://b.org".to_owned(), vec![(0, 0..4)]))
+        );
+    }
     #[test]
     fn shell_marks_leave_nothing_on_the_screen() {
         let mut screen = quiet(40, 3);

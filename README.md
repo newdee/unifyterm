@@ -114,6 +114,8 @@ On macOS the window's own keys use Cmd, as the second column shows; the keys at 
 | Enter | Enter | With a command chosen: put it on the line (it does not run) |
 | Esc | Esc | Close the list or a popup |
 
+A web address on the screen opens in the browser with Ctrl-click (Cmd-click on macOS), whether written in the words or as a link a program writes (OSC 8); with the key held, the address under the mouse is underlined. Only http and https addresses open. It works in a program that has the mouse (vim, htop) too. On Windows the system's console layer (ConPTY) drops the links programs write before UnifyTerm sees them, so there only addresses written in the words open.
+
 With no list showing, Up and Down are the shell's: they walk its own history, and no list opens for the commands they bring back until you type; Up again gives the command before. With the list showing, they choose in it.
 
 In a popup, Enter takes what it offers (a corrected command goes on the line, not run) and Esc closes it. A click on a tab goes to it; a middle click closes it. A click on an agent's card goes to its pane, or copies where the pane is when that fails.

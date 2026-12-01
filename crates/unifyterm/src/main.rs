@@ -19,6 +19,7 @@ mod helper;
 mod inbox;
 mod keys;
 mod lights;
+mod link;
 mod logging;
 mod mailbox;
 mod marks;

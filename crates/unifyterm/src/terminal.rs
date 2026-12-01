@@ -18,7 +18,7 @@ use crate::frame::{self, CursorMark, Frame, StrokeKind};
 use crate::helper::{Consent, Feature, Helper, WHAT_IS_SENT};
 use crate::keys::{self, Mods, MouseAction};
 use crate::recorder::Recorder;
-use crate::session::{CursorShape, Focus, Half, MouseTracking, Notice, PtyEvent, SelectBy, Session};
+use crate::session::{CursorShape, Focus, Half, Link, MouseTracking, Notice, PtyEvent, SelectBy, Session, Snapshot};
 use crate::theme::{Rgb, Theme};
 use crate::{Copy, Explain, Paste, SelectAll, boxdraw, powerline, shine};
 use std::time::{Duration, Instant};
@@ -103,6 +103,12 @@ pub(crate) struct TerminalView {
     wheel: f32,
     /// The cell last reported to a program that tracks the mouse.
     reported: Option<(usize, usize)>,
+    /// Where the mouse is over the text, and whether the link key (Ctrl, Cmd on macOS) is held:
+    /// with it held, a link under the mouse is underlined, and a click opens it.
+    pointer: Option<Point<Pixels>>,
+    link_key_held: bool,
+    /// The link underlined now (found again each frame, as the screen moves under the mouse).
+    hovered: Option<Link>,
     /// Where the candidate list asks; `None` with the history off.
     recorder: Option<Recorder>,
     /// The commands from the history offered under the input line.
@@ -311,6 +317,9 @@ impl TerminalView {
             selecting: false,
             wheel: 0.0,
             reported: None,
+            pointer: None,
+            link_key_held: false,
+            hovered: None,
             recorder,
             candidates: Candidates::default(),
             textures: std::collections::HashMap::new(),
@@ -803,7 +812,15 @@ impl TerminalView {
         let has_keyboard = self.focus.is_focused(window) && window.is_window_active();
         let focus = if has_keyboard { Focus::Focused } else { Focus::Unfocused };
         logged(self.session.focus(focus));
-        let snapshot = self.session.snapshot();
+        let mut snapshot = self.session.snapshot();
+        // The link under the mouse while the link key is held: found on the screen as it is now.
+        self.hovered = self.pointer.filter(|_| self.link_key_held).and_then(|pointer| {
+            let (line, column, _) = self.cell_at(pointer);
+            self.session.link_at(line, column)
+        });
+        if let Some(link) = &self.hovered {
+            underline(&mut snapshot, link);
+        }
         let now = Instant::now();
         self.follow_prompt(now);
         // The light is on the prompt only while the shell waits at it (see `Session::at_prompt`).
@@ -1040,6 +1057,15 @@ impl TerminalView {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         window.focus(&self.focus);
         let Some(pressed) = button(event.button) else { return };
+        // Ctrl-click (Cmd-click on macOS) on a link opens it, even in a program that has the mouse;
+        // anywhere else it is a click as before.
+        if pressed == keys::MouseButton::Left && event.modifiers.secondary() {
+            let (line, column, _) = self.cell_at(event.position);
+            if let Some(link) = self.session.link_at(line, column) {
+                cx.open_url(&link.url);
+                return;
+            }
+        }
         self.reported = None;
         if self.report_mouse(pressed, MouseAction::Press, event.position, event.modifiers) {
             return;
@@ -1063,6 +1089,11 @@ impl TerminalView {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.pointer = Some(event.position);
+        self.link_key_held = event.modifiers.secondary();
+        if self.link_key_held || self.hovered.is_some() {
+            cx.notify();
+        }
         if self.selecting {
             if event.pressed_button != Some(MouseButton::Left) {
                 self.selecting = false; // Released outside the window.
@@ -1075,6 +1106,15 @@ impl TerminalView {
         }
         let held = event.pressed_button.and_then(button).unwrap_or(keys::MouseButton::None);
         self.report_mouse(held, MouseAction::Move, event.position, event.modifiers);
+    }
+
+    /// The link key pressed or let go with the mouse still: the link under it is marked, or not.
+    fn modifiers_changed(&mut self, event: &gpui::ModifiersChangedEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
+        let held = event.modifiers.secondary();
+        if held != self.link_key_held {
+            self.link_key_held = held;
+            cx.notify();
+        }
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1288,6 +1328,8 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+            .when(self.hovered.is_some(), |text| text.cursor(gpui::CursorStyle::PointingHand))
             .on_scroll_wheel(cx.listener(Self::scroll_wheel))
             .child(
                 canvas(
@@ -1798,10 +1840,36 @@ impl Painter<'_> {
     }
 }
 
+/// A link's cells underlined, as the link under the mouse is marked while the link key is held.
+fn underline(snapshot: &mut Snapshot, link: &Link) {
+    for (line, columns) in &link.cells {
+        for column in columns.clone().filter(|column| *column < snapshot.columns) {
+            if let Some(cell) = snapshot.cells.get_mut(line * snapshot.columns + column) {
+                cell.attrs |= crate::session::attr::UNDERLINE;
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_link_under_the_mouse_is_underlined_and_nothing_else() {
+        use crate::session::attr;
+        let mut screen = crate::session::tests::quiet(30, 2);
+        screen.feed(b"a https://x.org b");
+        let link = screen.link_at(0, 5).expect("a link");
+        let mut snapshot = screen.snapshot();
+        underline(&mut snapshot, &link);
+        let marked: Vec<usize> = (0..30).filter(|column| snapshot.row(0)[*column].has(attr::UNDERLINE)).collect();
+        assert_eq!(marked, (2..15).collect::<Vec<_>>(), "its cells");
+        assert!(snapshot.row(1).iter().all(|cell| !cell.has(attr::UNDERLINE)), "not the line below");
+        // Cells past the screen's width (a link found before a resize) are passed over.
+        let wide = Link { url: link.url.clone(), cells: vec![(0, 28..40)] };
+        underline(&mut snapshot, &wide);
+        assert!(snapshot.row(0)[29].has(attr::UNDERLINE));
+    }
     #[test]
     fn long_lines_are_wrapped_between_words_and_nothing_is_lost() {
         assert_eq!(wrap("short", 20), ["short"]);
