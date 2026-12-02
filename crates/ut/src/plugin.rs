@@ -12,7 +12,9 @@ use unifyterm_config::{Config, File, Plugin};
 use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
-use unifyterm_plugin::manifest::{Agents, Component, FieldKind, Input, Manifest, Place, Scope, ViewAgents, ViewKind};
+use unifyterm_plugin::manifest::{
+    Agents, Component, FieldKind, Follows, Input, Manifest, Place, Scope, ViewAgents, ViewKind,
+};
 use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
@@ -85,6 +87,10 @@ fn component_name(component: &Component) -> &'static str {
         Component::Composer => "composer",
         Component::Table => "table",
         Component::Sources { .. } => "sources",
+        Component::Chart { follows: Follows::Row } => "chart (of the row at the cursor)",
+        Component::Chart { .. } => "chart",
+        Component::Log => "log",
+        Component::Calendar => "calendar",
         Component::Unknown => "?",
     }
 }
@@ -107,7 +113,8 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
             .collect();
         let _ = writeln!(text, "  {:<12} fields: {}", "", fields.join(", "));
     }
-    if let (ViewKind::Chart, Some(chart)) = (view.kind, &view.chart) {
+    let drawn = view.kind == ViewKind::Chart || view.chart_below().is_some();
+    if let (true, Some(chart)) = (drawn, &view.chart) {
         let ranges =
             if chart.ranges.is_empty() { String::new() } else { format!("  ranges: {}", chart.ranges.join(", ")) };
         let stacked = if chart.stacked { "  stacked" } else { "" };
@@ -973,6 +980,21 @@ mod tests {
             assert!(text.contains(line), "{line:?} in {text}");
         }
         assert!(!text.contains("(none)"), "made tools are tools: {text}");
+    }
+
+    #[test]
+    fn check_shows_a_table_s_chart_and_what_it_follows() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}],
+             "components": [{"type": "table"}, {"type": "chart", "follows": "row"}],
+             "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}}},
+        ]))
+        .expect("views");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        for line in ["components: table, chart (of the row at the cursor)\n", "Line of Share by Time"] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use crate::manifest::{Manifest, Scope, ViewKind};
+use crate::manifest::{Manifest, Scope, View, ViewKind};
 
 /// A key UnifyTerm takes before a plugin's action, and what it does there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,9 @@ const SOURCES: [Taken; 9] = [
     key('y', "take an agent's proposal"),
     key('n', "decline an agent's proposal"),
 ];
+
+/// A table with a chart under it (0.23): the part with the keys fills the view, or no longer.
+const ZOOM: [Taken; 1] = [key('z', "the part fills the view, or no longer")];
 
 const TABLE_ROWS: [Taken; 7] = [
     key('j', "move down"),
@@ -155,6 +158,8 @@ pub enum Part {
     Conversation,
     /// A sources view's entries (0.21).
     Sources,
+    /// The chart under a table (0.23).
+    Chart,
 }
 
 impl Part {
@@ -166,6 +171,7 @@ impl Part {
             Self::Rows => "the rows",
             Self::Conversation => "the conversation",
             Self::Sources => "the entries",
+            Self::Chart => "the chart",
         }
     }
 }
@@ -203,9 +209,8 @@ pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
             Part::Conversation,
         )
         | (ViewKind::Sources, Part::Rows)
-        | (ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Part::Sources) => {
-            &[]
-        }
+        | (ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Part::Sources)
+        | (_, Part::Chart) => &[],
         (_, Part::Views) => &[&VIEWS, &INBOX, &EVERYWHERE],
         (ViewKind::Sources, Part::Sources) => &[&SOURCES, &EVERYWHERE],
         (ViewKind::Inbox, Part::Rows) => &[&MOVES, &INBOX, &EVERYWHERE],
@@ -215,6 +220,11 @@ pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
         (ViewKind::Log, Part::Rows) => &[&LOG_LINES, &EVERYWHERE],
         (ViewKind::Chart, Part::Rows) => &[&CHART, &EVERYWHERE],
     };
+    each_once(lists)
+}
+
+/// The keys of `lists`, in order, each once.
+fn each_once(lists: &[&[Taken]]) -> Vec<Taken> {
     let mut keys: Vec<Taken> = Vec::new();
     for key in lists.iter().flat_map(|list| list.iter()) {
         if !keys.iter().any(|kept| kept.key == key.key) {
@@ -222,6 +232,48 @@ pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
         }
     }
     keys
+}
+
+/// The parts of `view` where an action that is `on` this is pressed: as [`parts`] for its kind,
+/// and for a table with a chart under it (0.23) the chart too, where only the view's actions are.
+#[must_use]
+pub fn parts_of(view: &View, on: Scope) -> &'static [Part] {
+    if view.chart_below().is_none() {
+        return parts(view.kind, on);
+    }
+    match on {
+        Scope::Item => &[Part::Rows],
+        Scope::View => &[Part::Views, Part::Rows, Part::Chart],
+        Scope::Thread | Scope::Message => &[],
+    }
+}
+
+/// The keys UnifyTerm takes first in `part` of `view`: as [`taken_at`] for its kind; in a table with
+/// a chart under it, the table's on the rows and the chart's on the chart, each with `z`.
+#[must_use]
+pub fn taken_at_of(view: &View, part: Part) -> Vec<Taken> {
+    if view.chart_below().is_none() {
+        return taken_at(view.kind, part);
+    }
+    let lists: &[&[Taken]] = match part {
+        Part::Views => &[&VIEWS, &INBOX, &EVERYWHERE],
+        Part::Rows => &[&TABLE_ROWS, &ZOOM, &EVERYWHERE],
+        Part::Chart => &[&CHART, &ZOOM, &EVERYWHERE],
+        Part::Conversation | Part::Sources => &[],
+    };
+    each_once(lists)
+}
+
+/// The keys UnifyTerm takes first in every part of `view` where an action that is `on` this is
+/// pressed: an action on one of them never runs in that view.
+#[must_use]
+pub fn taken_of(view: &View, on: Scope) -> Vec<Taken> {
+    let parts = parts_of(view, on);
+    let Some((first, rest)) = parts.split_first() else { return Vec::new() };
+    taken_at_of(view, *first)
+        .into_iter()
+        .filter(|key| rest.iter().all(|part| taken_at_of(view, *part).iter().any(|other| other.key == key.key)))
+        .collect()
 }
 
 /// The keys UnifyTerm takes first in every part where an action that is `on` this is pressed, in a
@@ -278,9 +330,9 @@ pub fn taken_in(manifest: &Manifest) -> Vec<Clash> {
         let Some(key) = action.key.as_deref().and_then(one_char) else { continue };
         let stands_on = manifest.views.iter().filter(|view| action.views.is_empty() || action.views.contains(&view.id));
         for view in stands_on {
-            let parts = parts(view.kind, action.on);
+            let parts = parts_of(view, action.on);
             for part in parts {
-                if let Some(found) = taken_at(view.kind, *part).into_iter().find(|taken| taken.key == key) {
+                if let Some(found) = taken_at_of(view, *part).into_iter().find(|taken| taken.key == key) {
                     clashes.push(Clash {
                         action: action.id.clone(),
                         key,
@@ -423,5 +475,42 @@ mod tests {
         assert_eq!(shown(ViewKind::Sources, Scope::View), "hgGjkq?/fF1234[]", "in the list of views and the entries");
         assert_eq!(shown(ViewKind::Sources, Scope::Thread), "", "a sources view has no conversation");
         assert_eq!(parts(ViewKind::Sources, Scope::View), [Part::Views, Part::Sources]);
+    }
+
+    #[test]
+    fn a_table_with_a_chart_under_it_has_three_parts_and_z_in_two() {
+        let with_chart: View = serde_json::from_value(serde_json::json!({
+            "id": "procs", "title": "Processes", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+            "components": [{"type": "table"}, {"type": "detail"}, {"type": "chart", "follows": "row"}],
+            "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}}
+        }))
+        .expect("a view");
+        let shown = |part| -> String { taken_at_of(&with_chart, part).iter().map(|taken| taken.key).collect() };
+        assert_eq!(shown(Part::Rows), "jkgGsS zq?/fFh1234[]");
+        assert_eq!(shown(Part::Chart), "hlHLgGty-+=123456789zq?/fF[]");
+        assert_eq!(parts_of(&with_chart, Scope::View), [Part::Views, Part::Rows, Part::Chart]);
+        assert_eq!(parts_of(&with_chart, Scope::Item), [Part::Rows], "an item's actions on the rows only");
+        let on_view: String = taken_of(&with_chart, Scope::View).iter().map(|taken| taken.key).collect();
+        assert_eq!(on_view, "hgGq?/fF1234[]", "taken in all three");
+        // The same table without its chart is as before.
+        let mut plain = with_chart.clone();
+        plain.components.clear();
+        assert_eq!(taken_of(&plain, Scope::Item), taken(ViewKind::Table, Scope::Item));
+        assert!(taken_at(ViewKind::Table, Part::Chart).is_empty(), "a part a kind has not");
+    }
+
+    #[test]
+    fn a_view_action_on_z_is_said_taken_in_a_table_s_rows_and_chart() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "procs", "title": "Procs", "version": "0",
+            "views": [{"id": "procs", "title": "Processes", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+                       "components": [{"type": "table"}, {"type": "chart"}],
+                       "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}}}],
+            "actions": [{"id": "zero", "title": "Zero", "key": "z", "on": "view"}]
+        }))
+        .expect("a manifest");
+        let parts: Vec<Part> = taken_in(&manifest).iter().map(|clash| clash.part).collect();
+        assert_eq!(parts, [Part::Rows, Part::Chart], "taken there, free in the list of views");
+        assert!(taken_in(&manifest).iter().all(|clash| !clash.everywhere));
     }
 }

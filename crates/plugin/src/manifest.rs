@@ -121,6 +121,18 @@ impl View {
         (!self.components.is_empty()).then(|| self.components.contains(&Component::Composer))
     }
 
+    /// What the chart under its table is of, when it is a table with a chart under it (0.23).
+    #[must_use]
+    pub fn chart_below(&self) -> Option<Follows> {
+        if self.kind != ViewKind::Table {
+            return None;
+        }
+        self.components.iter().find_map(|component| match component {
+            Component::Chart { follows } => Some(*follows),
+            _ => None,
+        })
+    }
+
     /// Whether agents may propose its entries (a sources view that says so).
     #[must_use]
     pub fn proposals(&self) -> bool {
@@ -160,6 +172,29 @@ pub enum Component {
         #[serde(default)]
         proposals: bool,
     },
+    /// Series drawn as the view's `chart` says (`series/list`, `chart/points`; 0.23).
+    Chart {
+        /// What the chart is of: the whole view, or the row at the cursor of the table above it.
+        #[serde(default)]
+        follows: Follows,
+    },
+    /// Lines that keep coming (`log/open`; 0.23).
+    Log,
+    /// The events of a day or a week (`events/list`; 0.23).
+    Calendar,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a chart under a table is of (0.23). A word this version does not know is the whole view,
+/// and said.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Follows {
+    #[default]
+    View,
+    /// The row at the cursor: read again as it moves.
+    Row,
     #[serde(other)]
     Unknown,
 }
@@ -776,15 +811,18 @@ fn sources_refusal(view: &View) -> Option<String> {
 /// table has details); another is said and the view is drawn as its kind; the fields named as
 /// editable that its sources have not go, said.
 fn take_components(view: &mut View, said: &mut Vec<String>) {
-    use Component::{Composer, Detail, List, Table};
+    use Component::{Calendar, Composer, Detail, List, Log, Table};
     if view.components.is_empty() {
         return;
     }
     let layout = match view.components.as_slice() {
         [List, Detail] | [List, Detail, Composer] => Some((ViewKind::Inbox, view.details)),
-        [Table] => Some((ViewKind::Table, false)),
-        [Table, Detail] => Some((ViewKind::Table, true)),
+        [Table] | [Table, Component::Chart { .. }] => Some((ViewKind::Table, false)),
+        [Table, Detail] | [Table, Detail, Component::Chart { .. }] => Some((ViewKind::Table, true)),
         [Component::Sources { .. }] => Some((ViewKind::Sources, false)),
+        [Component::Chart { .. }] => Some((ViewKind::Chart, false)),
+        [Log] => Some((ViewKind::Log, false)),
+        [Calendar] | [Calendar, Detail] => Some((ViewKind::Agenda, false)),
         _ => None,
     };
     if let Some((kind, details)) = layout {
@@ -796,8 +834,22 @@ fn take_components(view: &mut View, said: &mut Vec<String>) {
         ));
         view.components.clear();
     }
+    // A chart under a table is drawn as the view's chart says: none that can be drawn, no chart.
+    if view.kind == ViewKind::Table
+        && view.components.iter().any(|component| matches!(component, Component::Chart { .. }))
+        && let Some(why) = chart_refusal(view.chart.as_ref())
+    {
+        said.push(format!("view {:?}: its chart is left out: {why}", view.id));
+        view.components.retain(|component| !matches!(component, Component::Chart { .. }));
+    }
     let id = view.id.clone();
     for component in &mut view.components {
+        if let Component::Chart { follows } = component
+            && *follows == Follows::Unknown
+        {
+            said.push(format!("view {id:?}: its chart follows something this UnifyTerm does not know; the whole view"));
+            *follows = Follows::View;
+        }
         if let Component::Sources { fields, editable, .. } = component {
             editable.retain(|name| {
                 let known = fields.iter().any(|field| field.id == *name);
@@ -1290,5 +1342,43 @@ mod tests {
         let mut json = feishu();
         json["tools"] = serde_json::json!([{"name": "read", "title": "Read", "readOnly": true}]);
         assert_eq!(checked(json).expect("used").0.tools.len(), 1);
+    }
+
+    #[test]
+    fn a_chart_a_log_and_a_calendar_are_components_and_a_chart_may_stand_under_a_table() {
+        let chart = serde_json::json!({"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}});
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "cpu", "title": "CPU", "components": [{"type": "chart"}], "chart": chart},
+            {"id": "out", "title": "Out", "components": [{"type": "log"}]},
+            {"id": "week", "title": "Week", "components": [{"type": "calendar"}, {"type": "detail"}]},
+            {"id": "procs", "title": "Processes", "columns": [{"id": "a", "title": "A"}], "chart": chart,
+             "components": [{"type": "table"}, {"type": "detail"}, {"type": "chart", "follows": "row"}]},
+            {"id": "host", "title": "Host", "columns": [{"id": "a", "title": "A"}], "chart": chart,
+             "components": [{"type": "table"}, {"type": "chart", "follows": "sideways"}]},
+            {"id": "bare", "title": "Bare", "columns": [{"id": "a", "title": "A"}],
+             "components": [{"type": "table"}, {"type": "chart"}]}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        let kinds: Vec<(ViewKind, bool, Option<Follows>)> =
+            manifest.views.iter().map(|view| (view.kind, view.details, view.chart_below())).collect();
+        assert_eq!(
+            kinds,
+            [
+                (ViewKind::Chart, false, None),
+                (ViewKind::Log, false, None),
+                (ViewKind::Agenda, false, None),
+                (ViewKind::Table, true, Some(Follows::Row)),
+                (ViewKind::Table, false, Some(Follows::View)),
+                (ViewKind::Table, false, None),
+            ]
+        );
+        assert!(said.iter().any(|line| line.contains("\"host\"") && line.contains("the whole view")), "{said:?}");
+        assert!(said.iter().any(|line| line.contains("\"bare\": its chart is left out")), "{said:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+        // A chart with nothing to draw by is left out with its view, as a chart view always was.
+        let mut json = feishu();
+        json["views"] = serde_json::json!([{"id": "cpu", "title": "CPU", "components": [{"type": "chart"}]}]);
+        assert!(checked(json).expect("used").0.views.is_empty());
     }
 }

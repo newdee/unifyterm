@@ -902,6 +902,9 @@ pub(crate) fn plot(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>, font
     )
 }
 
+/// The most of the drawing's height the cursor's card takes.
+const CARD_SHARE: f32 = 0.85;
+
 /// What the cursor reads: its x (and a mark near it), and each series shown's value there.
 fn readout(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>, font: &str) -> Option<gpui::Div> {
     let colors = Colors::of(theme);
@@ -935,6 +938,10 @@ fn readout(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>, font: &str) 
             .when(right_half, |card| card.left(px(10.)))
             .when(!right_half, |card| card.right(px(10.)))
             .w(px(220.))
+            // Within the drawing, however short (a chart under a table): what does not fit is cut;
+            // each series' value is at the side too.
+            .max_h(gpui::relative(CARD_SHARE))
+            .overflow_hidden()
             .p_2()
             .rounded(px(8.))
             .bg(colors.panel)

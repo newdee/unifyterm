@@ -14,7 +14,9 @@
 //! For a check of the window's bounds, from the environment: `FAKE_CONTAINERS_EMPTY` (no rows),
 //! `FAKE_CONTAINERS_PLAIN` (a table with no details, no filters, not read again by itself),
 //! `FAKE_CONTAINERS_FLOOD=N` (N lines each time a stream says something, more than may be sent),
-//! `FAKE_CONTAINERS_SERIES` = `none` (no series), `one` (each series one point), `empty` (each no points).
+//! `FAKE_CONTAINERS_SERIES` = `none` (no series), `one` (each series one point), `empty` (each no points),
+//! `FAKE_CONTAINERS_CHART` = `row` or `view` (the CPU chart under the containers' table, of the row at
+//! the cursor or of all running ones; 0.23).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,6 +91,13 @@ fn manifest() -> Value {
         ],
         "tools": [{"name": "containers", "title": "The containers and how they are", "readOnly": true}]
     });
+    // A table with the CPU chart under it (0.23): of the row at the cursor, or of all running.
+    if let Ok(follows) = std::env::var("FAKE_CONTAINERS_CHART") {
+        let table = &mut manifest["views"][0];
+        table["components"] = json!([{"type": "table"}, {"type": "detail"}, {"type": "chart", "follows": follows}]);
+        table["chart"] = json!({"type": "line", "x": {"kind": "time"},
+                                "y": {"kind": "share", "title": "CPU", "min": 0, "max": 1}, "ranges": ["15m", "1h"]});
+    }
     if std::env::var_os("FAKE_CONTAINERS_PLAIN").is_some() {
         let table = &mut manifest["views"][0];
         table["details"] = json!(false);
@@ -285,8 +294,11 @@ fn series(params: &Value) -> Value {
     let count = (to - from).max(0) / READ_STEP_MS;
     let times: Vec<i64> = (0..=count).map(|n| from + n * READ_STEP_MS).collect();
     match view {
-        "cpu" => {
-            CPU_WATCHED.store(true, Ordering::Relaxed);
+        // The containers' own chart, under their table, is the same CPU.
+        "cpu" | "containers" => {
+            if view == "cpu" {
+                CPU_WATCHED.store(true, Ordering::Relaxed);
+            }
             let series: Vec<Value> = charted(params)
                 .into_iter()
                 .map(|(at, id, name)| json!({"id": id, "title": name, "points": times.iter().map(|time| json!([time, cpu_at(at, *time)])).collect::<Vec<_>>()}))

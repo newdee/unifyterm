@@ -48,6 +48,10 @@ use crate::{seen_through, solid};
 const ANSWER_MOST: Duration = Duration::from_secs(30);
 const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runtime::ACTION_WAIT.as_secs() + 15);
 
+/// The share of a table's height its chart takes, and the least it takes (0.23).
+const CHART_SHARE: f32 = 1. / 3.;
+const CHART_LEAST: f32 = 140.;
+
 /// The lines a log view keeps unless the settings say otherwise.
 pub(crate) const LOG_KEEP_DEFAULT: usize = log::KEEP_DEFAULT;
 
@@ -108,6 +112,14 @@ impl Writing {
         let words = sent.compose.as_ref().map(|compose| compose.body.as_str());
         ActionRunParams { compose: None, ..sent.clone() } == self.to && words == Some(self.body.as_str())
     }
+}
+
+/// Which part of a table with a chart under it is drawn: both, or the one `z` was pressed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zoom {
+    Both,
+    Rows,
+    Chart,
 }
 
 /// Whether a note is good news.
@@ -178,8 +190,10 @@ pub(crate) struct PluginView {
     log: log::Log,
     log_rows: Vec<u64>,
     log_list: ListState,
-    /// The chart, when the view shown is one, and its values' scroll.
+    /// The chart, when the view shown is one (or a table with one under it), and its values' scroll.
     chart: chart::Chart,
+    /// Which part of a table with a chart under it fills the view (`z`), if one does.
+    zoom: Zoom,
     chart_scroll: ScrollHandle,
     /// The place after the last of the log's lines in sight (as the list last said, scrolled).
     log_seen_end: usize,
@@ -238,6 +252,7 @@ impl PluginView {
             log_rows: Vec::new(),
             log_list: Self::log_list(cx),
             chart: chart::Chart::default(),
+            zoom: Zoom::Both,
             chart_scroll: ScrollHandle::new(),
             log_seen_end: 0,
             seen: Seen::No,
@@ -506,7 +521,11 @@ impl PluginView {
             return self.read_week(cx);
         }
         if self.is_table() {
-            return self.read_rows(table::Page::First, cx);
+            self.read_rows(table::Page::First, cx);
+            if self.chart_below() == Some(unifyterm_plugin::manifest::Follows::View) {
+                self.read_series(cx);
+            }
+            return;
         }
         if self.is_sources() {
             return self.read_sources(cx);
@@ -566,13 +585,36 @@ impl PluginView {
         self.current_view().is_some_and(|view| view.kind == ViewKind::Log)
     }
 
-    /// The chart the view shown draws, when it is a chart.
+    /// The chart the view shown draws, when it is a chart or a table with a chart under it.
     fn chart_spec(&self) -> Option<&unifyterm_plugin::manifest::Chart> {
-        self.current_view().filter(|view| view.kind == ViewKind::Chart).and_then(|view| view.chart.as_ref())
+        self.current_view()
+            .filter(|view| view.kind == ViewKind::Chart || view.chart_below().is_some())
+            .and_then(|view| view.chart.as_ref())
     }
 
+    /// Whether the view shown is a chart (not a table with a chart under it).
     fn is_chart(&self) -> bool {
-        self.chart_spec().is_some()
+        self.current_view().is_some_and(|view| view.kind == ViewKind::Chart) && self.chart_spec().is_some()
+    }
+
+    /// What the chart under the table shown is of, when it has one (0.23).
+    fn chart_below(&self) -> Option<unifyterm_plugin::manifest::Follows> {
+        self.current_view().and_then(View::chart_below).filter(|_| self.chart_spec().is_some())
+    }
+
+    /// The chart under the table read: of the row at the cursor when it follows the row (read again
+    /// only when that row is another), else of the whole view.
+    fn read_chart_below(&mut self, cx: &mut Context<'_, Self>) {
+        match self.chart_below() {
+            Some(unifyterm_plugin::manifest::Follows::Row) => {
+                let row = self.table.current(&self.table_shown()).map(|row| row.id.clone());
+                if row.is_some() && (row != self.chart.item || self.chart.series.is_empty()) {
+                    self.chart_of(row, cx);
+                }
+            }
+            Some(_) => self.read_series(cx),
+            None => {}
+        }
     }
 
     /// The chart's series shown, and the x places the cursor goes through.
@@ -626,12 +668,23 @@ impl PluginView {
     /// or one of the plugin's keys; whether it was one.
     fn chart_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
         let Some(spec) = self.chart_spec().cloned() else { return false };
+        let below = self.chart_below().is_some();
         let Some(asked) = chart::asked_of(key) else {
             if key.name == "tab" {
                 self.nav.zone = Zone::Side;
                 return true;
             }
-            return rows_hand_over(ViewKind::Chart, key) && self.action_key(Zone::List, key, cx);
+            if below && key.typed == Some('z') {
+                self.zoom = if self.zoom == Zoom::Chart { Zoom::Both } else { Zoom::Chart };
+                return true;
+            }
+            // Under a table, the chart runs only the view's actions (an item's are the rows').
+            let (zone, hands) = if below {
+                (Zone::Side, below_hand_over(ViewKind::Chart, key))
+            } else {
+                (Zone::List, rows_hand_over(ViewKind::Chart, key))
+            };
+            return hands && self.action_key(zone, key, cx);
         };
         let (shown, places) = self.chart_now();
         let listed: Vec<usize> = (0..self.chart.series.len()).collect();
@@ -688,6 +741,7 @@ impl PluginView {
         self.proposals.clear();
         self.log = self.log.fresh();
         self.chart = self.chart.fresh();
+        self.zoom = Zoom::Both;
         self.log_rows.clear();
         self.log_list.reset(0);
         self.keep_writing_if_it_stays();
@@ -759,6 +813,9 @@ impl PluginView {
                 this.table.put(&shown, at);
                 this.table_scroll.scroll_to_item(at);
                 this.read_details(cx);
+                if this.chart_below() == Some(unifyterm_plugin::manifest::Follows::Row) {
+                    this.read_chart_below(cx);
+                }
             }
             Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
             Err(why) => this.note = Some((why, Tone::Wrong)),
@@ -1020,6 +1077,9 @@ impl PluginView {
                     self.open_log(cx);
                 } else if self.is_table() {
                     self.read_rows(table::Page::First, cx);
+                    if self.chart_below() == Some(unifyterm_plugin::manifest::Follows::View) {
+                        self.read_series(cx);
+                    }
                 } else if self.is_chart() {
                     self.read_series(cx);
                 }
@@ -1030,7 +1090,10 @@ impl PluginView {
                 if seen == Seen::Yes && self.is_table() && self.table.due(refresh, std::time::Instant::now()) {
                     self.read_rows(table::Page::Again, cx);
                 }
-                if seen == Seen::Yes && self.is_chart() && self.chart.due(refresh, std::time::Instant::now()) {
+                if seen == Seen::Yes
+                    && self.chart_spec().is_some()
+                    && self.chart.due(refresh, std::time::Instant::now())
+                {
                     self.read_series(cx);
                 }
             }
@@ -1132,7 +1195,7 @@ impl PluginView {
             }
             // New points of the chart shown: after its series; those before its range go.
             crate::plugins::ViewNotice::Points(points)
-                if self.is_chart() && self.current_view().is_some_and(|view| view.id == points.view) =>
+                if self.chart_spec().is_some() && self.current_view().is_some_and(|view| view.id == points.view) =>
             {
                 let since = self.chart_since();
                 self.chart.push(&points.series, since);
@@ -1194,10 +1257,17 @@ impl PluginView {
                 self.note = Some(("this table has no details: its plugin gives none".into(), Tone::Fine));
             }
             None if key.name == "tab" => {
-                self.nav.zone = Zone::Side;
+                // A chart under the table is the next part.
+                let below = self.chart_below().is_some() && self.zoom != Zoom::Rows;
+                self.nav.zone = if below { Zone::Conversation } else { Zone::Side };
+                return true;
+            }
+            None if self.chart_below().is_some() && key.typed == Some('z') => {
+                self.zoom = if self.zoom == Zoom::Rows { Zoom::Both } else { Zoom::Rows };
                 return true;
             }
             // UnifyTerm's own keys come before a plugin's (the help says which of its keys are not given).
+            None if self.chart_below().is_some() && !below_hand_over(ViewKind::Table, key) => return false,
             None if !rows_hand_over(ViewKind::Table, key) => return false,
             None => return self.action_key(Zone::List, key, cx),
         }
@@ -1208,6 +1278,7 @@ impl PluginView {
         self.table_scroll.scroll_to_item(at);
         if self.table.current(&shown).map(|row| row.id.clone()) != was {
             self.read_details(cx);
+            self.read_chart_below(cx);
         }
         true
     }
@@ -1493,8 +1564,10 @@ impl PluginView {
         }
         // A table's rows and a log's lines have keys of their own too.
         let own_keys = self.nav.overlay.is_none() && self.nav.zone != Zone::Side && self.nav.mode == Mode::Normal;
+        let on_chart = self.chart_below().is_some() && self.nav.zone == Zone::Conversation;
         if own_keys
-            && ((self.is_table() && self.table_key(&key, cx))
+            && ((on_chart && self.chart_key(&key, cx))
+                || (self.is_table() && !on_chart && self.table_key(&key, cx))
                 || (self.is_sources() && self.sources_key(&key, cx))
                 || (self.is_log() && self.log_key(&key, cx))
                 || (self.is_chart() && self.chart_key(&key, cx)))
@@ -1526,10 +1599,15 @@ impl PluginView {
             Outcome::Do(step) => self.run_step(step, window, cx),
         };
         // A calendar, a table, a log and a chart have two zones: the views, and what the view shows.
+        // A table with a chart under it has three: the chart is the third (none while the rows fill the view).
+        let chart_zone = self.chart_below().is_some() && self.zoom != Zoom::Rows;
         if (self.is_agenda() || self.is_table() || self.is_sources() || self.is_log() || self.is_chart())
-            && matches!(self.nav.zone, Zone::Conversation | Zone::Compose)
+            && (self.nav.zone == Zone::Compose || (self.nav.zone == Zone::Conversation && !chart_zone))
         {
             self.nav.zone = Zone::List;
+        }
+        if self.chart_below().is_some() && self.zoom == Zoom::Chart && self.nav.zone == Zone::List {
+            self.nav.zone = Zone::Conversation;
         }
         if taken {
             cx.stop_propagation();
@@ -2233,6 +2311,12 @@ fn rows_hand_over(kind: ViewKind, key: &Key) -> bool {
     !own && key.name != "tab" && !host_takes(key)
 }
 
+/// Whether the rows, or the chart, of a table with a chart under it hand `key` to the plugin's
+/// actions: as a table's rows or a chart do, and `z` is UnifyTerm's ([`unifyterm_plugin::keys`]).
+fn below_hand_over(kind: ViewKind, key: &Key) -> bool {
+    key.typed != Some('z') && rows_hand_over(kind, key)
+}
+
 /// The sort as said after `s` or `S`: the column and the way, or the plugin's order.
 fn sort_word(table: &table::Table, view: &View) -> String {
     match table.sort.and_then(|(column, order)| Some((view.columns.get(column)?, order))) {
@@ -2545,7 +2629,22 @@ impl PluginView {
         let current = self.table.current(&shown).map(|row| row.id.clone());
         let font = self.settings.config.font.family.clone();
         let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font));
-        div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(main).children(details)
+        let rows = div().flex_1().min_w_0().min_h_0().flex().child(main).children(details);
+        let Some(spec) = self.chart_spec().cloned().filter(|_| self.chart_below().is_some()) else {
+            return div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(rows);
+        };
+        // A chart under the table: about a third of the height, or all of it (`z`).
+        let side = self.chart_side(self.side_column(cx), &spec, cx);
+        let panel = self.chart_panel(&spec, Zone::Conversation);
+        let right = div().flex_1().min_w_0().min_h_0().flex().flex_col();
+        let right = match self.zoom {
+            Zoom::Rows => right.child(rows),
+            Zoom::Chart => right.child(div().flex_1().min_h_0().flex().child(panel)),
+            Zoom::Both => right
+                .child(rows)
+                .child(div().flex_none().h(gpui::relative(CHART_SHARE)).min_h(px(CHART_LEAST)).flex().child(panel)),
+        };
+        div().flex_1().min_w_0().min_h_0().flex().child(side).child(right)
     }
 
     /// The chart's series at the side: each its color, its title, its value at the cursor, its key;
@@ -2617,21 +2716,39 @@ impl PluginView {
     /// cursor, shown or hidden), then the chart: its head (the range, following or looking back),
     /// the drawing or the values, and a line of counts.
     fn chart_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let Some(spec) = self.chart_spec().cloned() else { return div().flex_1() };
+        let side = self.chart_side(self.side_column(cx), &spec, cx);
+        div().flex_1().min_w_0().min_h_0().flex().child(side).child(self.chart_panel(&spec, Zone::List))
+    }
+
+    /// `side` with the chart's series under the views.
+    fn chart_side(
+        &self,
+        side: gpui::Div,
+        spec: &unifyterm_plugin::manifest::Chart,
+        cx: &mut Context<'_, Self>,
+    ) -> gpui::Div {
+        let colors = self.colors();
+        let (_, places) = self.chart_now();
+        let x_now = self.chart.at(&places).and_then(|at| places.get(at)).copied();
+        let mono = self.settings.config.font.family.clone();
+        let series_rows = self.chart_series_rows(spec, x_now, &mono, cx);
+        side.child(div().px_3().pt_2().pb_1().text_size(px(11.)).text_color(colors.muted).child("SERIES"))
+            .children(series_rows)
+    }
+
+    /// The chart itself: its head (the range, following or looking back), the drawing or the values,
+    /// and a line of counts; its edge lit while the keys are in `zone`.
+    fn chart_panel(&self, spec: &unifyterm_plugin::manifest::Chart, zone: Zone) -> gpui::Div {
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let Some(spec) = self.chart_spec().cloned() else { return div().flex_1() };
+        let spec = spec.clone();
         let title = self.current_view().map(|view| view.title.clone()).unwrap_or_default();
         let (shown, places) = self.chart_now();
         let at = self.chart.at(&places);
         let span = chart::span_of(&spec, &self.chart, &places, unifyterm_history::now_ms());
         let bounds = chart::y_bounds(&self.chart, &shown, &places, &spec);
         let mono = self.settings.config.font.family.clone();
-        let x_now = at.and_then(|at| places.get(at)).copied();
-        let series_rows = self.chart_series_rows(&spec, x_now, &mono, cx);
-        let side = self
-            .side_column(cx)
-            .child(div().px_3().pt_2().pb_1().text_size(px(11.)).text_color(colors.muted).child("SERIES"))
-            .children(series_rows);
         let chip = |text: String, color: Hsla, on: bool| {
             div()
                 .flex_none()
@@ -2686,7 +2803,8 @@ impl PluginView {
         if !self.chart.marks.is_empty() {
             let _ = write!(counts, " · {} marks", self.chart.marks.len());
         }
-        let note = self.note.as_ref().map(|(text, tone)| {
+        // Under a table, the table's head says the note.
+        let note = self.note.as_ref().filter(|_| self.chart_below().is_none()).map(|(text, tone)| {
             div()
                 .min_w_0()
                 .truncate()
@@ -2705,18 +2823,17 @@ impl PluginView {
             .text_color(colors.muted)
             .child(div().flex_none().child(SharedString::from(counts)))
             .children(note);
-        let main = div()
+        div()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_col()
             .border_1()
-            .border_color(self.zone_edge(Zone::List))
+            .border_color(self.zone_edge(zone))
             .child(head)
             .child(middle)
-            .child(foot);
-        div().flex_1().min_w_0().min_h_0().flex().child(side).child(main)
+            .child(foot)
     }
 
     /// A log's body: the side, then the stream: its head (what it is of, how it is), its lines, and
@@ -3199,6 +3316,17 @@ impl PluginView {
             (None, Mode::Normal, Zone::List) if self.is_agenda() => {
                 &[("j/k", "event"), ("h/l", "day"), ("w", "week or day"), ("t", "today")]
             }
+            (None, Mode::Normal, Zone::List) if self.chart_below().is_some() => {
+                &[("j/k", "row"), ("s/S", "sort"), ("/", "search"), ("Tab", "chart"), ("z", "rows only, or not")]
+            }
+            (None, Mode::Normal, Zone::Conversation) if self.chart_below().is_some() => &[
+                ("h/l H/L", "cursor"),
+                ("1-9", "series"),
+                ("-/+", "range"),
+                ("t", "table"),
+                ("Tab", "views"),
+                ("z", "chart only, or not"),
+            ],
             (None, Mode::Normal, Zone::List) if self.is_table() => &[
                 ("j/k", "row"),
                 ("s/S", "sort"),
@@ -3264,10 +3392,18 @@ impl PluginView {
             everywhere[0] = ("1 2 3, Tab, h l", "zones");
         }
         let mut groups = vec![group("Everywhere (NORMAL)", &everywhere), group("[1] Views", &VIEWS_HELP)];
+        // A chart under a table has the chart's keys, though no view is a chart.
+        let below = self.views().iter().any(|view| view.chart_below().is_some());
         for (kind, title, keys) in KIND_HELP {
-            if self.views().iter().any(|view| view.kind == kind) {
+            if self.views().iter().any(|view| view.kind == kind) || (below && kind == ViewKind::Chart) {
                 groups.push(group(title, keys));
             }
+        }
+        if below {
+            groups.push(group(
+                "[2] [3] A table with a chart",
+                &[("Tab", "the rows, the chart, the views"), ("z", "the part you are in fills the view, or no longer")],
+            ));
         }
         groups.extend([
             group("[2] List", &[("Enter", "open")]),
@@ -3352,6 +3488,7 @@ impl PluginView {
                     Zone::List if self.is_log() => "Log",
                     Zone::List if self.is_chart() => "Chart",
                     Zone::List => "List",
+                    Zone::Conversation if self.chart_below().is_some() => "Chart",
                     Zone::Conversation => "Conversation",
                     Zone::Compose => "Writing",
                 };
@@ -3821,6 +3958,13 @@ mod tests {
     #[test]
     fn the_keys_taken_before_a_plugin_s_are_the_plugin_crate_s_list() {
         use unifyterm_plugin::keys::Part;
+        let with_chart: View = serde_json::from_value(serde_json::json!({
+            "id": "procs", "title": "Processes", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+            "components": [{"type": "table"}, {"type": "chart"}],
+            "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}}
+        }))
+        .expect("a view");
+        assert!(with_chart.chart_below().is_some());
         for c in ' '..='~' {
             let key = typed(c);
             let cases = [
@@ -3839,6 +3983,15 @@ mod tests {
             for (kind, part, takes) in cases {
                 let listed = unifyterm_plugin::keys::taken_at(kind, part).iter().any(|taken| taken.key == c);
                 assert_eq!(listed, takes, "{c:?} in a {kind:?} view, in {}", part.words());
+            }
+            // A table with a chart under it: the rows and the chart as a table's and a chart's, with z.
+            for (part, takes) in [
+                (Part::Rows, !below_hand_over(ViewKind::Table, &key)),
+                (Part::Chart, !below_hand_over(ViewKind::Chart, &key)),
+                (Part::Views, !handed_over(Zone::Side, &key)),
+            ] {
+                let listed = unifyterm_plugin::keys::taken_at_of(&with_chart, part).iter().any(|taken| taken.key == c);
+                assert_eq!(listed, takes, "{c:?} in a table with a chart, in {}", part.words());
             }
         }
     }
