@@ -57,6 +57,17 @@ const VIEWS: [Taken; 6] = [
     key('k', "nothing (the views are a row)"),
 ];
 
+/// A sources view's entries: moving, and adding, changing and removing one (UnifyTerm draws the forms).
+const SOURCES: [Taken; 7] = [
+    key('j', "move down"),
+    key('k', "move up"),
+    key('g', "first entry"),
+    key('G', "last entry"),
+    key('a', "add an entry"),
+    key('e', "change the entry"),
+    key('x', "remove the entry"),
+];
+
 const TABLE_ROWS: [Taken; 7] = [
     key('j', "move down"),
     key('k', "move up"),
@@ -140,6 +151,8 @@ pub enum Part {
     Views,
     Rows,
     Conversation,
+    /// A sources view's entries (0.21).
+    Sources,
 }
 
 impl Part {
@@ -150,6 +163,7 @@ impl Part {
             Self::Views => "the list of views",
             Self::Rows => "the rows",
             Self::Conversation => "the conversation",
+            Self::Sources => "the entries",
         }
     }
 }
@@ -161,7 +175,12 @@ impl Part {
 pub fn parts(kind: ViewKind, on: Scope) -> &'static [Part] {
     match (kind, on) {
         (ViewKind::Unknown, _)
-        | (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::Thread | Scope::Message) => &[],
+        | (
+            ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart | ViewKind::Sources,
+            Scope::Thread | Scope::Message,
+        ) => &[],
+        (ViewKind::Sources, Scope::Item) => &[Part::Sources],
+        (ViewKind::Sources, Scope::View) => &[Part::Views, Part::Sources],
         (_, Scope::Item) => &[Part::Rows],
         (ViewKind::Inbox, Scope::Thread | Scope::Message) => &[Part::Conversation],
         (ViewKind::Inbox, Scope::View) => &[Part::Views, Part::Rows, Part::Conversation],
@@ -177,8 +196,16 @@ pub fn parts(kind: ViewKind, on: Scope) -> &'static [Part] {
 pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
     let lists: &[&[Taken]] = match (kind, part) {
         (ViewKind::Unknown, _)
-        | (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Part::Conversation) => &[],
+        | (
+            ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart | ViewKind::Sources,
+            Part::Conversation,
+        )
+        | (ViewKind::Sources, Part::Rows)
+        | (ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Part::Sources) => {
+            &[]
+        }
         (_, Part::Views) => &[&VIEWS, &INBOX, &EVERYWHERE],
+        (ViewKind::Sources, Part::Sources) => &[&SOURCES, &EVERYWHERE],
         (ViewKind::Inbox, Part::Rows) => &[&MOVES, &INBOX, &EVERYWHERE],
         (ViewKind::Inbox, Part::Conversation) => &[&CONVERSATION, &INBOX, &EVERYWHERE],
         (ViewKind::Agenda, Part::Rows) => &[&EVENTS, &EVERYWHERE],
@@ -230,6 +257,7 @@ impl fmt::Display for Clash {
             ViewKind::Table => "table",
             ViewKind::Log => "log",
             ViewKind::Chart => "chart",
+            ViewKind::Sources => "sources",
             ViewKind::Unknown => "?",
         };
         let key = if self.key == ' ' { "space".to_owned() } else { self.key.to_string() };
@@ -389,5 +417,9 @@ mod tests {
         assert_eq!(shown(ViewKind::Table, Scope::View), "hgGjkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Inbox, Scope::View), "hlgGjkcq?/fF1234[]", "taken in all three parts");
         assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234[]");
+        assert_eq!(shown(ViewKind::Sources, Scope::Item), "jkgGaexq?/fFh1234[]");
+        assert_eq!(shown(ViewKind::Sources, Scope::View), "hgGjkq?/fF1234[]", "in the list of views and the entries");
+        assert_eq!(shown(ViewKind::Sources, Scope::Thread), "", "a sources view has no conversation");
+        assert_eq!(parts(ViewKind::Sources, Scope::View), [Part::Views, Part::Sources]);
     }
 }

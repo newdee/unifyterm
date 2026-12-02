@@ -699,6 +699,124 @@ pub enum Tone {
     Wrong,
 }
 
+/// A field of a source, as UnifyTerm and the plugin pass it (0.21): words, or the name of one of
+/// the plugin's secrets (a field of kind `secret`; UnifyTerm keeps its value, the plugin reads it
+/// with `secret/get`).
+/// A number or a yes/no the plugin gives is read as its words: one such field does not make the
+/// whole list unreadable.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged, from = "SourceRead")]
+pub enum SourceValue {
+    Secret { secret: String },
+    Text(String),
+}
+
+/// A field as a plugin may write it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SourceRead {
+    Secret { secret: String },
+    Text(String),
+    Number(serde_json::Number),
+    Bool(bool),
+}
+
+impl From<SourceRead> for SourceValue {
+    fn from(read: SourceRead) -> Self {
+        match read {
+            SourceRead::Secret { secret } => Self::Secret { secret },
+            SourceRead::Text(text) => Self::Text(text),
+            SourceRead::Number(number) => Self::Text(number.to_string()),
+            SourceRead::Bool(yes) => Self::Text(yes.to_string()),
+        }
+    }
+}
+
+/// Where a source comes from: the settings (read only here), or added here.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceFrom {
+    Settings,
+    #[default]
+    Here,
+    /// A word this version does not know: read only, as one from the settings.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `sources/list` (0.21): the entries of a sources view.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourcesListParams {
+    pub view: String,
+}
+
+/// One of the person's own entries: its fields by id, where it comes from, how it is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub id: String,
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, SourceValue>,
+    #[serde(default)]
+    pub from: SourceFrom,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Status>,
+    /// When it was last read, milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<i64>,
+    /// How many it holds (articles, events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourcesList {
+    #[serde(default)]
+    pub sources: Vec<Source>,
+}
+
+/// `sources/add`: an entry the person gave, its secret fields already kept by UnifyTerm.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAddParams {
+    pub view: String,
+    pub fields: std::collections::BTreeMap<String, SourceValue>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAdded {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `sources/update`: the fields that may be changed, as the person left them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceUpdateParams {
+    pub view: String,
+    pub id: String,
+    pub fields: std::collections::BTreeMap<String, SourceValue>,
+}
+
+/// `sources/remove`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRemoveParams {
+    pub view: String,
+    pub id: String,
+}
+
+/// What `sources/update` and `sources/remove` answer: a line to show, if any.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceDone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
 /// `host/log`: a line for UnifyTerm's log.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -771,6 +889,30 @@ pub struct HostOpen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_sources_is_read_whatever_it_leaves_out_and_a_number_is_words() {
+        let list: SourcesList = serde_json::from_value(serde_json::json!({"sources": [
+            {"id": "a"},
+            {"id": "b", "from": "elsewhere", "fields": {"port": 8080, "on": true, "url": "https://x", "key": {"secret": "k"}}}
+        ]}))
+        .expect("read");
+        assert_eq!(
+            (list.sources[0].from, list.sources[0].fields.len()),
+            (SourceFrom::Here, 0),
+            "nothing said: added here"
+        );
+        let b = &list.sources[1];
+        assert_eq!(b.from, SourceFrom::Unknown, "a word not known");
+        assert_eq!(b.fields["port"], SourceValue::Text("8080".into()), "a number is shown as it is");
+        assert_eq!(b.fields["on"], SourceValue::Text("true".into()));
+        assert_eq!(b.fields["key"], SourceValue::Secret { secret: "k".into() });
+        let empty: SourcesList = serde_json::from_value(serde_json::json!({})).expect("read");
+        assert!(empty.sources.is_empty());
+        // What UnifyTerm sends is as before: words, or a secret's name.
+        assert_eq!(serde_json::to_value(&b.fields["key"]).expect("written"), serde_json::json!({"secret": "k"}));
+        assert_eq!(serde_json::to_value(&b.fields["port"]).expect("written"), serde_json::json!("8080"));
+    }
 
     #[test]
     fn fields_are_camel_case_and_what_is_absent_is_left_out() {

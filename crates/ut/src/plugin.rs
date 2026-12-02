@@ -12,7 +12,7 @@ use unifyterm_config::{Config, File, Plugin};
 use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
-use unifyterm_plugin::manifest::{Agents, Input, Manifest, Place, Scope, ViewKind};
+use unifyterm_plugin::manifest::{Agents, Component, FieldKind, Input, Manifest, Place, Scope, ViewKind};
 use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
@@ -77,9 +77,36 @@ fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
     text
 }
 
+/// A component's type, as the manifest writes it.
+fn component_name(component: &Component) -> &'static str {
+    match component {
+        Component::List => "list",
+        Component::Detail => "detail",
+        Component::Composer => "composer",
+        Component::Table => "table",
+        Component::Sources { .. } => "sources",
+        Component::Unknown => "?",
+    }
+}
+
 /// What a view says past its line: a chart's kind, axes, stacking and ranges; a table's columns.
 fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
     let mut text = String::new();
+    if !view.components.is_empty() {
+        let names: Vec<&str> = view.components.iter().map(component_name).collect();
+        let _ = writeln!(text, "  {:<12} components: {}", "", names.join(", "));
+    }
+    if let Some((fields, editable)) = view.sources() {
+        let fields: Vec<String> = fields
+            .iter()
+            .map(|field| {
+                let secret = if field.kind == FieldKind::Secret { " (secret)" } else { "" };
+                let changed = if editable.contains(&field.id) { " (may be changed)" } else { "" };
+                format!("{}{secret}{changed}", field.id)
+            })
+            .collect();
+        let _ = writeln!(text, "  {:<12} fields: {}", "", fields.join(", "));
+    }
     if let (ViewKind::Chart, Some(chart)) = (view.kind, &view.chart) {
         let ranges =
             if chart.ranges.is_empty() { String::new() } else { format!("  ranges: {}", chart.ranges.join(", ")) };
@@ -130,6 +157,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             ViewKind::Table => "table",
             ViewKind::Log => "log",
             ViewKind::Chart => "chart",
+            ViewKind::Sources => "sources",
             ViewKind::Unknown => "?",
         };
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
@@ -910,6 +938,25 @@ mod tests {
         m.actions.remove(0);
         let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
         assert!(!text.contains("takes first"), "no key taken: nothing said: {text}");
+    }
+
+    #[test]
+    fn check_shows_a_view_s_components_and_a_sources_view_s_fields() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "articles", "kind": "inbox", "title": "Feeds", "components": [{"type": "list"}, {"type": "detail"}]},
+            {"id": "feeds", "kind": "sources", "title": "Sources", "components": [{"type": "sources",
+             "fields": [{"id": "url", "label": "Address", "kind": "text"}, {"id": "token", "label": "Token", "kind": "secret"}],
+             "editable": ["token"]}]},
+        ]))
+        .expect("views");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        for line in [
+            "  articles     inbox  \"Feeds\"\n               components: list, detail\n",
+            "  feeds        sources \"Sources\"\n               components: sources\n               fields: url, token (secret) (may be changed)\n",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
     }
 
     #[test]

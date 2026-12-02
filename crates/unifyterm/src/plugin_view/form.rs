@@ -48,6 +48,12 @@ pub(crate) struct Filling {
     pub(crate) asked: u64,
     /// The field that is wrong, and why: said under it.
     pub(crate) wrong: Option<(usize, String)>,
+    /// An entry of a sources view it adds or changes, in place of an action.
+    pub(crate) entry: Option<Box<super::sources::Entry>>,
+    /// What the plugin said when it did not take it: said over the button.
+    pub(crate) said: Option<String>,
+    /// Given to the plugin, its answer not come yet: it is not given again.
+    pub(crate) waiting: bool,
 }
 
 /// What a key asks of the window.
@@ -95,6 +101,9 @@ impl Filling {
             offered_at: 0,
             asked: 0,
             wrong: None,
+            entry: None,
+            said: None,
+            waiting: false,
         }
     }
 
@@ -466,9 +475,14 @@ pub(crate) fn card(
         (0..filling.form.fields.len()).map(|at| field_row(&colors, filling, at, &mut spot, composing)).collect();
     let submit = filling.form.submit.clone().unwrap_or_else(|| "Send".to_owned());
     let said = match &filling.ask {
+        _ if filling.waiting => "the plugin is reading it…",
         Some(_) => "Ctrl+Enter sends it: asks first.",
         None => "Ctrl+Enter gives it to the plugin.",
     };
+    let refused = filling
+        .said
+        .as_ref()
+        .map(|why| div().text_size(px(12.)).text_color(colors.wrong).child(SharedString::from(why.clone())));
     div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::black().opacity(0.4)).child(
         div()
             .id("form")
@@ -493,6 +507,7 @@ pub(crate) fn card(
                     .child(SharedString::from(filling.form.title.clone())),
             )
             .children(rows)
+            .children(refused)
             .child(
                 div()
                     .flex()

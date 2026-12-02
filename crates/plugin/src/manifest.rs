@@ -43,8 +43,15 @@ pub struct Manifest {
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub id: String,
+    /// How it is drawn. May be left out where `components` is given (0.21); an older UnifyTerm
+    /// needs it, so a plugin for them writes it all the same.
+    #[serde(default)]
     pub kind: ViewKind,
     pub title: String,
+    /// What it is made of (0.21): drawn as one of the layouts [`Manifest::check`] knows, else as its
+    /// kind. None: as its kind, as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Component>,
     /// The filters, in order ("All", "Unread", "@me"); the first is shown first. None: no row of filters.
     #[serde(default)]
     pub filters: Vec<String>,
@@ -85,6 +92,46 @@ impl View {
     pub fn listed(&self) -> bool {
         self.opened == Opened::Directly
     }
+
+    /// Whether it has a writing part, where its components say: `Some` when it names them (a
+    /// composer or none), `None` when it does not (as its kind and its actions have it).
+    #[must_use]
+    pub fn composer(&self) -> Option<bool> {
+        (!self.components.is_empty()).then(|| self.components.contains(&Component::Composer))
+    }
+
+    /// The fields of its sources and those that may be changed, when it is a sources view.
+    #[must_use]
+    pub fn sources(&self) -> Option<(&[Field], &[String])> {
+        self.components.iter().find_map(|component| match component {
+            Component::Sources { fields, editable } => Some((fields.as_slice(), editable.as_slice())),
+            _ => None,
+        })
+    }
+}
+
+/// A part a view is made of (0.21). A type this version does not know is read, and the view drawn
+/// as its kind.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Component {
+    /// A line an entry (`items/list`).
+    List,
+    /// The entry chosen (`thread/get`, or `row/get` beside a table).
+    Detail,
+    /// Writing, for an action whose input is `compose`.
+    Composer,
+    /// Rows of the view's columns (`rows/list`).
+    Table,
+    /// The person's own entries: listed, added, changed, removed (`sources/*`).
+    Sources {
+        fields: Vec<Field>,
+        /// The fields that may be changed; none: an entry is removed and added again.
+        #[serde(default)]
+        editable: Vec<String>,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a view is reached. A way this version does not know is read as directly, and said.
@@ -250,7 +297,7 @@ pub enum Place {
 }
 
 /// How UnifyTerm draws a view. A kind this version does not know is read, and the view left out.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewKind {
     /// A list and the conversation of the row chosen, as the mail.
@@ -263,6 +310,10 @@ pub enum ViewKind {
     Log,
     /// Series drawn as lines, areas, bars or points.
     Chart,
+    /// The person's own entries (0.21): a table to list, add, change and remove them.
+    Sources,
+    /// Not given (a view of components only), or a kind this version does not know.
+    #[default]
     #[serde(other)]
     Unknown,
 }
@@ -449,11 +500,15 @@ impl Manifest {
                 bail!("two views are named {:?}", view.id);
             }
         }
+        for view in &mut self.views {
+            take_components(view, &mut said);
+        }
         self.views.retain(|view| {
             let why = match view.kind {
                 ViewKind::Unknown => Some("its kind is not one this UnifyTerm draws".to_owned()),
                 ViewKind::Table => table_refusal(&view.columns),
                 ViewKind::Chart => chart_refusal(view.chart.as_ref()),
+                ViewKind::Sources => sources_refusal(view),
                 ViewKind::Inbox | ViewKind::Agenda | ViewKind::Log => None,
             };
             if let Some(why) = &why {
@@ -473,6 +528,18 @@ impl Manifest {
             }
         }
         self.actions = kept;
+        // Its components name the parts: writing for an action is where they name a composer. Said
+        // for a view the action names; one for every view is offered only where there is writing.
+        for action in self.actions.iter().filter(|action| action.input == Some(Input::Compose)) {
+            for view in self.views.iter().filter(|view| action.views.contains(&view.id)) {
+                if view.composer() == Some(false) {
+                    said.push(format!(
+                        "action {:?}: it takes something written, and view {:?} names no composer; it is not offered there",
+                        action.id, view.id
+                    ));
+                }
+            }
+        }
         let mut tools: Vec<Tool> = Vec::new();
         for tool in std::mem::take(&mut self.tools) {
             if !is_tool_name(&tool.name) {
@@ -562,6 +629,11 @@ fn mend_view(view: &mut View, said: &mut Vec<String>) {
             view.place = Place::Main;
         }
     }
+    // The person's entries are changed in the whole view; the narrow column has no forms.
+    if view.kind == ViewKind::Sources && view.place == Place::Side {
+        said.push(format!("view {:?}: a sources view is not shown at the side", view.id));
+        view.place = Place::Main;
+    }
     let mut kept: Vec<String> = Vec::new();
     for key in std::mem::take(&mut view.keys) {
         if !is_view_key(&key) {
@@ -611,24 +683,75 @@ fn table_refusal(columns: &[Column]) -> Option<String> {
 /// Why a form cannot be drawn, if it cannot: each field named once, of a kind this version draws,
 /// a choice with choices.
 fn form_refusal(form: &Form) -> Option<String> {
-    if form.fields.is_empty() {
-        return Some("its form has no field".into());
+    fields_refusal(&form.fields, "form")
+}
+
+/// Why `fields` (of a form, of sources: `what`) cannot be drawn, if they cannot.
+fn fields_refusal(fields: &[Field], what: &str) -> Option<String> {
+    if fields.is_empty() {
+        return Some(format!("its {what} has no field"));
     }
-    for (at, field) in form.fields.iter().enumerate() {
+    for (at, field) in fields.iter().enumerate() {
         if field.id.trim().is_empty() {
-            return Some("a field of its form has no id".into());
+            return Some(format!("a field of its {what} has no id"));
         }
-        if form.fields[..at].iter().any(|before| before.id == field.id) {
-            return Some(format!("its form has two fields {:?}", field.id));
+        if fields[..at].iter().any(|before| before.id == field.id) {
+            return Some(format!("its {what} has two fields {:?}", field.id));
         }
         if field.kind == FieldKind::Unknown {
-            return Some(format!("its form's field {:?} is of a kind this UnifyTerm does not draw", field.id));
+            return Some(format!("its {what}'s field {:?} is of a kind this UnifyTerm does not draw", field.id));
         }
         if field.kind == FieldKind::Choice && field.choices.is_empty() {
-            return Some(format!("its form's field {:?} is a choice of nothing", field.id));
+            return Some(format!("its {what}'s field {:?} is a choice of nothing", field.id));
         }
     }
     None
+}
+
+/// Why a sources view cannot be drawn, if it cannot: its fields, as a form's.
+fn sources_refusal(view: &View) -> Option<String> {
+    match view.sources() {
+        Some((fields, _)) => fields_refusal(fields, "sources"),
+        None => Some("a sources view names its fields in a sources component".into()),
+    }
+}
+
+/// A view's components, read: one of the layouts this version draws gives its kind (and whether a
+/// table has details); another is said and the view is drawn as its kind; the fields named as
+/// editable that its sources have not go, said.
+fn take_components(view: &mut View, said: &mut Vec<String>) {
+    use Component::{Composer, Detail, List, Table};
+    if view.components.is_empty() {
+        return;
+    }
+    let layout = match view.components.as_slice() {
+        [List, Detail] | [List, Detail, Composer] => Some((ViewKind::Inbox, view.details)),
+        [Table] => Some((ViewKind::Table, false)),
+        [Table, Detail] => Some((ViewKind::Table, true)),
+        [Component::Sources { .. }] => Some((ViewKind::Sources, false)),
+        _ => None,
+    };
+    if let Some((kind, details)) = layout {
+        (view.kind, view.details) = (kind, details);
+    } else {
+        said.push(format!(
+            "view {:?}: its components are not a layout this UnifyTerm draws; drawn as its kind",
+            view.id
+        ));
+        view.components.clear();
+    }
+    let id = view.id.clone();
+    for component in &mut view.components {
+        if let Component::Sources { fields, editable } = component {
+            editable.retain(|name| {
+                let known = fields.iter().any(|field| field.id == *name);
+                if !known {
+                    said.push(format!("view {id:?}: it names {name:?} as editable, a field its sources have not"));
+                }
+                known
+            });
+        }
+    }
 }
 
 /// A key a plugin may give one of its views, written as the settings write keys: `ctrl-alt-` and a
@@ -984,5 +1107,94 @@ mod tests {
         assert!(said.iter().any(|line| line.contains("\"ctrl-r\"") && line.contains("not ctrl-alt")), "{said:?}");
         assert!(said.iter().any(|line| line.contains("\"f10\"") && line.contains("one more than 2")), "{said:?}");
         assert_eq!(said.len(), 2, "the second ctrl-alt-f is the same key, not said: {said:?}");
+    }
+
+    fn view_of(components: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"id": "v", "title": "V", "components": components, "columns": [{"id": "name", "title": "Name"}]})
+    }
+
+    #[test]
+    fn a_view_s_components_are_drawn_as_one_of_five_layouts_and_any_other_as_its_kind() {
+        let sources =
+            serde_json::json!({"type": "sources", "fields": [{"id": "url", "label": "Address", "kind": "text"}]});
+        for (components, kind, details) in [
+            (serde_json::json!([{"type": "list"}, {"type": "detail"}]), ViewKind::Inbox, false),
+            (serde_json::json!([{"type": "list"}, {"type": "detail"}, {"type": "composer"}]), ViewKind::Inbox, false),
+            (serde_json::json!([{"type": "table"}]), ViewKind::Table, false),
+            (serde_json::json!([{"type": "table"}, {"type": "detail"}]), ViewKind::Table, true),
+            (serde_json::json!([sources]), ViewKind::Sources, false),
+        ] {
+            let mut json = feishu();
+            json["views"] = serde_json::json!([view_of(&components)]);
+            let (manifest, said) = checked(json).expect("used");
+            assert_eq!((manifest.views[0].kind, manifest.views[0].details), (kind, details), "{components}");
+            assert!(said.is_empty(), "no kind given, none needed: {said:?}");
+        }
+        // Another layout, or a type not known: drawn as its kind, and said; without a kind, left out.
+        for components in [
+            serde_json::json!([{"type": "detail"}, {"type": "list"}]),
+            serde_json::json!([{"type": "list"}, {"type": "detail"}, {"type": "map"}]),
+        ] {
+            let mut json = feishu();
+            let mut drawn = view_of(&components);
+            drawn["kind"] = serde_json::json!("table");
+            let mut kindless = view_of(&components);
+            kindless["id"] = serde_json::json!("w");
+            json["views"] = serde_json::json!([drawn, kindless]);
+            let (manifest, said) = checked(json).expect("used");
+            assert_eq!(manifest.views.len(), 1, "{components}: {said:?}");
+            assert_eq!((manifest.views[0].kind, manifest.views[0].components.is_empty()), (ViewKind::Table, true));
+            assert!(said[0].contains("not a layout") && said[0].contains("drawn as its kind"), "{said:?}");
+            assert!(said.iter().any(|line| line.contains("its kind is not one")), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn a_sources_view_names_its_fields_and_only_those_may_be_changed() {
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "feeds", "kind": "sources", "title": "Feeds", "place": "side", "components": [{"type": "sources",
+             "fields": [{"id": "url", "label": "Address", "kind": "text"}, {"id": "token", "label": "Token", "kind": "secret"}],
+             "editable": ["token", "colour"]}]},
+            {"id": "bare", "kind": "sources", "title": "No fields"},
+            {"id": "empty", "title": "Empty", "components": [{"type": "sources", "fields": []}]},
+            {"id": "odd", "title": "Odd", "components": [{"type": "sources", "fields": [{"id": "x", "label": "X", "kind": "map"}]}]}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        assert_eq!(manifest.views.iter().map(|view| view.id.as_str()).collect::<Vec<_>>(), ["feeds"], "{said:?}");
+        let (fields, editable) = manifest.views[0].sources().expect("its sources");
+        assert_eq!((fields.len(), editable), (2, ["token".to_owned()].as_slice()));
+        for line in [
+            "\"colour\" as editable",
+            "names its fields in a sources component",
+            "has no field",
+            "does not draw",
+            "not shown at the side",
+        ] {
+            assert!(said.iter().any(|said| said.contains(line)), "{line}: {said:?}");
+        }
+        assert_eq!(manifest.views[0].place, Place::Main);
+        assert_eq!(said.len(), 5, "{said:?}");
+    }
+
+    #[test]
+    fn writing_is_where_the_components_name_a_composer_and_an_action_that_names_a_view_without_is_said() {
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            view_of(&serde_json::json!([{"type": "list"}, {"type": "detail"}, {"type": "composer"}])),
+            {"id": "read", "title": "Read", "components": [{"type": "list"}, {"type": "detail"}]},
+            {"id": "old", "kind": "inbox", "title": "Old"}
+        ]);
+        json["actions"][0]["views"] = serde_json::json!(["v", "read", "old"]);
+        let (manifest, said) = checked(json).expect("used");
+        let composers: Vec<Option<bool>> = manifest.views.iter().map(View::composer).collect();
+        assert_eq!(composers, [Some(true), Some(false), None], "none named: as its kind and actions have it");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("\"reply\"") && said[0].contains("view \"read\" names no composer"), "{said:?}");
+        // An action for every view is offered only where there is writing, and not said.
+        let mut json = feishu();
+        json["views"] =
+            serde_json::json!([{"id": "read", "title": "Read", "components": [{"type": "list"}, {"type": "detail"}]}]);
+        assert_eq!(checked(json).expect("used").1, Vec::<String>::new());
     }
 }

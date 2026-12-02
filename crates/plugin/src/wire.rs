@@ -12,6 +12,7 @@ use crate::types::{
     ActionDone, ActionRunParams, Badge, ChartPoints, EventsList, EventsListParams, FileGetParams, FileGot,
     InitializeParams, ItemsList, ItemsListParams, Log, LogCloseParams, LogEnded, LogLines, LogOpenParams, LogOpened,
     Notify, PeopleSuggestParams, PeopleSuggested, RowDetails, RowGetParams, RowsList, SeriesList, SeriesListParams,
+    SourceAddParams, SourceAdded, SourceDone, SourceRemoveParams, SourceUpdateParams, SourcesList, SourcesListParams,
     Status, Thread, ThreadGetParams, ToolCallParams, ToolDone, ViewChanged,
 };
 
@@ -107,6 +108,41 @@ impl Call for GetRow {
     type Answer = RowDetails;
 }
 
+/// A sources view's entries (0.21).
+#[derive(Debug)]
+pub struct ListSources;
+impl Call for ListSources {
+    const METHOD: &'static str = "sources/list";
+    type Params = SourcesListParams;
+    type Answer = SourcesList;
+}
+
+/// An entry the person added; refused with the reason the form shows.
+#[derive(Debug)]
+pub struct AddSource;
+impl Call for AddSource {
+    const METHOD: &'static str = "sources/add";
+    type Params = SourceAddParams;
+    type Answer = SourceAdded;
+}
+
+/// An entry the person changed.
+#[derive(Debug)]
+pub struct UpdateSource;
+impl Call for UpdateSource {
+    const METHOD: &'static str = "sources/update";
+    type Params = SourceUpdateParams;
+    type Answer = SourceDone;
+}
+
+/// An entry the person removed.
+#[derive(Debug)]
+pub struct RemoveSource;
+impl Call for RemoveSource {
+    const METHOD: &'static str = "sources/remove";
+    type Params = SourceRemoveParams;
+    type Answer = SourceDone;
+}
 /// A log view's stream begins; its lines come as `log/lines`.
 #[derive(Debug)]
 pub struct OpenLog;

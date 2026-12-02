@@ -23,6 +23,9 @@ fn a_plugin_is_greeted_asked_and_ended() {
         Client::start(&fake(&[]), &hello(data.path().to_owned()), host(data.path())).expect("started");
     assert!(left_out.is_empty(), "{left_out:?}");
     assert_eq!((client.manifest.name.as_str(), client.manifest.icon.as_str()), ("fake", "F"));
+    let feeds = client.manifest.views.iter().find(|view| view.id == "feeds").expect("its feeds");
+    let (fields, editable) = feeds.sources().expect("a sources view's fields");
+    assert_eq!((fields.len(), editable), (3, ["name".to_owned(), "token".to_owned()].as_slice()));
     let page = client
         .call::<ListItems>(&ItemsListParams { view: "chats".into(), ..ItemsListParams::default() })
         .expect("a page");

@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{fake, hello, host};
+use unifyterm_plugin::entries::{Edit, Entered, Saved};
 use unifyterm_plugin::runtime::{self, Answer, Ask, Event, Request, Restart, Spec, Stop};
-use unifyterm_plugin::types::{ActionRunParams, ItemsListParams};
+use unifyterm_plugin::types::{ActionRunParams, ItemsListParams, SourceFrom, SourceValue, SourcesListParams};
 use unifyterm_plugin::wire::Notice;
 
 /// Short waits, for the tests; the first longer than a run of a plugin that ends at once takes
@@ -26,7 +27,7 @@ struct Running {
     asks: std::sync::mpsc::Sender<Request>,
     events: Arc<Mutex<Vec<Event>>>,
     thread: std::thread::JoinHandle<()>,
-    _data: tempfile::TempDir,
+    data: tempfile::TempDir,
 }
 
 fn running(command: Vec<String>) -> Running {
@@ -55,7 +56,7 @@ fn running_acting(command: Vec<String>, restart: Restart, act_within: Duration) 
             told.lock().unwrap_or_else(PoisonError::into_inner).push(event);
         });
     });
-    Running { stop, asks, events, thread, _data: data }
+    Running { stop, asks, events, thread, data }
 }
 
 impl Running {
@@ -64,6 +65,13 @@ impl Running {
         let (reply, answer) = std::sync::mpsc::channel();
         self.asks.send(Request { ask, reply }).expect("the plugin's thread");
         answer.recv_timeout(Duration::from_secs(5)).map_err(|_| "no answer at all".to_owned())?
+    }
+
+    /// Its secret `name`, as UnifyTerm keeps it.
+    fn secret(&self, name: &str) -> Option<String> {
+        let key = unifyterm_secrets::Key::from_text("a long enough key text").expect("a key");
+        let keeper = unifyterm_secrets::Keeper::given(self.data.path().join(unifyterm_secrets::FILE), key);
+        keeper.open().expect("its secrets").get("plugin:fake", name).expect("read")
     }
 
     /// Waits (at most 10 s) until what was told so far passes `seen`.
@@ -254,4 +262,89 @@ fn an_action_is_given_longer_and_one_given_up_on_says_it_may_be_done() {
     let given_up = slower.ask(run("whoami")).expect_err("no answer in time");
     assert!(given_up.contains("may have been done"), "{given_up}");
     let _ = slower.stop();
+}
+
+fn feeds(plugin: &Running) -> Vec<unifyterm_plugin::types::Source> {
+    match plugin.ask(Ask::Sources(SourcesListParams { view: "feeds".into() })) {
+        Ok(Answer::Sources(list)) => list.sources,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn token_of(source: &unifyterm_plugin::types::Source) -> String {
+    match source.fields.get("token") {
+        Some(SourceValue::Secret { secret }) => secret.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn edit(id: Option<&str>, fields: &[(&str, Entered)]) -> Ask {
+    Ask::SourceSave(Edit {
+        view: "feeds".into(),
+        id: id.map(str::to_owned),
+        fields: fields.iter().map(|(name, entered)| ((*name).to_owned(), entered.clone())).collect(),
+    })
+}
+
+#[test]
+fn an_entry_s_secret_is_kept_before_it_is_added_and_goes_when_it_is_refused_or_removed() {
+    let plugin = running(fake(&[]));
+    plugin.until(|events| ups(events) == 1);
+    let before = feeds(&plugin);
+    assert_eq!(before.iter().map(|source| source.from).collect::<Vec<_>>(), [SourceFrom::Settings, SourceFrom::Here]);
+    let secret = |value: &str| Entered::Secret { value: value.into(), name: None };
+
+    // Refused: the reason, and the secret kept for it is gone.
+    let refused =
+        plugin.ask(edit(None, &[("url", Entered::Text("http://plain.example".into())), ("token", secret("t0"))]));
+    assert_eq!(
+        refused.as_ref().err().map(String::as_str),
+        Some("\"http://plain.example\" is not a feed this reads (https only)"),
+        "the plugin's reason as it said it"
+    );
+    assert_eq!(feeds(&plugin).len(), 2);
+    let told = plugin
+        .ask(edit(None, &[("url", Entered::Text("https://refuse-tell.example".into())), ("token", secret("tt"))]));
+    let made = told.expect_err("refused").replace("refused; its token was under ", "");
+    assert!(made.starts_with("source:feeds:"), "{made}");
+    assert_eq!(plugin.secret(&made), None, "the secret kept for a refused entry is gone");
+
+    // Added: the plugin is given the secret's name, under which UnifyTerm keeps it.
+    let added =
+        plugin.ask(edit(None, &[("url", Entered::Text("https://new.example/feed".into())), ("token", secret("t1"))]));
+    let id = match added {
+        Ok(Answer::SourceSaved(Saved::Added(added))) => added.id,
+        other => panic!("{other:?}"),
+    };
+    let now = feeds(&plugin);
+    let new = now.iter().find(|source| source.id == id).expect("listed");
+    let name = token_of(new);
+    assert!(name.starts_with("source:feeds:") && name.ends_with(":token"), "{name}");
+    assert_eq!(plugin.secret(&name).as_deref(), Some("t1"));
+
+    // Changed: a new value under the same name; refused, the value before comes back.
+    let changed =
+        plugin.ask(edit(Some(&id), &[("token", Entered::Secret { value: "t2".into(), name: Some(name.clone()) })]));
+    assert!(matches!(changed, Ok(Answer::SourceSaved(Saved::Changed(_)))), "{changed:?}");
+    assert_eq!(token_of(feeds(&plugin).iter().find(|source| source.id == id).expect("listed")), name, "the same name");
+    assert_eq!(plugin.secret(&name).as_deref(), Some("t2"));
+    let refused = plugin.ask(edit(
+        Some(&id),
+        &[
+            ("name", Entered::Text("refuse".into())),
+            ("token", Entered::Secret { value: "t3".into(), name: Some(name.clone()) }),
+        ],
+    ));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(plugin.secret(&name).as_deref(), Some("t2"), "put back as it was");
+
+    // Removed: the secrets its fields named go, a name of the plugin's own (url:old) too.
+    for (id, secret) in [(id.as_str(), name), ("h1", "url:old".to_owned())] {
+        let removed =
+            plugin.ask(Ask::SourceRemove { view: "feeds".into(), id: id.into(), secrets: vec![secret.clone()] });
+        assert!(matches!(removed, Ok(Answer::SourceRemoved(_))), "{removed:?}");
+        assert_eq!(plugin.secret(&secret), None, "{secret} went");
+    }
+    assert_eq!(feeds(&plugin).iter().map(|source| source.id.as_str()).collect::<Vec<_>>(), ["s1"]);
+    let _ = plugin.stop();
 }

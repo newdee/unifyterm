@@ -10,6 +10,7 @@
 //! Drawing a plugin's views is the window's.
 
 pub mod client;
+pub mod entries;
 pub mod hook;
 pub mod host;
 pub mod keys;

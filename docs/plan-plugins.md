@@ -392,7 +392,7 @@ ut-plugins 的设计见它仓库的 `docs/design-components.md`；用户同意�
   | `table`, `detail` | 表格加选中行的详情（等于 `details: true`） | 同上 |
   | `sources` | 用户自己的条目（见 15.2） | 1 视图列表，2 条目 |
 - 不认识的 `type`、不在上表里的组合：这个视图按它的 `kind` 画，并在"不收的"里说一句。连 `kind` 也不认识：这个视图不收。
-- 写了 `components` 的视图，写的区只看有没有 `composer`（取代 0.20.1 按动作推断的规则）。这样的视图里有 `input: compose` 的动作却没有 `composer`：`ut plugin check` 和 hello 时说"这个动作在这个视图里不会出现"。
+- 写了 `components` 的视图，写的区只看有没有 `composer`（取代 0.20.1 按动作推断的规则）。`input: compose` 的动作点名了这样一个视图、它却没有 `composer`：`ut plugin check` 和 hello 时说"这个动作在这个视图里不会出现"。不点名视图的动作（对所有视图）只在有写的区的视图里出现，不报。
 - **兼容**：UnifyTerm 0.20 及以前 `kind` 必填，视图少了它整份清单都读不了。所以插件总是写 `kind`：`list` + `detail` 写 `inbox`，`table` 写 `table`，`sources` 写 `"sources"`（旧版不认识，只把这一个视图跳过）。0.21 起写了 `components` 的视图可以不写 `kind`，但给旧版用的插件不要省。
 - agenda、log、chart 在 0.21 仍按 `kind` 画，组件版在 0.23。
 
@@ -401,7 +401,8 @@ ut-plugins 的设计见它仓库的 `docs/design-components.md`；用户同意�
 组件：`{"type": "sources", "fields": [字段…], "editable": ["字段 id", …]}`。
 
 - `fields` 和表单的字段同一种写法（见六：`{id, label, kind, required, value, choices, hint}`）。`kind: secret` 的字段由 UnifyTerm 存进密钥库（见下）。
-- `editable`：可以改的字段；不写就都不能改（只能删了重加）。
+- `editable`：可以改的字段；不写就都不能改（只能删了重加）。写了 `fields` 里没有的 id：去掉，并在"不收的"里说。
+- sources 视图不放在侧栏（侧栏没有表单）：写了 `place: side` 改成主区，并说一句。
 - 宿主画一张表：每个不是 secret 的字段一列（secret 显示成 `•••`），再加"来源"（设置 / 这里）、"状态"、"上次读"（多久以前）、"条数"。
 
 请求（宿主 → 插件）：
@@ -416,7 +417,7 @@ ut-plugins 的设计见它仓库的 `docs/design-components.md`；用户同意�
 - 值：字符串；secret 字段是 `{"secret": "名字"}`（插件自己的密钥里的一个名字，插件用 `secret/get` 读）。
 - 键（部位 2）：`j`/`k`/`g`/`G` 移动，`a` 新增（宿主按 `fields` 开表单），`e` 改（表单只有 `editable` 的字段，填好当前值），`x` 删（先问），这几个是 UnifyTerm 的（`keys::taken_at(_, Part::Sources)`）。视图自己的动作在这里也能按，排在这些之后（同 0.20.2）。
 - `from: "settings"` 的条目只读：按 `e`、`x` 时说"在设置里，到那里改"。设置文件宿主从不写。
-- 新增和修改可能要一会儿（插件先去读这个地址），按动作的等待时间（60 秒）等，显示"正在读……"。插件不收：表单留着，原因写在表单上。
+- 新增、修改、删除可能要一会儿（插件先去读这个地址），按动作的等待时间（60 秒）等，表单显示"正在读"。插件不收：表单留着，错误的 `message` 原样写在表单上。等不到回答：说"可能已经做了，先看一眼再重做"，同动作。
 - 用户在这里加的条目由插件保存在自己的文件夹（它知道这些字段是什么意思）。`ut plugin remove` 本来就删这个文件夹。导出走 `sources/list`。
 - 条目自己变了（插件读完一遍、状态变了），插件发 `view/changed {view}`，宿主重读。
 

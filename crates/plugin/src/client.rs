@@ -44,6 +44,22 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
+/// A call the plugin answered with an error: its reason (`message`), which a form shows as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub method: &'static str,
+    pub code: i64,
+    pub message: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the plugin refused {}: {} ({})", self.method, self.message, self.code)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// What came from the plugin's side, in the order it came.
 #[derive(Debug)]
 enum Event {
@@ -208,7 +224,9 @@ impl Client {
                 Ok(Event::Message(Incoming::Response { id: answered, outcome })) if answered == id => {
                     return match outcome {
                         Ok(result) => wire::answer::<C>(result),
-                        Err(error) => bail!("the plugin refused {}: {} ({})", C::METHOD, error.message, error.code),
+                        Err(error) => {
+                            Err(Refused { method: C::METHOD, code: error.code, message: error.message }.into())
+                        }
                     };
                 }
                 Ok(event) => self.keep(event),

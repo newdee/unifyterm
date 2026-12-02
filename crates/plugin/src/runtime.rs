@@ -14,11 +14,12 @@ use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
     ItemsListParams, LogCloseParams, LogOpenParams, LogOpened, PeopleSuggestParams, PeopleSuggested, RowDetails,
-    RowGetParams, RowsList, SeriesList, SeriesListParams, Thread, ThreadGetParams,
+    RowGetParams, RowsList, SeriesList, SeriesListParams, SourceDone, SourcesList, SourcesListParams, Thread,
+    ThreadGetParams,
 };
 use crate::wire::{
-    CloseLog, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, ListSeries, Notice, OpenLog, RunAction,
-    SuggestPeople,
+    CloseLog, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, ListSeries, ListSources, Notice, OpenLog,
+    RunAction, SuggestPeople,
 };
 
 /// The first wait after a plugin ends, and the longest.
@@ -120,6 +121,16 @@ pub enum Ask {
     LogOpen(LogOpenParams),
     LogClose(LogCloseParams),
     Series(SeriesListParams),
+    /// A sources view's entries (0.21).
+    Sources(SourcesListParams),
+    /// An entry added or changed: its secret fields kept first (`entries`).
+    SourceSave(crate::entries::Edit),
+    /// An entry removed, and the secrets its fields named.
+    SourceRemove {
+        view: String,
+        id: String,
+        secrets: Vec<String>,
+    },
 }
 
 /// The plugin's answer to an [`Ask`] of the same kind.
@@ -136,6 +147,9 @@ pub enum Answer {
     LogOpened(LogOpened),
     LogClosed,
     Series(SeriesList),
+    Sources(SourcesList),
+    SourceSaved(crate::entries::Saved),
+    SourceRemoved(SourceDone),
 }
 
 /// An [`Ask`], and where its answer goes: the answer, or why there is none.
@@ -225,7 +239,7 @@ fn wait_down(stop: &Stop, wait: Duration, asks: &Receiver<Request>, why: &str) -
 }
 
 /// Asks the running plugin `ask`, waiting at most `within`.
-fn ask(client: &mut Client, ask: Ask, within: Duration) -> anyhow::Result<Answer> {
+fn ask(client: &mut Client, host: &Host, ask: Ask, within: Duration) -> anyhow::Result<Answer> {
     Ok(match ask {
         Ask::List(params) => Answer::List(client.call_waiting::<ListItems>(&params, within)?),
         Ask::Thread(params) => Answer::Thread(client.call_waiting::<GetThread>(&params, within)?),
@@ -240,6 +254,11 @@ fn ask(client: &mut Client, ask: Ask, within: Duration) -> anyhow::Result<Answer
         Ask::LogClose(params) => {
             client.call_waiting::<CloseLog>(&params, within)?;
             Answer::LogClosed
+        }
+        Ask::Sources(params) => Answer::Sources(client.call_waiting::<ListSources>(&params, within)?),
+        Ask::SourceSave(edit) => Answer::SourceSaved(crate::entries::save(client, host, edit, within)?),
+        Ask::SourceRemove { view, id, secrets } => {
+            Answer::SourceRemoved(crate::entries::remove(client, host, (view, id), &secrets, within)?)
         }
     })
 }
@@ -260,9 +279,10 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
                 // The person ran one of its actions: it may open the browser for a moment.
                 spec.host.acted();
             }
-            let within = if matches!(request.ask, Ask::Action(_)) { spec.act_within } else { spec.answer_within };
-            let action = matches!(request.ask, Ask::Action(_));
-            let asked = ask(&mut client, request.ask, within);
+            // An entry added or changed may be read by the plugin first (a feed fetched): as long as an action.
+            let slow = matches!(request.ask, Ask::Action(_) | Ask::SourceSave(_) | Ask::SourceRemove { .. });
+            let within = if slow { spec.act_within } else { spec.answer_within };
+            let asked = ask(&mut client, &spec.host, request.ask, within);
             for url in spec.host.opens() {
                 tell(Event::Open(url));
             }
@@ -272,7 +292,7 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
                 }
                 Err(error) => {
                     let mut said = format!("{error:#}");
-                    if action && error.downcast_ref::<NoAnswer>().is_some() {
+                    if slow && error.downcast_ref::<NoAnswer>().is_some() {
                         // It may have done it (sent the message) and not said so: the person looks first.
                         said.push_str(": it may have been done all the same; look before doing it again");
                     }

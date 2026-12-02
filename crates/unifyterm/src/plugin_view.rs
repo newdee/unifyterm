@@ -14,6 +14,7 @@ mod agenda;
 pub(crate) mod chart;
 mod form;
 mod log;
+mod sources;
 pub(crate) mod table;
 mod threads;
 
@@ -72,6 +73,12 @@ pub(crate) enum Seen {
 pub(crate) enum Pending {
     Run(ActionRunParams),
     Tab(TabOpen),
+    /// An entry of a sources view removed, and the secrets its fields named.
+    Remove {
+        view: String,
+        id: String,
+        secrets: Vec<String>,
+    },
 }
 
 /// How long the question before a tab is shown before `y` answers it: a key pressed as it came
@@ -158,8 +165,11 @@ pub(crate) struct PluginView {
     agenda: agenda::Agenda,
     /// The form being filled, over the view.
     filling: Option<form::Filling>,
-    /// The table, when the view shown is one, and its rows' scroll.
+    /// The table, when the view shown is one (a sources view's entries too), and its rows' scroll.
     table: table::Table,
+    /// A sources view's entries as the plugin last listed them; how many saves were asked.
+    sources: Vec<unifyterm_plugin::types::Source>,
+    entries_asked: u64,
     table_scroll: ScrollHandle,
     /// The log, when the view shown is one; the numbers of the lines its list shows (fixed while
     /// it is stopped), and the list, which keeps to the newest line while it follows.
@@ -218,6 +228,8 @@ impl PluginView {
             agenda: agenda::Agenda::new(chrono::Local::now().date_naive()),
             filling: None,
             table: table::Table::default(),
+            sources: Vec::new(),
+            entries_asked: 0,
             table_scroll: ScrollHandle::new(),
             log: log::Log::default(),
             log_rows: Vec::new(),
@@ -432,7 +444,7 @@ impl PluginView {
                     .clone()
                     .map(|item| if self.log.title.is_empty() { item } else { self.log.title.clone() }),
                 ViewKind::Chart => self.chart.item.clone(),
-                ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Unknown => None,
+                ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Sources | ViewKind::Unknown => None,
             }
         };
         item.map_or_else(|| view.title.clone(), |item| format!("{} · {item}", view.title))
@@ -463,7 +475,9 @@ impl PluginView {
             let why = format!("{} is not started", self.name);
             return then(self, Err(why), cx);
         };
-        let wait = if matches!(ask, Ask::Action(_)) { ACTION_ANSWER_MOST } else { ANSWER_MOST };
+        // An entry saved or removed waits as an action does (the plugin may read the feed first).
+        let slow = matches!(ask, Ask::Action(_) | Ask::SourceSave(_) | Ask::SourceRemove { .. });
+        let wait = if slow { ACTION_ANSWER_MOST } else { ANSWER_MOST };
         let (reply, answer) = std::sync::mpsc::channel();
         if asks.send(Request { ask, reply }).is_err() {
             let why = format!("{} has ended", self.name);
@@ -490,6 +504,9 @@ impl PluginView {
         }
         if self.is_table() {
             return self.read_rows(table::Page::First, cx);
+        }
+        if self.is_sources() {
+            return self.read_sources(cx);
         }
         if self.is_log() {
             return self.open_log(cx);
@@ -518,6 +535,27 @@ impl PluginView {
     /// Whether the view shown is a table.
     fn is_table(&self) -> bool {
         self.current_view().is_some_and(|view| view.kind == ViewKind::Table)
+    }
+
+    /// Whether the view shown is a sources view: the person's own entries.
+    fn is_sources(&self) -> bool {
+        self.current_view().is_some_and(|view| view.kind == ViewKind::Sources)
+    }
+
+    /// The fields of the sources view shown, and those that may be changed.
+    fn source_fields(&self) -> (Vec<unifyterm_plugin::manifest::Field>, Vec<String>) {
+        self.current_view()
+            .and_then(View::sources)
+            .map(|(fields, editable)| (fields.to_vec(), editable.to_vec()))
+            .unwrap_or_default()
+    }
+
+    /// The columns of the table shown: a table's own, a sources view's made of its fields.
+    fn table_columns(&self) -> Vec<unifyterm_plugin::manifest::Column> {
+        if self.is_sources() {
+            return sources::columns(&self.source_fields().0);
+        }
+        self.current_view().map(|view| view.columns.clone()).unwrap_or_default()
     }
 
     /// Whether the view shown is a log.
@@ -622,8 +660,7 @@ impl PluginView {
 
     /// The table's rows shown now, as places among the rows read.
     fn table_shown(&self) -> Vec<usize> {
-        let columns = self.current_view().map_or(&[][..], |view| view.columns.as_slice());
-        self.table.shown(columns, &self.query(), unifyterm_history::now_ms())
+        self.table.shown(&self.table_columns(), &self.query(), unifyterm_history::now_ms())
     }
 
     /// The view `at` shown in place of the one shown, with its first filter and nothing chosen; a
@@ -644,6 +681,7 @@ impl PluginView {
         // Nothing of the view before stays; what was asked of it is still counted, so its answers
         // are let go.
         self.table = self.table.fresh();
+        self.sources.clear();
         self.log = self.log.fresh();
         self.chart = self.chart.fresh();
         self.log_rows.clear();
@@ -665,7 +703,7 @@ impl PluginView {
         } else {
             // What was read was of the filter before: it goes before the new is asked for, so that
             // it never shows under the new filter (for good, when the plugin does not answer).
-            if self.is_table() {
+            if self.is_table() || self.is_sources() {
                 self.table = self.table.other_rows();
             } else if self.is_chart() {
                 self.chart = self.chart.other_series(self.chart.item.clone());
@@ -717,6 +755,166 @@ impl PluginView {
                 this.table.put(&shown, at);
                 this.table_scroll.scroll_to_item(at);
                 this.read_details(cx);
+            }
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// Reads the entries of the sources view shown; the cursor stays on its entry.
+    fn read_sources(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view().map(|view| view.id.clone()) else { return };
+        self.table.asked += 1;
+        let asked = self.table.asked;
+        let params = unifyterm_plugin::types::SourcesListParams { view };
+        self.ask(Ask::Sources(params), cx, move |this, got, _| match got {
+            _ if asked != this.table.asked => {}
+            Ok(Answer::Sources(list)) => {
+                let before = this.table.at(&this.table_shown());
+                this.table.read(sources::rows(&list.sources, &this.source_fields().0), table::Page::First);
+                this.sources = list.sources;
+                let shown = this.table_shown();
+                let at = this.table.cursor_place(&shown).unwrap_or(before);
+                this.table.put(&shown, at);
+                this.table_scroll.scroll_to_item(at);
+            }
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// The entry at the cursor, as the plugin last listed it.
+    fn source_at_cursor(&self) -> Option<&unifyterm_plugin::types::Source> {
+        let id = self.table.current(&self.table_shown())?.id.clone();
+        self.sources.iter().find(|source| source.id == id)
+    }
+
+    /// A key on a sources view's entries: a move, add, change, remove, Tab, or one of the plugin's
+    /// keys; whether it was one.
+    fn sources_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        let Some(view) = self.current_view().cloned() else { return false };
+        let shown = self.table_shown();
+        match sources::asked_of(key) {
+            Some(sources::Asked::Move(step)) => {
+                self.table.step(step, &shown);
+                let at = self.table.at(&shown);
+                self.table_scroll.scroll_to_item(at);
+            }
+            Some(sources::Asked::Add) => {
+                let (fields, _) = self.source_fields();
+                self.open_entry_form(sources::add_form(&fields, &view.title), view.id, None);
+            }
+            Some(asked @ (sources::Asked::Change | sources::Asked::Remove)) => {
+                let Some(source) = self.source_at_cursor().cloned() else {
+                    self.note = Some(("no entry chosen: j or k chooses one".into(), Tone::Wrong));
+                    return true;
+                };
+                if sources::read_only(&source) {
+                    let why = "this one is in the settings: change or remove it there";
+                    self.note = Some((why.into(), Tone::Fine));
+                    return true;
+                }
+                if asked == sources::Asked::Remove {
+                    let (secrets, id) = (sources::secrets_of(&source), source.id.clone());
+                    let name = self.row_names(std::slice::from_ref(&id)).pop().unwrap_or_else(|| id.clone());
+                    let text = format!("Remove {name}?");
+                    self.nav.overlay =
+                        Some(inbox::Overlay::Confirm { text, then: Pending::Remove { view: view.id, id, secrets } });
+                    return true;
+                }
+                let (fields, editable) = self.source_fields();
+                if let Some(form) = sources::change_form(&fields, &editable, &source, &view.title) {
+                    self.open_entry_form(form, view.id, Some(source));
+                } else {
+                    let why = "nothing of an entry here may be changed: remove it and add it again";
+                    self.note = Some((why.into(), Tone::Fine));
+                }
+            }
+            None if key.name == "tab" => self.nav.zone = Zone::Side,
+            None if !rows_hand_over(ViewKind::Sources, key) => return false,
+            None => return self.action_key(Zone::List, key, cx),
+        }
+        true
+    }
+
+    /// A form over the view that adds an entry (`source` none) or changes `source`.
+    fn open_entry_form(
+        &mut self,
+        form: unifyterm_plugin::manifest::Form,
+        view: String,
+        source: Option<unifyterm_plugin::types::Source>,
+    ) {
+        let to = ActionRunParams { view: view.clone(), ..ActionRunParams::default() };
+        let mut filling = form::Filling::new(form, to, None, chrono::Local::now().date_naive());
+        filling.entry = Some(Box::new(sources::Entry { view, source, asked: 0 }));
+        self.filling = Some(filling);
+        self.note = None;
+    }
+
+    /// Gives the plugin the entry its form holds (`values`); taken, the form closes and the entries
+    /// are read again; not, the form stays with the plugin's reason.
+    fn save_entry(
+        &mut self,
+        values: &std::collections::BTreeMap<String, unifyterm_plugin::types::FormValue>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(filling) = &mut self.filling else { return };
+        let Some(entry) = filling.entry.as_deref_mut() else { return };
+        if filling.waiting {
+            return;
+        }
+        self.entries_asked += 1;
+        entry.asked = self.entries_asked;
+        let asked = self.entries_asked;
+        let fields = sources::entered(&filling.form.fields, values, entry.source.as_ref());
+        let edit = unifyterm_plugin::entries::Edit {
+            view: entry.view.clone(),
+            id: entry.source.as_ref().map(|source| source.id.clone()),
+            fields,
+        };
+        (filling.waiting, filling.said) = (true, None);
+        self.ask(Ask::SourceSave(edit), cx, move |this, got, cx| {
+            let ours = this
+                .filling
+                .as_ref()
+                .and_then(|filling| filling.entry.as_ref())
+                .is_some_and(|entry| entry.asked == asked);
+            match got {
+                Ok(Answer::SourceSaved(saved)) => {
+                    let note = match saved {
+                        unifyterm_plugin::entries::Saved::Added(added) => added.note.unwrap_or_else(|| "added".into()),
+                        unifyterm_plugin::entries::Saved::Changed(done) => {
+                            done.note.unwrap_or_else(|| "changed".into())
+                        }
+                    };
+                    if ours {
+                        this.filling = None;
+                        this.nav.mode = Mode::Normal;
+                    }
+                    this.note = Some((note, Tone::Fine));
+                    this.read_list(cx);
+                }
+                other => {
+                    let why = match other {
+                        Err(why) => why,
+                        Ok(_) => "the plugin answered something else".to_owned(),
+                    };
+                    match this.filling.as_mut().filter(|_| ours) {
+                        Some(filling) => (filling.waiting, filling.said) = (false, Some(why)),
+                        None => this.note = Some((why, Tone::Wrong)),
+                    }
+                }
+            }
+        });
+    }
+
+    /// Removes the entry `id` of `view`; then the secrets its fields named go too.
+    fn remove_entry(&mut self, (view, id): (String, String), secrets: Vec<String>, cx: &mut Context<'_, Self>) {
+        self.note = Some(("removing…".into(), Tone::Fine));
+        self.ask(Ask::SourceRemove { view, id, secrets }, cx, move |this, got, cx| match got {
+            Ok(Answer::SourceRemoved(done)) => {
+                this.note = Some((done.note.unwrap_or_else(|| "removed".into()), Tone::Fine));
+                this.read_list(cx);
             }
             Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
             Err(why) => this.note = Some((why, Tone::Wrong)),
@@ -1006,7 +1204,7 @@ impl PluginView {
         if self.is_agenda() {
             return self.agenda.chosen().map(|event| event.id.clone());
         }
-        if self.is_table() {
+        if self.is_table() || self.is_sources() {
             return self.table.current(&self.table_shown()).map(|row| row.id.clone());
         }
         if self.is_log() {
@@ -1029,7 +1227,8 @@ impl PluginView {
 
     /// The rows `ids` by their first cells, as the table shows them (a row without one, by its id).
     fn row_names(&self, ids: &[String]) -> Vec<String> {
-        let Some(first) = self.current_view().and_then(|view| view.columns.first()) else { return ids.to_vec() };
+        let columns = self.table_columns();
+        let Some(first) = columns.first() else { return ids.to_vec() };
         let now = unifyterm_history::now_ms();
         ids.iter()
             .map(|id| {
@@ -1102,6 +1301,9 @@ impl PluginView {
                         filling.offer(&query, found.people);
                     }
                 });
+            }
+            form::Asked::Submit(run) if self.filling.as_ref().is_some_and(|filling| filling.entry.is_some()) => {
+                self.save_entry(&run.form.unwrap_or_default(), cx);
             }
             form::Asked::Submit(run) => {
                 let ask = self.filling.as_ref().and_then(|filling| filling.ask.clone());
@@ -1235,6 +1437,7 @@ impl PluginView {
         let own_keys = self.nav.overlay.is_none() && self.nav.zone != Zone::Side && self.nav.mode == Mode::Normal;
         if own_keys
             && ((self.is_table() && self.table_key(&key, cx))
+                || (self.is_sources() && self.sources_key(&key, cx))
                 || (self.is_log() && self.log_key(&key, cx))
                 || (self.is_chart() && self.chart_key(&key, cx)))
         {
@@ -1265,7 +1468,7 @@ impl PluginView {
             Outcome::Do(step) => self.run_step(step, window, cx),
         };
         // A calendar, a table, a log and a chart have two zones: the views, and what the view shows.
-        if (self.is_agenda() || self.is_table() || self.is_log() || self.is_chart())
+        if (self.is_agenda() || self.is_table() || self.is_sources() || self.is_log() || self.is_chart())
             && matches!(self.nav.zone, Zone::Conversation | Zone::Compose)
         {
             self.nav.zone = Zone::List;
@@ -1327,6 +1530,7 @@ impl PluginView {
             Step::FileAt(at) => self.overlay_scroll.scroll_to_item(if at == 0 { 0 } else { at + 1 }),
             Step::CardBy(lines) => look::scroll_card(&self.overlay_scroll, lines),
             Step::Confirmed(Pending::Run(run)) => self.run_action(run, cx),
+            Step::Confirmed(Pending::Remove { view, id, secrets }) => self.remove_entry((view, id), secrets, cx),
             // A "y" pressed as the question came up was meant for something else: nothing runs.
             // A "y" handled before the question could be seen a while (pressed as it came up, or
             // waiting while the window was busy) was meant for something else: nothing runs.
@@ -1521,6 +1725,8 @@ impl PluginView {
                 "no event chosen: j or k chooses one"
             } else if self.is_table() {
                 "no row chosen: j or k chooses one"
+            } else if self.is_sources() {
+                "no entry chosen: j or k chooses one"
             } else if self.is_log() {
                 "this log is of nothing chosen: open it from a row"
             } else {
@@ -1816,6 +2022,12 @@ fn host_takes(key: &Key) -> bool {
 /// The zones of the view `view`: [4] only where one of its actions takes something written (`input:
 /// compose`, whatever it is on).
 fn zones_of(manifest: Option<&Manifest>, view: &str) -> Zones {
+    // A view that names its components has writing where it names a composer.
+    let named =
+        manifest.and_then(|manifest| manifest.views.iter().find(|shown| shown.id == view)).and_then(View::composer);
+    if let Some(composer) = named {
+        return if composer { Zones::Four } else { Zones::Three };
+    }
     let writes = manifest
         .iter()
         .flat_map(|manifest| &manifest.actions)
@@ -1847,6 +2059,74 @@ const EVERYWHERE_HELP: [(&str, &str); 7] = [
     ("/", "search"),
     ("q, Esc", "the terminal"),
     ("?", "these keys"),
+];
+
+/// A group of keys as `?` lists it: a key and what it does, each.
+type HelpKeys = &'static [(&'static str, &'static str)];
+
+/// The keys of what a view of each kind shows, as `?` lists them where the plugin has one.
+const KIND_HELP: [(ViewKind, &str, HelpKeys); 5] = [
+    (
+        ViewKind::Agenda,
+        "[2] Calendar",
+        &[
+            ("j k", "event"),
+            ("h l, [ ]", "day, week"),
+            ("w", "the week, or the day"),
+            ("t", "today"),
+            ("g G", "first, last event"),
+        ],
+    ),
+    (
+        ViewKind::Table,
+        "[2] Table",
+        &[
+            ("j k, g G", "row, first, last"),
+            ("s, S", "sort by the next column, the other way"),
+            ("/", "search in every cell"),
+            ("Space, Esc", "mark the row, no marks"),
+            ("Enter", "the row's details"),
+        ],
+    ),
+    (
+        ViewKind::Sources,
+        "[2] Entries",
+        &[
+            ("j k, g G", "entry, first, last"),
+            ("a", "add one"),
+            ("e", "change the one at the cursor"),
+            ("x", "remove it (asks first)"),
+            ("/", "search in every cell"),
+        ],
+    ),
+    (
+        ViewKind::Log,
+        "[2] Log",
+        &[
+            ("Space", "stop where it is, or follow"),
+            ("G, g", "the newest (following), the oldest"),
+            ("j k", "a line (stopping)"),
+            ("/, n N", "search, next and last hit"),
+            ("f", "only the lines with it"),
+            ("v", "the least level"),
+            ("t, w", "times, wrapping"),
+            ("y", "copy the line"),
+            ("o", "open it again (it ended)"),
+        ],
+    ),
+    (
+        ViewKind::Chart,
+        "[2] Chart",
+        &[
+            ("h l, H L", "the cursor: one place, ten"),
+            ("g G", "the first, the newest (following)"),
+            ("1-9", "show or hide a series"),
+            ("- +", "a shorter or longer time"),
+            ("t", "the values as a table"),
+            ("y", "copy the values at the cursor"),
+            ("/", "the series by name"),
+        ],
+    ),
 ];
 
 /// The keys of the views, a row of pills.
@@ -1888,6 +2168,7 @@ fn rows_hand_over(kind: ViewKind, key: &Key) -> bool {
         ViewKind::Log => log::asked_of(key).is_some(),
         ViewKind::Chart => chart::asked_of(key).is_some(),
         ViewKind::Agenda => agenda::move_of(key).is_some() || key.typed == Some('/'),
+        ViewKind::Sources => sources::asked_of(key).is_some(),
         ViewKind::Inbox | ViewKind::Unknown => return false,
     };
     !own && key.name != "tab" && !host_takes(key)
@@ -2171,12 +2452,14 @@ impl PluginView {
         let with_details = view.details && self.table.open == table::Open::Shown;
         let left = self.widths.side() + if with_details { table::DETAILS_WIDTH } else { 0. };
         let query = self.query();
+        // A sources view's columns are made of its fields.
+        let columns = self.table_columns();
         let note = self
             .note
             .as_ref()
             .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
         let look = table::Look {
-            columns: &view.columns,
+            columns: &columns,
             shown: &shown,
             query: &query,
             now_ms: unifyterm_history::now_ms(),
@@ -2865,6 +3148,9 @@ impl PluginView {
                 ("Enter", "details"),
                 ("f", "filter"),
             ],
+            (None, Mode::Normal, Zone::List) if self.is_sources() => {
+                &[("j/k", "entry"), ("a", "add"), ("e", "change"), ("x", "remove"), ("/", "search")]
+            }
             (None, Mode::Normal, Zone::List) if self.is_chart() => &[
                 ("h/l H/L", "cursor"),
                 ("1-9", "series"),
@@ -2914,59 +3200,10 @@ impl PluginView {
             everywhere[0] = ("1 2 3, Tab, h l", "zones");
         }
         let mut groups = vec![group("Everywhere (NORMAL)", &everywhere), group("[1] Views", &VIEWS_HELP)];
-        if self.views().iter().any(|view| view.kind == ViewKind::Agenda) {
-            groups.push(group(
-                "[2] Calendar",
-                &[
-                    ("j k", "event"),
-                    ("h l, [ ]", "day, week"),
-                    ("w", "the week, or the day"),
-                    ("t", "today"),
-                    ("g G", "first, last event"),
-                ],
-            ));
-        }
-        if self.views().iter().any(|view| view.kind == ViewKind::Table) {
-            groups.push(group(
-                "[2] Table",
-                &[
-                    ("j k, g G", "row, first, last"),
-                    ("s, S", "sort by the next column, the other way"),
-                    ("/", "search in every cell"),
-                    ("Space, Esc", "mark the row, no marks"),
-                    ("Enter", "the row's details"),
-                ],
-            ));
-        }
-        if self.views().iter().any(|view| view.kind == ViewKind::Log) {
-            groups.push(group(
-                "[2] Log",
-                &[
-                    ("Space", "stop where it is, or follow"),
-                    ("G, g", "the newest (following), the oldest"),
-                    ("j k", "a line (stopping)"),
-                    ("/, n N", "search, next and last hit"),
-                    ("f", "only the lines with it"),
-                    ("v", "the least level"),
-                    ("t, w", "times, wrapping"),
-                    ("y", "copy the line"),
-                    ("o", "open it again (it ended)"),
-                ],
-            ));
-        }
-        if self.views().iter().any(|view| view.kind == ViewKind::Chart) {
-            groups.push(group(
-                "[2] Chart",
-                &[
-                    ("h l, H L", "the cursor: one place, ten"),
-                    ("g G", "the first, the newest (following)"),
-                    ("1-9", "show or hide a series"),
-                    ("- +", "a shorter or longer time"),
-                    ("t", "the values as a table"),
-                    ("y", "copy the values at the cursor"),
-                    ("/", "the series by name"),
-                ],
-            ));
+        for (kind, title, keys) in KIND_HELP {
+            if self.views().iter().any(|view| view.kind == kind) {
+                groups.push(group(title, keys));
+            }
         }
         groups.extend([
             group("[2] List", &[("Enter", "open")]),
@@ -3175,7 +3412,7 @@ impl Render for PluginView {
         let colors = self.colors();
         let body = if self.is_agenda() {
             self.agenda_body(cx)
-        } else if self.is_table() {
+        } else if self.is_table() || self.is_sources() {
             self.table_body(cx)
         } else if self.is_log() {
             self.log_body(cx)
@@ -3453,6 +3690,16 @@ mod tests {
             "a feed's articles are read"
         );
         assert_eq!(zones_of(None, "feed"), Zones::Three, "nothing said yet");
+        // A view that names its components: writing where it names a composer, whatever its actions.
+        let named: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "p", "title": "P", "version": "0",
+            "views": [{"id": "read", "title": "Read", "components": [{"type": "list"}, {"type": "detail"}]},
+                      {"id": "write", "title": "Write", "components": [{"type": "list"}, {"type": "detail"}, {"type": "composer"}]}],
+            "actions": [{"id": "new", "title": "New", "key": "n", "on": "view", "input": "compose"}],
+        }))
+        .expect("a manifest");
+        assert_eq!(zones_of(Some(&named), "read"), Zones::Three, "no composer named, though an action writes");
+        assert_eq!(zones_of(Some(&named), "write"), Zones::Four);
     }
     #[test]
     fn as_the_plugin_s_views_change_the_one_shown_stays_with_its_filter() {
@@ -3522,6 +3769,8 @@ mod tests {
                 (ViewKind::Inbox, Part::Views, !handed_over(Zone::Side, &key)),
                 (ViewKind::Table, Part::Views, !handed_over(Zone::Side, &key)),
                 (ViewKind::Agenda, Part::Views, !handed_over(Zone::Side, &key)),
+                (ViewKind::Sources, Part::Sources, !rows_hand_over(ViewKind::Sources, &key)),
+                (ViewKind::Sources, Part::Views, !handed_over(Zone::Side, &key)),
             ];
             for (kind, part, takes) in cases {
                 let listed = unifyterm_plugin::keys::taken_at(kind, part).iter().any(|taken| taken.key == c);

@@ -98,6 +98,22 @@ impl Host {
         }
     }
 
+    /// One of its secrets, read for UnifyTerm's own use (an entry's secret field, before it is
+    /// changed); none when there is none.
+    pub(crate) fn secret(&self, name: &str) -> Result<Option<String>, String> {
+        self.secrets(|secrets, owner| secrets.get(owner, name)).map_err(|error| error.message)
+    }
+
+    /// One of its secrets kept, for UnifyTerm's own use (an entry's secret field).
+    pub(crate) fn keep_secret(&self, name: &str, value: &str) -> Result<(), String> {
+        self.secrets(|secrets, owner| secrets.set(owner, name, value)).map_err(|error| error.message)
+    }
+
+    /// One of its secrets taken away, for UnifyTerm's own use (an entry removed, or refused).
+    pub(crate) fn forget_secret(&self, name: &str) -> Result<(), String> {
+        self.secrets(|secrets, owner| secrets.delete(owner, name)).map_err(|error| error.message)
+    }
+
     /// Does `work` with its secrets open.
     fn secrets<T>(
         &self,

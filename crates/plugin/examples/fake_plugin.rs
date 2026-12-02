@@ -4,7 +4,11 @@
 //! sign-in page (`host/open`); "Who am I" (`W`) reads the token back (`secret/get`), "Sign out"
 //! (`O`) takes it away (`secret/delete`). Its calendar (an agenda view) has the same events on
 //! each week asked for, counted from the week's first day, so it shows alike on any date; `n`
-//! there opens a form for a new event, whose people are found with `people/suggest`.
+//! there opens a form for a new event, whose people are found with `people/suggest`. Its feeds (a
+//! sources view, 0.21) are the person's own entries: one from the settings, one added before whose
+//! token is under a name of its own (`url:old`, as ics keeps its calendars), and those added here;
+//! an address that is not https, or that says "refuse", is refused ("refuse-tell" names the
+//! secret its token was given under).
 //! It can be told to go wrong, to see how UnifyTerm takes it:
 //!
 //!   `fake_plugin [OPTION...]`, each of these:
@@ -140,7 +144,12 @@ fn manifest(asked: &Asked) -> Value {
                    "place": "side", "keys": ["ctrl-alt-f"]},
                   {"id": "mentions", "kind": "inbox", "title": "@"},
                   {"id": "calendar", "kind": "agenda", "title": "Calendar", "filters": ["All", "Work", "Personal"],
-                   "keys": ["ctrl-alt-c"]}],
+                   "keys": ["ctrl-alt-c"]},
+                  {"id": "feeds", "kind": "sources", "title": "Feeds", "components": [{"type": "sources",
+                   "fields": [{"id": "url", "label": "Address", "kind": "text", "required": true},
+                              {"id": "name", "label": "Name", "kind": "text"},
+                              {"id": "token", "label": "Token", "kind": "secret"}],
+                   "editable": ["name", "token"]}]}],
         "actions": actions,
         "tools": [{"name": "chats", "title": "Recent chats", "readOnly": true,
                    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
@@ -171,6 +180,60 @@ fn shown_as(manifest: &mut Value) {
         all.retain(|action| action["views"].as_array().is_some_and(|views| views.iter().any(is_kept)));
     }
     manifest["tools"] = json!([]);
+}
+
+/// The feeds: one from the settings, one added before (its token under a name of its own), and
+/// those added here.
+static FEEDS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+fn feeds() -> std::sync::MutexGuard<'static, Vec<Value>> {
+    let mut feeds = FEEDS.lock().expect("lock poisoned");
+    if feeds.is_empty() {
+        feeds.push(json!({"id": "s1", "fields": {"url": "https://example.com/feed.xml", "name": "Example"},
+                          "from": "settings", "state": {"text": "read", "tone": "fine"}, "read": OPS_SAID, "count": 12}));
+        feeds.push(json!({"id": "h1", "fields": {"url": "https://example.org/old.xml", "name": "Old",
+                          "token": {"secret": "url:old"}}, "from": "here", "count": 3}));
+    }
+    feeds
+}
+
+/// `sources/*` for the feeds.
+fn sources(method: &str, params: &Value) -> Result<Value, (i64, String)> {
+    let mut feeds = feeds();
+    let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
+    let at = feeds.iter().position(|feed| feed["id"] == id);
+    match method {
+        "sources/list" => Ok(json!({"sources": *feeds})),
+        "sources/add" => {
+            let url = params.pointer("/fields/url").and_then(Value::as_str).unwrap_or_default();
+            // "refuse-tell" says the name its token was given under, for a test to see it gone.
+            if url.contains("refuse-tell") {
+                let name = params.pointer("/fields/token/secret").and_then(Value::as_str).unwrap_or_default();
+                return Err((1, format!("refused; its token was under {name}")));
+            }
+            if !url.starts_with("https://") || url.contains("refuse") {
+                return Err((1, format!("{url:?} is not a feed this reads (https only)")));
+            }
+            let id = format!("h{}", feeds.len());
+            feeds.push(json!({"id": id, "fields": params["fields"], "from": "here", "state": {"text": "new", "tone": "waiting"}}));
+            Ok(json!({"id": id, "note": "added"}))
+        }
+        "sources/update" => {
+            let at = at.ok_or_else(|| (wire::INVALID_PARAMS, format!("no feed {id:?}")))?;
+            if params.pointer("/fields/name").and_then(Value::as_str) == Some("refuse") {
+                return Err((1, "that name is refused".into()));
+            }
+            if let (Some(kept), Some(given)) = (feeds[at]["fields"].as_object_mut(), params["fields"].as_object()) {
+                kept.extend(given.clone());
+            }
+            Ok(json!({"note": "changed"}))
+        }
+        _ => {
+            let at = at.ok_or_else(|| (wire::INVALID_PARAMS, format!("no feed {id:?}")))?;
+            feeds.remove(at);
+            Ok(json!({"note": "removed"}))
+        }
+    }
 }
 
 /// The same week of events from any first moment asked for: day 0 is the first day.
@@ -364,6 +427,7 @@ fn answer(
         }
         "action/run" => run(params, out, lines),
         "events/list" => Ok(events(params)),
+        "sources/list" | "sources/add" | "sources/update" | "sources/remove" => sources(method, params),
         "people/suggest" => {
             let query = params.get("query").and_then(Value::as_str).unwrap_or_default().to_lowercase();
             let people: Vec<Value> = [
