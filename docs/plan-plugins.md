@@ -437,7 +437,7 @@ secret 字段（#71）：
 
 - 0.21.0：本节（组件、sources）。
 - 0.22.0（见第十六节）：agent 的提议（`sources/propose {view, fields, by}` → `{id}`；`y` 发 `sources/add {view, fields, proposal: id}`，插件丢掉这个提议；`n` 发 `sources/decline {view, id}`；提议存在插件那边，窗口里的进程要能看到并发 `view/changed` 和 `notify`），和宿主生成的读取工具（每个插件一个 `<插件名>_read {view, filter?, query?, item?, limit?, cursor?}`，只给视图写了 `"agents": "read"` 的；别人写的内容由宿主当作数据框起来；插件为 agent 启动时也要回答这些列表请求）。
-- 0.23.0：chart、log、calendar 做成组件；主部件加图表放在一个视图里（图表在主部件下面，约占三分之一高，宿主定；`z` 让有键的部位占满视图）。
+- 0.23.0（见第十七节）：chart、log、calendar 做成组件；主部件加图表放在一个视图里（图表在主部件下面，约占三分之一高，宿主定；`z` 让有键的部位占满视图）。
 
 ## 十六、agent 的提议和生成的读取工具（0.22）
 
@@ -481,3 +481,34 @@ secret 字段（#71）：
 - 名字：插件自己的工具不能叫 `read`（有 `"agents": "read"` 的视图时）或 `propose`（有 `"proposals": true` 时）；叫了就不收，并说明。
 - `agents = "draft"`（默认）就给这两个工具：读只读，提议要用户确认。
 - `ut plugin check`：视图后面写 "agents may read"，sources 视图写 "agents may propose"，工具一节列出这两个生成的工具。
+
+## 十七、图表、日志、日历做成组件；表格加图表（0.23）
+
+接 15.4 的第三期。协议版本仍是 1，没有新请求。
+
+### 17.1 新的组件和组合
+
+- 新组件类型：`chart`、`log`、`calendar`。组件只说"有什么"，画法和数据照旧：图表的 `chart` 字段（`kind`、`x`、`y`、`ranges`、`stacked`）、`series/list`、`chart/points`；日志的 `log/open`、`log/lines`；日历的 `events/list`。
+- 0.23 新认的组合（加上 15.1 的五种，共九种）：
+
+| `components` | 画成 | 部位 |
+|---|---|---|
+| `chart` | 图表（等于 `kind: chart`） | 1 视图列表，2 图表 |
+| `log` | 日志（等于 `kind: log`） | 1 视图列表，2 日志 |
+| `calendar`，或 `calendar`, `detail` | 日历（等于 `kind: agenda`，选中的事件全文显示） | 1 视图列表，2 事件 |
+| `table`, `chart`，或 `table`, `detail`, `chart` | 表格在上，图表在下（约占三分之一高，宿主定） | 1 视图列表，2 行，3 图表 |
+
+- 表格加图表：图表由视图的 `chart` 字段描述，和图表视图相同；没有 `chart` 字段时，图表不画，在"不收的"里说明，视图只画表格。
+  - 图表用 `series/list {view, filter, item, from, to}` 读，`view` 是这个视图的 id，点用 `chart/points {view, …}` 推，刷新跟视图的 `refresh`。
+  - 图表组件写 `"follows": "row"`：`item` 是光标所在的行，光标换行就重读。不写：`item` 为空，图表是整个视图的（比如整台机器的 CPU）。
+- `kind` 照旧要写给 0.22 及以前的版本：`table`（旧版只画表格）、`chart`、`log`、`agenda`。
+
+### 17.2 部位和键
+
+- 表格加图表的视图：1 视图列表，2 行，3 图表。`Tab`、`1 2 3` 在三个部位之间走，`h` 回到视图列表（同其他视图）。
+  - 行上的键和表格视图相同；图表上的键和图表视图相同（`h l H L g G 1-9 - + t y /`）。
+  - `z`：在行或图表上按，这个部位占满整个视图；再按一次恢复。`z` 只在这种视图的这两个部位被 UnifyTerm 占。
+  - 动作：条目的动作（`on: item`）在行上按；视图的动作在三个部位都能按（同 0.20.2）。图表部位不跑条目的动作。
+- `keys`：新增 `Part::Chart`。原来按种类的函数（`parts(kind, on)`、`taken_at(kind, part)`、`taken(kind, on)`）不变；新增按视图的 `parts_of(view, on)`、`taken_at_of(view, part)`、`taken_of(view, on)`，它们认识表格加图表。`taken_in(manifest)` 改用按视图的版本。
+- 给 agent 读（`"agents": "read"`）：表格加图表的视图只读行，和表格相同。
+- `ut plugin check` 列出组件，表格加图表的视图也列出图表的种类和坐标轴。
