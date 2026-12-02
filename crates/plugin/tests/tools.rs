@@ -32,7 +32,11 @@ fn agents_see_the_tools_that_read_or_draft_and_never_one_that_sends() {
     let mut tools = toolbox(data.path(), "chat", fake(&[]));
     let listed = tools.list();
     let names: Vec<&str> = listed.iter().map(|tool| tool["name"].as_str().expect("a name")).collect();
-    assert_eq!(names, ["chat_chats", "chat_draft_reply"], "named after the plugin in the settings; no send");
+    assert_eq!(
+        names,
+        ["chat_chats", "chat_draft_reply", "chat_read", "chat_propose"],
+        "named after the plugin in the settings; no send; then the made ones"
+    );
     assert_eq!(listed[0]["inputSchema"]["properties"]["limit"]["type"], "integer", "its own schema");
     assert_eq!(listed[1]["inputSchema"], json!({"type": "object"}), "none given: an object");
     assert!(listed[1]["description"].as_str().expect("said").contains("the person sends it"));
@@ -86,7 +90,11 @@ fn where_the_person_lets_agents_send_a_tool_that_sends_is_given_counted_and_writ
     tools.agent_is("claude-code");
     let names: Vec<String> =
         tools.list().iter().map(|tool| tool["name"].as_str().expect("a name").to_owned()).collect();
-    assert_eq!(names, ["chat_chats", "chat_draft_reply", "chat_send"], "the sending one too");
+    assert_eq!(
+        names,
+        ["chat_chats", "chat_draft_reply", "chat_send", "chat_read", "chat_propose"],
+        "the sending one too"
+    );
     for _ in 0..2 {
         let sent = tools.call("chat_send", &json!({"text": "hi"})).expect("a plugin's tool");
         assert_eq!(sent["isError"], false, "{sent}");
@@ -109,4 +117,74 @@ fn where_the_person_lets_agents_send_a_tool_that_sends_is_given_counted_and_writ
     assert_eq!(refused["isError"], true, "draft: not given");
     assert!(Journal::at(other.path()).all().is_empty());
     drafting.shutdown();
+}
+
+fn text_of(answer: &Value) -> String {
+    texts(answer).join("\n")
+}
+
+#[test]
+fn agents_read_the_views_that_let_them_and_propose_entries_without_secrets() {
+    let data = tempfile::tempdir().expect("a folder");
+    let mut tools = toolbox(data.path(), "chat", fake(&[]));
+    tools.agent_is("helper");
+    let listed = tools.list();
+    let read = listed.iter().find(|tool| tool["name"] == "chat_read").expect("made");
+    assert_eq!(read["inputSchema"]["properties"]["view"]["enum"], json!(["chats", "calendar", "feeds"]), "not @");
+    assert_eq!(read["annotations"]["readOnlyHint"], true);
+    let propose = listed.iter().find(|tool| tool["name"] == "chat_propose").expect("made");
+    let said = propose["description"].as_str().expect("said");
+    assert!(said.contains("url (Address, needed)") && !said.contains("token ("), "no secret offered: {said}");
+
+    // An inbox's list, one line an item, the subtitle set in; then a conversation in full.
+    let list = tools.call("chat_read", &json!({"view": "chats", "limit": 2})).expect("made");
+    let text = text_of(&list);
+    assert_eq!(list["isError"], false, "{text}");
+    assert!(text.starts_with(unifyterm_plugin::made::NOTE), "{text}");
+    assert!(
+        text.contains(
+            "- c1 · Lin · 2025-11-29 02:42 UTC · unread · tags: release\n  Can the release move to Thursday?"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("(1 more not shown") && !text.contains("- c3"), "cut to the limit, and said: {text}");
+    let thread = text_of(&tools.call("chat_read", &json!({"view": "chats", "item": "c1"})).expect("made"));
+    assert!(
+        thread.contains("- Lin · 2025-11-29 02:42 UTC · files: plan.txt\n  Can the build and the tests make it?"),
+        "{thread}"
+    );
+    let week = text_of(&tools.call("chat_read", &json!({"view": "calendar", "filter": "Work"})).expect("made"));
+    assert!(week.contains("Standup") && week.contains(" to "), "{week}");
+
+    // What it may not: a view not offered, a filter it has not, an item of a calendar.
+    for (asked, why) in [
+        (json!({"view": "mentions"}), "no view \"mentions\""),
+        (json!({"view": "chats", "filter": "Starred"}), "no filter \"Starred\""),
+        (json!({"view": "calendar", "item": "x"}), "list only"),
+        (json!({}), "say which view"),
+    ] {
+        let answer = tools.call("chat_read", &asked).expect("made");
+        assert_eq!(answer["isError"], true, "{asked}");
+        assert!(text_of(&answer).contains(why), "{asked}: {}", text_of(&answer));
+    }
+
+    // A proposal: no secret, no field the view has not; one that is right waits in the list.
+    let secret =
+        tools.call("chat_propose", &json!({"view": "feeds", "fields": {"url": "https://a.example", "token": "t"}}));
+    assert!(text_of(&secret.expect("made")).contains("token is a secret"));
+    let odd = tools.call("chat_propose", &json!({"view": "feeds", "fields": {"colour": "red"}})).expect("made");
+    assert!(text_of(&odd).contains("no field \"colour\""), "{}", text_of(&odd));
+    let refused = tools.call("chat_propose", &json!({"view": "feeds", "fields": {"name": "x"}})).expect("made");
+    assert!(text_of(&refused).contains("needs its address"), "the plugin's reason: {}", text_of(&refused));
+    let proposed = tools
+        .call("chat_propose", &json!({"view": "feeds", "fields": {"url": "https://b.example/feed", "name": "B"}}))
+        .expect("made");
+    assert_eq!(proposed["isError"], false, "{}", text_of(&proposed));
+    let feeds = text_of(&tools.call("chat_read", &json!({"view": "feeds"})).expect("made"));
+    assert!(feeds.contains("Token: (secret)") && !feeds.contains("url:old"), "a secret's name is never given: {feeds}");
+    assert!(
+        feeds.contains("- proposed p1 by helper · Address: https://b.example/feed · Name: B · waits for the person"),
+        "{feeds}"
+    );
+    tools.shutdown();
 }

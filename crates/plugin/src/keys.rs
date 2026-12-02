@@ -58,7 +58,7 @@ const VIEWS: [Taken; 6] = [
 ];
 
 /// A sources view's entries: moving, and adding, changing and removing one (UnifyTerm draws the forms).
-const SOURCES: [Taken; 7] = [
+const SOURCES: [Taken; 9] = [
     key('j', "move down"),
     key('k', "move up"),
     key('g', "first entry"),
@@ -66,6 +66,8 @@ const SOURCES: [Taken; 7] = [
     key('a', "add an entry"),
     key('e', "change the entry"),
     key('x', "remove the entry"),
+    key('y', "take an agent's proposal"),
+    key('n', "decline an agent's proposal"),
 ];
 
 const TABLE_ROWS: [Taken; 7] = [
@@ -417,7 +419,7 @@ mod tests {
         assert_eq!(shown(ViewKind::Table, Scope::View), "hgGjkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Inbox, Scope::View), "hlgGjkcq?/fF1234[]", "taken in all three parts");
         assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234[]");
-        assert_eq!(shown(ViewKind::Sources, Scope::Item), "jkgGaexq?/fFh1234[]");
+        assert_eq!(shown(ViewKind::Sources, Scope::Item), "jkgGaexynq?/fFh1234[]");
         assert_eq!(shown(ViewKind::Sources, Scope::View), "hgGjkq?/fF1234[]", "in the list of views and the entries");
         assert_eq!(shown(ViewKind::Sources, Scope::Thread), "", "a sources view has no conversation");
         assert_eq!(parts(ViewKind::Sources, Scope::View), [Part::Views, Part::Sources]);

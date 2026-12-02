@@ -169,6 +169,8 @@ pub(crate) struct PluginView {
     table: table::Table,
     /// A sources view's entries as the plugin last listed them; how many saves were asked.
     sources: Vec<unifyterm_plugin::types::Source>,
+    /// The agents' proposals it last listed, waiting for the person.
+    proposals: Vec<unifyterm_plugin::types::Proposal>,
     entries_asked: u64,
     table_scroll: ScrollHandle,
     /// The log, when the view shown is one; the numbers of the lines its list shows (fixed while
@@ -229,6 +231,7 @@ impl PluginView {
             filling: None,
             table: table::Table::default(),
             sources: Vec::new(),
+            proposals: Vec::new(),
             entries_asked: 0,
             table_scroll: ScrollHandle::new(),
             log: log::Log::default(),
@@ -682,6 +685,7 @@ impl PluginView {
         // are let go.
         self.table = self.table.fresh();
         self.sources.clear();
+        self.proposals.clear();
         self.log = self.log.fresh();
         self.chart = self.chart.fresh();
         self.log_rows.clear();
@@ -771,8 +775,9 @@ impl PluginView {
             _ if asked != this.table.asked => {}
             Ok(Answer::Sources(list)) => {
                 let before = this.table.at(&this.table_shown());
-                this.table.read(sources::rows(&list.sources, &this.source_fields().0), table::Page::First);
-                this.sources = list.sources;
+                let rows = sources::rows(&list.sources, &list.proposals, &this.source_fields().0);
+                this.table.read(rows, table::Page::First);
+                (this.sources, this.proposals) = (list.sources, list.proposals);
                 let shown = this.table_shown();
                 let at = this.table.cursor_place(&shown).unwrap_or(before);
                 this.table.put(&shown, at);
@@ -789,12 +794,63 @@ impl PluginView {
         self.sources.iter().find(|source| source.id == id)
     }
 
-    /// A key on a sources view's entries: a move, add, change, remove, Tab, or one of the plugin's
-    /// keys; whether it was one.
+    /// The agent's proposal at the cursor, when the row there is one.
+    fn proposal_at_cursor(&self) -> Option<&unifyterm_plugin::types::Proposal> {
+        let row = self.table.current(&self.table_shown())?;
+        let id = sources::proposal_of(&row.id)?;
+        self.proposals.iter().find(|proposal| proposal.id == id)
+    }
+
+    /// A key on an agent's proposal: `y` opens the form that adds it, holding what it proposed;
+    /// `n` declines it; adding and moving are as anywhere; the rest says what it takes.
+    fn proposal_key(
+        &mut self,
+        asked: sources::Asked,
+        proposal: unifyterm_plugin::types::Proposal,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(view) = self.current_view().cloned() else { return };
+        match asked {
+            sources::Asked::Take => {
+                let (fields, _) = self.source_fields();
+                let form = sources::take_form(&fields, &proposal, &view.title);
+                self.open_entry_form(form, view.id, (None, Some(proposal.id)));
+            }
+            sources::Asked::Decline => {
+                self.note = Some(("declining…".into(), Tone::Fine));
+                let params = unifyterm_plugin::types::SourceDeclineParams { view: view.id, id: proposal.id };
+                self.ask(Ask::SourceDecline(params), cx, move |this, got, cx| match got {
+                    Ok(Answer::SourceDeclined(done)) => {
+                        this.note = Some((done.note.unwrap_or_else(|| "declined".into()), Tone::Fine));
+                        this.read_list(cx);
+                    }
+                    Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+                    Err(why) => this.note = Some((why, Tone::Wrong)),
+                });
+            }
+            _ => {
+                self.note =
+                    Some(("an agent's proposal: y adds it (you see it first), n declines it".into(), Tone::Fine));
+            }
+        }
+    }
+
+    /// A key on a sources view's entries: a move, add, change, remove, a proposal taken or declined,
+    /// Tab, or one of the plugin's keys; whether it was one.
     fn sources_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
         let Some(view) = self.current_view().cloned() else { return false };
         let shown = self.table_shown();
-        match sources::asked_of(key) {
+        let asked = sources::asked_of(key);
+        if let Some(asked) = asked.filter(|asked| !matches!(asked, sources::Asked::Move(_) | sources::Asked::Add))
+            && let Some(proposal) = self.proposal_at_cursor().cloned()
+        {
+            self.proposal_key(asked, proposal, cx);
+            return true;
+        }
+        match asked {
+            Some(sources::Asked::Take | sources::Asked::Decline) => {
+                self.note = Some(("y and n take or decline an agent's proposal; this is an entry".into(), Tone::Fine));
+            }
             Some(sources::Asked::Move(step)) => {
                 self.table.step(step, &shown);
                 let at = self.table.at(&shown);
@@ -802,7 +858,7 @@ impl PluginView {
             }
             Some(sources::Asked::Add) => {
                 let (fields, _) = self.source_fields();
-                self.open_entry_form(sources::add_form(&fields, &view.title), view.id, None);
+                self.open_entry_form(sources::add_form(&fields, &view.title), view.id, (None, None));
             }
             Some(asked @ (sources::Asked::Change | sources::Asked::Remove)) => {
                 let Some(source) = self.source_at_cursor().cloned() else {
@@ -824,7 +880,7 @@ impl PluginView {
                 }
                 let (fields, editable) = self.source_fields();
                 if let Some(form) = sources::change_form(&fields, &editable, &source, &view.title) {
-                    self.open_entry_form(form, view.id, Some(source));
+                    self.open_entry_form(form, view.id, (Some(source), None));
                 } else {
                     let why = "nothing of an entry here may be changed: remove it and add it again";
                     self.note = Some((why.into(), Tone::Fine));
@@ -837,16 +893,17 @@ impl PluginView {
         true
     }
 
-    /// A form over the view that adds an entry (`source` none) or changes `source`.
+    /// A form over the view that adds an entry (the source none), taking an agent's proposal or not,
+    /// or changes the source.
     fn open_entry_form(
         &mut self,
         form: unifyterm_plugin::manifest::Form,
         view: String,
-        source: Option<unifyterm_plugin::types::Source>,
+        (source, proposal): (Option<unifyterm_plugin::types::Source>, Option<String>),
     ) {
         let to = ActionRunParams { view: view.clone(), ..ActionRunParams::default() };
         let mut filling = form::Filling::new(form, to, None, chrono::Local::now().date_naive());
-        filling.entry = Some(Box::new(sources::Entry { view, source, asked: 0 }));
+        filling.entry = Some(Box::new(sources::Entry { view, source, asked: 0, proposal }));
         self.filling = Some(filling);
         self.note = None;
     }
@@ -871,6 +928,7 @@ impl PluginView {
             view: entry.view.clone(),
             id: entry.source.as_ref().map(|source| source.id.clone()),
             fields,
+            proposal: entry.proposal.clone(),
         };
         (filling.waiting, filling.said) = (true, None);
         self.ask(Ask::SourceSave(edit), cx, move |this, got, cx| {
@@ -2096,6 +2154,7 @@ const KIND_HELP: [(ViewKind, &str, HelpKeys); 5] = [
             ("a", "add one"),
             ("e", "change the one at the cursor"),
             ("x", "remove it (asks first)"),
+            ("y, n", "an agent's proposal: add it (its form first), decline it"),
             ("/", "search in every cell"),
         ],
     ),
@@ -3148,9 +3207,14 @@ impl PluginView {
                 ("Enter", "details"),
                 ("f", "filter"),
             ],
-            (None, Mode::Normal, Zone::List) if self.is_sources() => {
-                &[("j/k", "entry"), ("a", "add"), ("e", "change"), ("x", "remove"), ("/", "search")]
-            }
+            (None, Mode::Normal, Zone::List) if self.is_sources() => &[
+                ("j/k", "entry"),
+                ("a", "add"),
+                ("e", "change"),
+                ("x", "remove"),
+                ("y/n", "proposal"),
+                ("/", "search"),
+            ],
             (None, Mode::Normal, Zone::List) if self.is_chart() => &[
                 ("h/l H/L", "cursor"),
                 ("1-9", "series"),

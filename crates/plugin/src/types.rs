@@ -775,6 +775,43 @@ pub struct Source {
 pub struct SourcesList {
     #[serde(default)]
     pub sources: Vec<Source>,
+    /// Entries agents proposed, waiting for the person (0.22).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<Proposal>,
+}
+
+/// An entry an agent proposed: its fields (no secret), and the agent, as it named itself.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Proposal {
+    pub id: String,
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, SourceValue>,
+    #[serde(default)]
+    pub by: String,
+}
+
+/// `sources/propose` (0.22): an entry an agent proposes; the person takes it or not.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceProposeParams {
+    pub view: String,
+    pub fields: std::collections::BTreeMap<String, SourceValue>,
+    pub by: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceProposed {
+    pub id: String,
+}
+
+/// `sources/decline` (0.22): the person did not take the proposal `id`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceDeclineParams {
+    pub view: String,
+    pub id: String,
 }
 
 /// `sources/add`: an entry the person gave, its secret fields already kept by UnifyTerm.
@@ -783,6 +820,9 @@ pub struct SourcesList {
 pub struct SourceAddParams {
     pub view: String,
     pub fields: std::collections::BTreeMap<String, SourceValue>,
+    /// The proposal it takes, if it does: the plugin drops it once the entry is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]

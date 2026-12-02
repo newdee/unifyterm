@@ -12,7 +12,7 @@ use unifyterm_config::{Config, File, Plugin};
 use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
-use unifyterm_plugin::manifest::{Agents, Component, FieldKind, Input, Manifest, Place, Scope, ViewKind};
+use unifyterm_plugin::manifest::{Agents, Component, FieldKind, Input, Manifest, Place, Scope, ViewAgents, ViewKind};
 use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
@@ -126,6 +126,33 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
     text
 }
 
+/// The tools agents get through `ut mcp`, as `ut plugin check` prints them: those UnifyTerm makes
+/// from the views, then the plugin's own, each with whether agents are given it.
+fn tools_lines(name: &str, m: &Manifest) -> String {
+    let mut text = String::from("\ntools for agents (ut mcp)\n");
+    let made = unifyterm_plugin::made::list(name, m);
+    for made in &made {
+        let shown = made["name"].as_str().unwrap_or_default();
+        let _ = writeln!(text, "  {shown:<24} made by UnifyTerm from the views");
+    }
+    let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
+    for tool in &m.tools {
+        let shown = format!("{name}_{}", tool.name);
+        if given.iter().any(|kept| kept.name == tool.name) {
+            let kind = if tool.read_only { "read only" } else { "draft" };
+            let _ = writeln!(text, "  {shown:<24} {}  {kind}", tool.title);
+        } else if tool.sends {
+            let _ = writeln!(text, "  {shown:<24} {}  sends: given to agents only with agents = \"send\"", tool.title);
+        } else {
+            let _ = writeln!(text, "  {shown:<24} not given to agents: it neither only reads nor only drafts");
+        }
+    }
+    if m.tools.is_empty() && made.is_empty() {
+        text.push_str("  (none)\n");
+    }
+    text
+}
+
 /// What a look says, as `ut plugin check` prints it.
 pub(crate) fn describe(name: &str, looked: &Looked) -> String {
     let m = &looked.manifest;
@@ -163,7 +190,9 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
         let side = if view.listed() { side } else { "  opened from a row" };
         let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
-        let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}", view.id, view.title);
+        let read = if view.agents == ViewAgents::Read { "  agents may read" } else { "" };
+        let propose = if view.proposals() { "  agents may propose" } else { "" };
+        let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}{read}{propose}", view.id, view.title);
         text.push_str(&view_more(view));
     }
     text.push_str("\nactions\n");
@@ -196,22 +225,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             let _ = writeln!(text, "  {clash}");
         }
     }
-    text.push_str("\ntools for agents (ut mcp)\n");
-    let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
-    for tool in &m.tools {
-        let shown = format!("{name}_{}", tool.name);
-        if given.iter().any(|kept| kept.name == tool.name) {
-            let kind = if tool.read_only { "read only" } else { "draft" };
-            let _ = writeln!(text, "  {shown:<24} {}  {kind}", tool.title);
-        } else if tool.sends {
-            let _ = writeln!(text, "  {shown:<24} {}  sends: given to agents only with agents = \"send\"", tool.title);
-        } else {
-            let _ = writeln!(text, "  {shown:<24} not given to agents: it neither only reads nor only drafts");
-        }
-    }
-    if m.tools.is_empty() {
-        text.push_str("  (none)\n");
-    }
+    text.push_str(&tools_lines(name, m));
     if !looked.left_out.is_empty() {
         text.push_str("\nleft out\n");
         for line in &looked.left_out {
@@ -938,6 +952,27 @@ mod tests {
         m.actions.remove(0);
         let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
         assert!(!text.contains("takes first"), "no key taken: nothing said: {text}");
+    }
+
+    #[test]
+    fn check_says_what_agents_may_do_with_each_view_and_lists_the_made_tools() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "chats", "kind": "inbox", "title": "Chats", "agents": "read"},
+            {"id": "feeds", "kind": "sources", "title": "Feeds", "components": [{"type": "sources",
+             "fields": [{"id": "url", "label": "Address", "kind": "text"}], "proposals": true}]},
+        ]))
+        .expect("views");
+        m.tools.clear();
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        for line in [
+            "  chats        inbox  \"Chats\"  agents may read\n",
+            "  feeds        sources \"Feeds\"  agents may propose\n",
+            "\ntools for agents (ut mcp)\n  fake_read                made by UnifyTerm from the views\n  fake_propose             made by UnifyTerm from the views\n",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        assert!(!text.contains("(none)"), "made tools are tools: {text}");
     }
 
     #[test]

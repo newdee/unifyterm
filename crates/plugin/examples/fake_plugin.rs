@@ -8,7 +8,8 @@
 //! sources view, 0.21) are the person's own entries: one from the settings, one added before whose
 //! token is under a name of its own (`url:old`, as ics keeps its calendars), and those added here;
 //! an address that is not https, or that says "refuse", is refused ("refuse-tell" names the
-//! secret its token was given under).
+//! secret its token was given under). Agents may read Chats, the calendar and the feeds, and
+//! propose feeds (0.22): proposals are kept in its folder, as a real plugin would keep them.
 //! It can be told to go wrong, to see how UnifyTerm takes it:
 //!
 //!   `fake_plugin [OPTION...]`, each of these:
@@ -141,15 +142,15 @@ fn manifest(asked: &Asked) -> Value {
         "protocol": asked.protocol.unwrap_or(u64::from(unifyterm_plugin::PROTOCOL)),
         "name": "fake", "title": "Fake chats", "version": "0.1.0", "icon": "F", "accent": "cyan",
         "views": [{"id": "chats", "kind": "inbox", "title": "Chats", "filters": ["All", "Unread"], "initials": true,
-                   "place": "side", "keys": ["ctrl-alt-f"]},
+                   "place": "side", "keys": ["ctrl-alt-f"], "agents": "read"},
                   {"id": "mentions", "kind": "inbox", "title": "@"},
                   {"id": "calendar", "kind": "agenda", "title": "Calendar", "filters": ["All", "Work", "Personal"],
-                   "keys": ["ctrl-alt-c"]},
-                  {"id": "feeds", "kind": "sources", "title": "Feeds", "components": [{"type": "sources",
+                   "keys": ["ctrl-alt-c"], "agents": "read"},
+                  {"id": "feeds", "kind": "sources", "title": "Feeds", "agents": "read", "components": [{"type": "sources",
                    "fields": [{"id": "url", "label": "Address", "kind": "text", "required": true},
                               {"id": "name", "label": "Name", "kind": "text"},
                               {"id": "token", "label": "Token", "kind": "secret"}],
-                   "editable": ["name", "token"]}]}],
+                   "editable": ["name", "token"], "proposals": true}]}],
         "actions": actions,
         "tools": [{"name": "chats", "title": "Recent chats", "readOnly": true,
                    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
@@ -185,6 +186,26 @@ fn shown_as(manifest: &mut Value) {
 /// The feeds: one from the settings, one added before (its token under a name of its own), and
 /// those added here.
 static FEEDS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+/// The feeds agents proposed, waiting for the person: kept in its folder, as a real plugin keeps
+/// them, so that the window's process sees what the agent's proposed (none without a folder).
+fn proposed_in(folder: &str) -> Vec<Value> {
+    if folder.is_empty() {
+        return Vec::new();
+    }
+    std::fs::read_to_string(std::path::Path::new(folder).join("proposals.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn keep_proposed(folder: &str, proposed: &[Value]) -> Result<(), (i64, String)> {
+    if folder.is_empty() {
+        return Err((1, "no folder was given to keep proposals in".into()));
+    }
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(std::path::Path::new(folder).join("proposals.json"), json!(proposed).to_string()))
+        .map_err(|error| (1, error.to_string()))
+}
 
 fn feeds() -> std::sync::MutexGuard<'static, Vec<Value>> {
     let mut feeds = FEEDS.lock().expect("lock poisoned");
@@ -198,12 +219,32 @@ fn feeds() -> std::sync::MutexGuard<'static, Vec<Value>> {
 }
 
 /// `sources/*` for the feeds.
-fn sources(method: &str, params: &Value) -> Result<Value, (i64, String)> {
+fn sources(method: &str, params: &Value, folder: &str) -> Result<Value, (i64, String)> {
     let mut feeds = feeds();
     let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
     let at = feeds.iter().position(|feed| feed["id"] == id);
     match method {
-        "sources/list" => Ok(json!({"sources": *feeds})),
+        "sources/list" => Ok(json!({"sources": *feeds, "proposals": proposed_in(folder)})),
+        "sources/propose" => {
+            if params.pointer("/fields/url").and_then(Value::as_str).is_none_or(str::is_empty) {
+                return Err((1, "a feed needs its address".into()));
+            }
+            let mut proposed = proposed_in(folder);
+            let id = format!("p{}", proposed.len() + 1);
+            proposed.push(json!({"id": id, "fields": params["fields"], "by": params["by"]}));
+            keep_proposed(folder, &proposed)?;
+            Ok(json!({"id": id}))
+        }
+        "sources/decline" => {
+            let mut proposed = proposed_in(folder);
+            let before = proposed.len();
+            proposed.retain(|one| one["id"] != id);
+            if proposed.len() == before {
+                return Err((wire::INVALID_PARAMS, format!("no proposal {id:?}")));
+            }
+            keep_proposed(folder, &proposed)?;
+            Ok(json!({"note": "declined"}))
+        }
         "sources/add" => {
             let url = params.pointer("/fields/url").and_then(Value::as_str).unwrap_or_default();
             // "refuse-tell" says the name its token was given under, for a test to see it gone.
@@ -216,6 +257,11 @@ fn sources(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             }
             let id = format!("h{}", feeds.len());
             feeds.push(json!({"id": id, "fields": params["fields"], "from": "here", "state": {"text": "new", "tone": "waiting"}}));
+            if let Some(taken) = params.get("proposal").and_then(Value::as_str) {
+                let mut proposed = proposed_in(folder);
+                proposed.retain(|one| one["id"] != taken);
+                keep_proposed(folder, &proposed)?;
+            }
             Ok(json!({"id": id, "note": "added"}))
         }
         "sources/update" => {
@@ -228,11 +274,12 @@ fn sources(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             }
             Ok(json!({"note": "changed"}))
         }
-        _ => {
+        "sources/remove" => {
             let at = at.ok_or_else(|| (wire::INVALID_PARAMS, format!("no feed {id:?}")))?;
             feeds.remove(at);
             Ok(json!({"note": "removed"}))
         }
+        other => Err((wire::METHOD_NOT_FOUND, format!("no method {other}"))),
     }
 }
 
@@ -427,7 +474,10 @@ fn answer(
         }
         "action/run" => run(params, out, lines),
         "events/list" => Ok(events(params)),
-        "sources/list" | "sources/add" | "sources/update" | "sources/remove" => sources(method, params),
+        method if method.starts_with("sources/") => {
+            let folder = data_dir.lock().expect("lock poisoned").clone();
+            sources(method, params, &folder)
+        }
         "people/suggest" => {
             let query = params.get("query").and_then(Value::as_str).unwrap_or_default().to_lowercase();
             let people: Vec<Value> = [

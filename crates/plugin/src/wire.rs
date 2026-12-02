@@ -12,8 +12,9 @@ use crate::types::{
     ActionDone, ActionRunParams, Badge, ChartPoints, EventsList, EventsListParams, FileGetParams, FileGot,
     InitializeParams, ItemsList, ItemsListParams, Log, LogCloseParams, LogEnded, LogLines, LogOpenParams, LogOpened,
     Notify, PeopleSuggestParams, PeopleSuggested, RowDetails, RowGetParams, RowsList, SeriesList, SeriesListParams,
-    SourceAddParams, SourceAdded, SourceDone, SourceRemoveParams, SourceUpdateParams, SourcesList, SourcesListParams,
-    Status, Thread, ThreadGetParams, ToolCallParams, ToolDone, ViewChanged,
+    SourceAddParams, SourceAdded, SourceDeclineParams, SourceDone, SourceProposeParams, SourceProposed,
+    SourceRemoveParams, SourceUpdateParams, SourcesList, SourcesListParams, Status, Thread, ThreadGetParams,
+    ToolCallParams, ToolDone, ViewChanged,
 };
 
 /// The longest line read: a plugin that sends more is not believed (and memory not spent on it).
@@ -132,6 +133,24 @@ pub struct UpdateSource;
 impl Call for UpdateSource {
     const METHOD: &'static str = "sources/update";
     type Params = SourceUpdateParams;
+    type Answer = SourceDone;
+}
+
+/// An entry an agent proposes (0.22).
+#[derive(Debug)]
+pub struct ProposeSource;
+impl Call for ProposeSource {
+    const METHOD: &'static str = "sources/propose";
+    type Params = SourceProposeParams;
+    type Answer = SourceProposed;
+}
+
+/// A proposal the person did not take.
+#[derive(Debug)]
+pub struct DeclineSource;
+impl Call for DeclineSource {
+    const METHOD: &'static str = "sources/decline";
+    type Params = SourceDeclineParams;
     type Answer = SourceDone;
 }
 

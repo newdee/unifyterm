@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use unifyterm_plugin::entries::Entered;
 use unifyterm_plugin::manifest::{Column, ColumnKind, Field, FieldKind, Form};
-use unifyterm_plugin::types::{FormValue, Row, RowsList, Source, SourceFrom, SourceValue, Tone};
+use unifyterm_plugin::types::{FormValue, Proposal, Row, RowsList, Source, SourceFrom, SourceValue, Tone};
 
 use super::table::Move;
 use crate::inbox::keys::Key;
@@ -34,6 +34,16 @@ pub(crate) struct Entry {
     pub(crate) view: String,
     pub(crate) source: Option<Source>,
     pub(crate) asked: u64,
+    /// The agent's proposal a new entry takes.
+    pub(crate) proposal: Option<String>,
+}
+
+/// A proposal's row id: apart from every entry's (a plugin's ids have no control character).
+const PROPOSAL_ROW: &str = "\u{1f}proposal:";
+
+/// The proposal a row is, when it is one.
+pub(crate) fn proposal_of(row: &str) -> Option<&str> {
+    row.strip_prefix(PROPOSAL_ROW)
 }
 
 /// What a key on the entries asks for, when it is one of theirs.
@@ -43,6 +53,9 @@ pub(crate) enum Asked {
     Add,
     Change,
     Remove,
+    /// An agent's proposal taken (its form opened), or declined.
+    Take,
+    Decline,
 }
 
 /// What a key asks of the entries; none: another's (a search, the plugin's actions, leaving).
@@ -61,6 +74,8 @@ pub(crate) fn asked_of(key: &Key) -> Option<Asked> {
         (_, Some('a')) => Asked::Add,
         (_, Some('e')) => Asked::Change,
         (_, Some('x')) => Asked::Remove,
+        (_, Some('y')) => Asked::Take,
+        (_, Some('n')) => Asked::Decline,
         _ => return None,
     })
 }
@@ -83,22 +98,34 @@ pub(crate) fn columns(fields: &[Field]) -> Vec<Column> {
     columns
 }
 
-/// The entries as the table's rows: a secret field as dots (its name is never shown).
-pub(crate) fn rows(sources: &[Source], fields: &[Field]) -> RowsList {
+/// A field's cells: a secret as dots (its name is never shown).
+fn field_cells(values: &BTreeMap<String, SourceValue>, fields: &[Field]) -> BTreeMap<String, Value> {
+    fields
+        .iter()
+        .filter_map(|field| {
+            let shown = match values.get(&field.id)? {
+                SourceValue::Secret { .. } => DOTS.to_owned(),
+                SourceValue::Text(_) if field.kind == FieldKind::Secret => DOTS.to_owned(),
+                SourceValue::Text(text) => text.clone(),
+            };
+            Some((format!("{FIELD}{}", field.id), json!(shown)))
+        })
+        .collect()
+}
+
+/// The entries as the table's rows, then the agents' proposals, waiting.
+pub(crate) fn rows(sources: &[Source], proposals: &[Proposal], fields: &[Field]) -> RowsList {
+    let waiting = proposals.iter().map(|proposal| {
+        let mut cells = field_cells(&proposal.fields, fields);
+        let by = if proposal.by.trim().is_empty() { "an agent" } else { proposal.by.trim() };
+        cells.insert(FROM.to_owned(), json!(format!("proposed by {by}")));
+        cells.insert(STATE.to_owned(), json!({"text": "proposed", "color": "yellow"}));
+        Row { id: format!("{PROPOSAL_ROW}{}", proposal.id), cells, tone: None }
+    });
     let rows = sources
         .iter()
         .map(|source| {
-            let mut cells: BTreeMap<String, Value> = fields
-                .iter()
-                .filter_map(|field| {
-                    let shown = match source.fields.get(&field.id)? {
-                        SourceValue::Secret { .. } => DOTS.to_owned(),
-                        SourceValue::Text(_) if field.kind == FieldKind::Secret => DOTS.to_owned(),
-                        SourceValue::Text(text) => text.clone(),
-                    };
-                    Some((format!("{FIELD}{}", field.id), json!(shown)))
-                })
-                .collect();
+            let mut cells = field_cells(&source.fields, fields);
             let from = if read_only(source) { "settings" } else { "here" };
             cells.insert(FROM.to_owned(), json!(from));
             if let Some(state) = &source.state {
@@ -117,6 +144,7 @@ pub(crate) fn rows(sources: &[Source], fields: &[Field]) -> RowsList {
             }
             Row { id: source.id.clone(), cells, tone: None }
         })
+        .chain(waiting)
         .collect();
     RowsList { rows, next: None }
 }
@@ -137,6 +165,24 @@ pub(crate) fn secrets_of(source: &Source) -> Vec<String> {
             SourceValue::Text(_) => None,
         })
         .collect()
+}
+
+/// The form that takes an agent's proposal: the add form, holding what it proposed (a secret is the
+/// person's to give).
+pub(crate) fn take_form(fields: &[Field], proposal: &Proposal, view: &str) -> Form {
+    let mut form = add_form(fields, view);
+    form.title = format!(
+        "Add to {view}: proposed by {}",
+        if proposal.by.trim().is_empty() { "an agent" } else { proposal.by.trim() }
+    );
+    for field in &mut form.fields {
+        if let (Some(SourceValue::Text(text)), false) =
+            (proposal.fields.get(&field.id), field.kind == FieldKind::Secret)
+        {
+            field.value = Some(FormValue::Text(text.clone()));
+        }
+    }
+    form
 }
 
 /// The form that adds an entry: every field, as the plugin gave them.
@@ -231,6 +277,8 @@ mod tests {
         assert_eq!(asked_of(&typed('a')), Some(Asked::Add));
         assert_eq!(asked_of(&typed('e')), Some(Asked::Change));
         assert_eq!(asked_of(&typed('x')), Some(Asked::Remove));
+        assert_eq!(asked_of(&typed('y')), Some(Asked::Take));
+        assert_eq!(asked_of(&typed('n')), Some(Asked::Decline));
         for c in ['s', 'S', ' ', 'r', 'f', '/'] {
             assert_eq!(asked_of(&typed(c)), None, "{c:?} is not the entries' own");
         }
@@ -240,7 +288,7 @@ mod tests {
     fn an_entry_is_a_row_its_secret_as_dots_and_where_it_comes_from() {
         let mut here = source(SourceFrom::Here, Some("url:old"));
         here.state = Some(unifyterm_plugin::types::Status { text: "read".into(), tone: Tone::Fine });
-        let rows = rows(&[here, source(SourceFrom::Settings, None), source(SourceFrom::Unknown, None)], &fields());
+        let rows = rows(&[here, source(SourceFrom::Settings, None), source(SourceFrom::Unknown, None)], &[], &fields());
         let columns: Vec<String> = columns(&fields()).into_iter().map(|column| column.id).collect();
         assert_eq!(columns, ["field:url", "field:name", "field:token", "from", "state", "read", "count"]);
         let cells = &rows.rows[0].cells;
@@ -289,5 +337,24 @@ mod tests {
         let new = entered(&fields(), &values, None);
         assert_eq!(new.keys().collect::<Vec<_>>(), ["url"]);
         assert_eq!(secrets_of(&had), ["url:old"]);
+    }
+
+    #[test]
+    fn an_agent_s_proposal_waits_after_the_entries_and_its_form_holds_what_it_proposed() {
+        let proposal = Proposal {
+            id: "p1".into(),
+            fields: BTreeMap::from([("url".into(), SourceValue::Text("https://b.example".into()))]),
+            by: "helper".into(),
+        };
+        let rows = rows(&[source(SourceFrom::Here, None)], std::slice::from_ref(&proposal), &fields());
+        let last = rows.rows.last().expect("a row");
+        assert_eq!((rows.rows.len(), proposal_of(&last.id)), (2, Some("p1")), "after the entries, by its id");
+        assert_eq!(proposal_of(&rows.rows[0].id), None, "an entry is no proposal");
+        assert_eq!(last.cells["from"], json!("proposed by helper"));
+        assert_eq!(last.cells["state"], json!({"text": "proposed", "color": "yellow"}));
+        let form = take_form(&fields(), &proposal, "Feeds");
+        assert_eq!(form.fields[0].value, Some(FormValue::Text("https://b.example".into())));
+        assert_eq!((form.fields[2].value.clone(), form.fields[2].required), (None, true), "the secret is the person's");
+        assert!(form.title.ends_with("proposed by helper"), "{}", form.title);
     }
 }

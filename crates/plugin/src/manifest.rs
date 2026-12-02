@@ -84,6 +84,27 @@ pub struct View {
     /// a row by an action's `open`, for a view of one item (a container's log, its CPU).
     #[serde(default)]
     pub opened: Opened,
+    /// What agents may do with it (0.22): read it through the made `<plugin>_read`, or nothing.
+    #[serde(default, skip_serializing_if = "ViewAgents::is_none")]
+    pub agents: ViewAgents,
+}
+
+/// Whether agents may read a view. A word this version does not know is nothing, and said.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewAgents {
+    #[default]
+    None,
+    Read,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ViewAgents {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 impl View {
@@ -100,11 +121,17 @@ impl View {
         (!self.components.is_empty()).then(|| self.components.contains(&Component::Composer))
     }
 
+    /// Whether agents may propose its entries (a sources view that says so).
+    #[must_use]
+    pub fn proposals(&self) -> bool {
+        self.components.iter().any(|component| matches!(component, Component::Sources { proposals: true, .. }))
+    }
+
     /// The fields of its sources and those that may be changed, when it is a sources view.
     #[must_use]
     pub fn sources(&self) -> Option<(&[Field], &[String])> {
         self.components.iter().find_map(|component| match component {
-            Component::Sources { fields, editable } => Some((fields.as_slice(), editable.as_slice())),
+            Component::Sources { fields, editable, .. } => Some((fields.as_slice(), editable.as_slice())),
             _ => None,
         })
     }
@@ -129,6 +156,9 @@ pub enum Component {
         /// The fields that may be changed; none: an entry is removed and added again.
         #[serde(default)]
         editable: Vec<String>,
+        /// Agents may propose entries, which the person takes or not (0.22).
+        #[serde(default)]
+        proposals: bool,
     },
     #[serde(other)]
     Unknown,
@@ -540,9 +570,19 @@ impl Manifest {
                 }
             }
         }
+        // The made tools' names are UnifyTerm's where it makes them.
+        let mut made: Vec<&str> = Vec::new();
+        if self.views.iter().any(|view| view.agents == ViewAgents::Read) {
+            made.push(READ_TOOL);
+        }
+        if self.views.iter().any(View::proposals) {
+            made.push(PROPOSE_TOOL);
+        }
         let mut tools: Vec<Tool> = Vec::new();
         for tool in std::mem::take(&mut self.tools) {
-            if !is_tool_name(&tool.name) {
+            if made.contains(&tool.name.as_str()) {
+                said.push(format!("tool {:?}: UnifyTerm makes the tool of that name for this plugin", tool.name));
+            } else if !is_tool_name(&tool.name) {
                 said.push(format!(
                     "tool {:?}: its name is not small letters, digits and _, at most {TOOL_NAME_MOST}",
                     tool.name
@@ -563,6 +603,11 @@ impl Manifest {
         self.tools.iter().filter(move |tool| tool.given(allowed))
     }
 }
+
+/// The tool UnifyTerm makes for agents to read the views that let them (`<plugin>_read`).
+pub const READ_TOOL: &str = "read";
+/// The tool UnifyTerm makes for agents to propose entries (`<plugin>_propose`).
+pub const PROPOSE_TOOL: &str = "propose";
 
 /// Why an action is left out, if it is: the rules each action keeps to.
 fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String> {
@@ -628,6 +673,17 @@ fn mend_view(view: &mut View, said: &mut Vec<String>) {
             said.push(format!("view {:?}: it is opened from a row; it is not shown at the side", view.id));
             view.place = Place::Main;
         }
+    }
+    match (view.agents, view.kind) {
+        (ViewAgents::Unknown, _) => {
+            said.push(format!("view {:?}: agents is not read; agents do not read it", view.id));
+            view.agents = ViewAgents::None;
+        }
+        (ViewAgents::Read, ViewKind::Log | ViewKind::Chart) => {
+            said.push(format!("view {:?}: agents read no log or chart in this UnifyTerm", view.id));
+            view.agents = ViewAgents::None;
+        }
+        _ => {}
     }
     // The person's entries are changed in the whole view; the narrow column has no forms.
     if view.kind == ViewKind::Sources && view.place == Place::Side {
@@ -742,7 +798,7 @@ fn take_components(view: &mut View, said: &mut Vec<String>) {
     }
     let id = view.id.clone();
     for component in &mut view.components {
-        if let Component::Sources { fields, editable } = component {
+        if let Component::Sources { fields, editable, .. } = component {
             editable.retain(|name| {
                 let known = fields.iter().any(|field| field.id == *name);
                 if !known {
@@ -1196,5 +1252,43 @@ mod tests {
         json["views"] =
             serde_json::json!([{"id": "read", "title": "Read", "components": [{"type": "list"}, {"type": "detail"}]}]);
         assert_eq!(checked(json).expect("used").1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn agents_read_the_views_that_say_so_and_the_made_tools_names_are_unifyterm_s() {
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "chats", "kind": "inbox", "title": "Chats", "agents": "read"},
+            {"id": "out", "kind": "log", "title": "Out", "agents": "read"},
+            {"id": "odd", "kind": "inbox", "title": "Odd", "agents": "write"},
+            {"id": "feeds", "kind": "sources", "title": "Feeds", "components": [{"type": "sources",
+             "fields": [{"id": "url", "label": "Address", "kind": "text"}], "proposals": true}]},
+            {"id": "cals", "kind": "sources", "title": "Calendars", "components": [{"type": "sources",
+             "fields": [{"id": "url", "label": "Address", "kind": "text"}]}]}
+        ]);
+        json["tools"] = serde_json::json!([
+            {"name": "read", "title": "Read", "readOnly": true},
+            {"name": "propose", "title": "Propose", "draft": true},
+            {"name": "chats", "title": "Chats", "readOnly": true}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        let agents: Vec<ViewAgents> = manifest.views.iter().map(|view| view.agents).collect();
+        assert_eq!(agents, [ViewAgents::Read, ViewAgents::None, ViewAgents::None, ViewAgents::None, ViewAgents::None]);
+        let proposals: Vec<bool> = manifest.views.iter().map(View::proposals).collect();
+        assert_eq!(proposals, [false, false, false, true, false]);
+        assert_eq!(manifest.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["chats"]);
+        for line in [
+            "agents read no log",
+            "agents is not read",
+            "tool \"read\": UnifyTerm makes",
+            "tool \"propose\": UnifyTerm makes",
+        ] {
+            assert!(said.iter().any(|said| said.contains(line)), "{line}: {said:?}");
+        }
+        assert_eq!(said.len(), 4, "{said:?}");
+        // No view lets agents read, none takes proposals: a tool of either name is the plugin's own.
+        let mut json = feishu();
+        json["tools"] = serde_json::json!([{"name": "read", "title": "Read", "readOnly": true}]);
+        assert_eq!(checked(json).expect("used").0.tools.len(), 1);
     }
 }

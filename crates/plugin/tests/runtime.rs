@@ -283,6 +283,7 @@ fn edit(id: Option<&str>, fields: &[(&str, Entered)]) -> Ask {
         view: "feeds".into(),
         id: id.map(str::to_owned),
         fields: fields.iter().map(|(name, entered)| ((*name).to_owned(), entered.clone())).collect(),
+        proposal: None,
     })
 }
 
@@ -346,5 +347,52 @@ fn an_entry_s_secret_is_kept_before_it_is_added_and_goes_when_it_is_refused_or_r
         assert_eq!(plugin.secret(&secret), None, "{secret} went");
     }
     assert_eq!(feeds(&plugin).iter().map(|source| source.id.as_str()).collect::<Vec<_>>(), ["s1"]);
+    let _ = plugin.stop();
+}
+
+#[test]
+fn an_agent_s_proposal_shows_in_the_window_s_run_and_is_taken_or_declined_there() {
+    let plugin = running(fake(&[]));
+    plugin.until(|events| ups(events) == 1);
+    // The agent's plugin is another process, with the same folder.
+    let agent = unifyterm_plugin::tools::Plugin {
+        name: "fake".into(),
+        command: fake(&[]),
+        params: hello(plugin.data.path().to_owned()),
+        host: host(plugin.data.path()),
+        agents: unifyterm_plugin::manifest::Agents::Draft,
+        most: 20,
+    };
+    let mut tools = unifyterm_plugin::tools::Toolbox::start(vec![agent], None);
+    tools.agent_is("helper");
+    for url in ["https://p1.example/feed", "https://p2.example/feed"] {
+        let proposed = tools.call("fake_propose", &serde_json::json!({"view": "feeds", "fields": {"url": url}}));
+        assert_eq!(proposed.expect("made")["isError"], false);
+    }
+    tools.shutdown();
+    let proposals = |plugin: &Running| match plugin.ask(Ask::Sources(SourcesListParams { view: "feeds".into() })) {
+        Ok(Answer::Sources(list)) => list.proposals.into_iter().map(|one| (one.id, one.by)).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(proposals(&plugin), [("p1".to_owned(), "helper".to_owned()), ("p2".to_owned(), "helper".to_owned())]);
+
+    // Taken: added with the proposal named, which goes.
+    let mut take = edit(None, &[("url", Entered::Text("https://p1.example/feed".into()))]);
+    if let Ask::SourceSave(edit) = &mut take {
+        edit.proposal = Some("p1".into());
+    }
+    assert!(matches!(plugin.ask(take), Ok(Answer::SourceSaved(Saved::Added(_)))));
+    assert_eq!(proposals(&plugin), [("p2".to_owned(), "helper".to_owned())]);
+    assert!(
+        feeds(&plugin)
+            .iter()
+            .any(|source| source.fields.get("url") == Some(&SourceValue::Text("https://p1.example/feed".into())))
+    );
+    // Declined: it goes, and one declined twice is the plugin's error.
+    let decline =
+        || Ask::SourceDecline(unifyterm_plugin::types::SourceDeclineParams { view: "feeds".into(), id: "p2".into() });
+    assert!(matches!(plugin.ask(decline()), Ok(Answer::SourceDeclined(_))));
+    assert!(proposals(&plugin).is_empty());
+    assert!(plugin.ask(decline()).is_err());
     let _ = plugin.stop();
 }

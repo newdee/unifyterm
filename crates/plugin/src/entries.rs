@@ -36,6 +36,8 @@ pub struct Edit {
     pub view: String,
     pub id: Option<String>,
     pub fields: BTreeMap<String, Entered>,
+    /// An agent's proposal the new entry takes (0.22).
+    pub proposal: Option<String>,
 }
 
 /// What came of an entry saved.
@@ -81,9 +83,9 @@ pub(crate) fn save(client: &mut Client, host: &Host, edit: Edit, within: Duratio
         }
     };
     let asked = match edit.id {
-        None => {
-            client.call_waiting::<AddSource>(&SourceAddParams { view: edit.view, fields }, within).map(Saved::Added)
-        }
+        None => client
+            .call_waiting::<AddSource>(&SourceAddParams { view: edit.view, fields, proposal: edit.proposal }, within)
+            .map(Saved::Added),
         Some(id) => client
             .call_waiting::<UpdateSource>(&SourceUpdateParams { view: edit.view, id, fields }, within)
             .map(Saved::Changed),

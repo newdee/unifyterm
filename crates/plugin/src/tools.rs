@@ -3,7 +3,8 @@
 //! listed as `<plugin>_<tool>`, its calls passed on as `tool/call`. A tool that sends is listed and
 //! passed on only where the person lets agents send through that plugin (`agents = "send"`): each
 //! send then counted against the hour's most and written down ([`crate::sent`]). What a tool gives
-//! back is other people's words, and comes with a note saying so.
+//! back is other people's words, and comes with a note saying so. The tools UnifyTerm makes from the
+//! views (reading them, proposing entries) are listed beside them ([`crate::made`]).
 
 use serde_json::{Value, json};
 
@@ -99,7 +100,9 @@ impl Toolbox {
             .iter()
             .filter_map(|(plugin, client)| Some((plugin, client.as_ref()?)))
             .flat_map(|(plugin, client)| {
-                client.manifest.agents_tools(plugin.agents).map(move |tool| listed(&plugin.name, tool))
+                let own = client.manifest.agents_tools(plugin.agents).map(move |tool| listed(&plugin.name, tool));
+                // The tools UnifyTerm makes from its views: reading and proposing, never sending.
+                own.chain(crate::made::list(&plugin.name, &client.manifest))
             })
             .collect()
     }
@@ -118,6 +121,9 @@ impl Toolbox {
             let why = self.said.last().map_or("", String::as_str);
             return Some(failure(&format!("the plugin {prefix} does not start: {why}")));
         };
+        if crate::made::is_made(&client.manifest, tool) {
+            return Some(crate::made::call(client, tool, arguments, &self.by));
+        }
         // Only a tool the person gives agents is passed on, whatever the agent names.
         let Some(given) = client.manifest.agents_tools(agents).find(|given| given.name == tool).cloned() else {
             return Some(failure(&format!("{prefix} gives agents no tool {tool}")));

@@ -14,12 +14,12 @@ use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
     ItemsListParams, LogCloseParams, LogOpenParams, LogOpened, PeopleSuggestParams, PeopleSuggested, RowDetails,
-    RowGetParams, RowsList, SeriesList, SeriesListParams, SourceDone, SourcesList, SourcesListParams, Thread,
-    ThreadGetParams,
+    RowGetParams, RowsList, SeriesList, SeriesListParams, SourceDeclineParams, SourceDone, SourcesList,
+    SourcesListParams, Thread, ThreadGetParams,
 };
 use crate::wire::{
-    CloseLog, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, ListSeries, ListSources, Notice, OpenLog,
-    RunAction, SuggestPeople,
+    CloseLog, DeclineSource, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, ListSeries, ListSources,
+    Notice, OpenLog, RunAction, SuggestPeople,
 };
 
 /// The first wait after a plugin ends, and the longest.
@@ -131,6 +131,8 @@ pub enum Ask {
         id: String,
         secrets: Vec<String>,
     },
+    /// An agent's proposal the person did not take (0.22).
+    SourceDecline(SourceDeclineParams),
 }
 
 /// The plugin's answer to an [`Ask`] of the same kind.
@@ -150,6 +152,7 @@ pub enum Answer {
     Sources(SourcesList),
     SourceSaved(crate::entries::Saved),
     SourceRemoved(SourceDone),
+    SourceDeclined(SourceDone),
 }
 
 /// An [`Ask`], and where its answer goes: the answer, or why there is none.
@@ -257,6 +260,7 @@ fn ask(client: &mut Client, host: &Host, ask: Ask, within: Duration) -> anyhow::
         }
         Ask::Sources(params) => Answer::Sources(client.call_waiting::<ListSources>(&params, within)?),
         Ask::SourceSave(edit) => Answer::SourceSaved(crate::entries::save(client, host, edit, within)?),
+        Ask::SourceDecline(params) => Answer::SourceDeclined(client.call_waiting::<DeclineSource>(&params, within)?),
         Ask::SourceRemove { view, id, secrets } => {
             Answer::SourceRemoved(crate::entries::remove(client, host, (view, id), &secrets, within)?)
         }

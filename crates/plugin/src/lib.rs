@@ -14,6 +14,7 @@ pub mod entries;
 pub mod hook;
 pub mod host;
 pub mod keys;
+pub mod made;
 pub mod manifest;
 pub mod runtime;
 pub mod sent;
