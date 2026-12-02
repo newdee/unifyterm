@@ -60,6 +60,16 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// An error as the person or an agent is told it: a refusal as the plugin wrote it (a form shows it,
+/// an agent corrects itself by it), anything else as it is.
+#[must_use]
+pub fn as_written(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<Refused>() {
+        Ok(refused) => anyhow::anyhow!(refused.message),
+        Err(error) => error,
+    }
+}
+
 /// What came from the plugin's side, in the order it came.
 #[derive(Debug)]
 enum Event {

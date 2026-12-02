@@ -239,6 +239,11 @@ fn a_plugin_keeps_its_token_and_opens_the_browser_while_it_runs_an_action() {
     let plugin = running(fake(&[]));
     plugin.until(|events| ups(events) == 1);
     assert_eq!(note(plugin.ask(run("whoami"))), "not signed in");
+    assert_eq!(
+        plugin.ask(run("missing")).err().as_deref(),
+        Some("no action Some(\"missing\")"),
+        "a refusal as the plugin wrote it"
+    );
     assert_eq!(note(plugin.ask(run("login"))), "token kept: done; sign-in page: done", "asked while it was waited for");
     let seen = plugin.until(|events| events.iter().any(|event| matches!(event, Event::Open(_))));
     let opened: Vec<&Event> = seen.iter().filter(|event| matches!(event, Event::Open(_))).collect();

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
-use crate::client::{Client, Refused};
+use crate::client::Client;
 use crate::host::Host;
 use crate::types::{SourceAddParams, SourceAdded, SourceDone, SourceRemoveParams, SourceUpdateParams, SourceValue};
 use crate::wire::{AddSource, RemoveSource, UpdateSource};
@@ -93,11 +93,7 @@ pub(crate) fn save(client: &mut Client, host: &Host, edit: Edit, within: Duratio
     if asked.is_err() {
         undo.put_back(host);
     }
-    // Refused: the plugin's reason as it said it, for the form.
-    asked.map_err(|error| match error.downcast::<Refused>() {
-        Ok(refused) => anyhow!(refused.message),
-        Err(error) => error,
-    })
+    asked
 }
 
 /// The fields as the plugin gets them: a secret given a value is kept first, and named.

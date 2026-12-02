@@ -162,10 +162,12 @@ fn agents_read_the_views_that_let_them_and_propose_entries_without_secrets() {
         (json!({"view": "chats", "filter": "Starred"}), "no filter \"Starred\""),
         (json!({"view": "calendar", "item": "x"}), "list only"),
         (json!({}), "say which view"),
+        (json!({"view": "chats", "query": "refuse"}), "that search is not taken here"),
     ] {
         let answer = tools.call("chat_read", &asked).expect("made");
         assert_eq!(answer["isError"], true, "{asked}");
         assert!(text_of(&answer).contains(why), "{asked}: {}", text_of(&answer));
+        assert!(!text_of(&answer).contains("the plugin refused"), "as the plugin wrote it: {}", text_of(&answer));
     }
 
     // A proposal: no secret, no field the view has not; one that is right waits in the list.
@@ -175,7 +177,7 @@ fn agents_read_the_views_that_let_them_and_propose_entries_without_secrets() {
     let odd = tools.call("chat_propose", &json!({"view": "feeds", "fields": {"colour": "red"}})).expect("made");
     assert!(text_of(&odd).contains("no field \"colour\""), "{}", text_of(&odd));
     let refused = tools.call("chat_propose", &json!({"view": "feeds", "fields": {"name": "x"}})).expect("made");
-    assert!(text_of(&refused).contains("needs its address"), "the plugin's reason: {}", text_of(&refused));
+    assert_eq!(text_of(&refused), "a feed needs its address", "the plugin's reason as it wrote it");
     let proposed = tools
         .call("chat_propose", &json!({"view": "feeds", "fields": {"url": "https://b.example/feed", "name": "B"}}))
         .expect("made");

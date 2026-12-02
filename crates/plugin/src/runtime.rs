@@ -295,14 +295,16 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
                     let _ = request.reply.send(Ok(answer));
                 }
                 Err(error) => {
-                    let mut said = format!("{error:#}");
-                    if slow && error.downcast_ref::<NoAnswer>().is_some() {
+                    let stuck = error.downcast_ref::<NoAnswer>().is_some();
+                    // A refusal is shown as the plugin wrote it, for the person.
+                    let mut said = format!("{:#}", crate::client::as_written(error));
+                    if slow && stuck {
                         // It may have done it (sent the message) and not said so: the person looks first.
                         said.push_str(": it may have been done all the same; look before doing it again");
                     }
                     let _ = request.reply.send(Err(said.clone()));
                     // Stuck, or no longer reading: what it was asked waits in vain; it is ended.
-                    if error.downcast_ref::<NoAnswer>().is_some() {
+                    if stuck {
                         drop(client);
                         return Ran::Stuck(said);
                     }

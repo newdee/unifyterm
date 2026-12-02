@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
-use crate::client::Client;
+use crate::client::{Client, as_written};
 use crate::manifest::{Column, FieldKind, Manifest, PROPOSE_TOOL, READ_TOOL, View, ViewAgents, ViewKind};
 use crate::types::{
     EventsList, EventsListParams, ItemsList, ItemsListParams, Proposal, RowDetails, RowGetParams, RowsList, Source,
@@ -166,7 +166,8 @@ fn read(client: &mut Client, arguments: &Value) -> Result<String, String> {
         query: text_of(arguments, "query"),
         cursor: text_of(arguments, "cursor"),
     };
-    let failed = |error: anyhow::Error| format!("{error:#}");
+    // A refusal as the plugin wrote it: the agent corrects itself by it.
+    let failed = |error: anyhow::Error| format!("{:#}", as_written(error));
     let body = match (view.kind, item) {
         (ViewKind::Inbox, None) => items_text(&client.call::<ListItems>(&list).map_err(failed)?, limit),
         (ViewKind::Inbox, Some(id)) => {
@@ -217,7 +218,7 @@ fn propose(client: &mut Client, arguments: &Value, by: &str) -> Result<String, S
         taken.insert(id.clone(), SourceValue::Text(text));
     }
     let asked = SourceProposeParams { view: view.id.clone(), fields: taken, by: by.to_owned() };
-    let proposed = client.call::<ProposeSource>(&asked).map_err(|error| format!("{error:#}"))?;
+    let proposed = client.call::<ProposeSource>(&asked).map_err(|error| format!("{:#}", as_written(error)))?;
     Ok(format!(
         "proposed to {} as {}: it waits for the person, who adds it or not in UnifyTerm's window",
         view.id, proposed.id

@@ -435,6 +435,10 @@ fn answer(
             }
             Ok(manifest(asked))
         }
+        // A search it does not take: its reason, as a test sees it.
+        "items/list" if params.get("query").and_then(Value::as_str) == Some("refuse") => {
+            Err((1, "that search is not taken here".into()))
+        }
         "items/list" if params.get("view").and_then(Value::as_str) == Some("mentions") => Ok(json!({"items": [
             {"id": "m1", "title": "Mention", "subtitle": "@you the build is green", "time": OPS_SAID}
         ]})),
