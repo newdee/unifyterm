@@ -375,3 +375,65 @@ app_id = "cli_xxx"
 4. 协议版本号用整数 `protocol: 1`，不兼容的改动加 1。
 6. 插件源（用户 2026-11-30 提议，放第三期）：默认源是 `newdee/ut-plugins`，可以加别的源；读源仓库里的清单文件，不扫描目录（目录里是源码、要编译，扫描还要逐个调 GitHub API）。
 5. 排列和样式由 UnifyTerm 决定：视图里显示哪几块由插件声明的内容决定；样式只给语义（`icon`、`accent`、带颜色的标签、`initials`，颜色用主题的颜色名）；`side` 侧栏位置放第二期。
+
+## 十五、组件和 sources（0.21，和 ut-plugins 2026-12-02 定）
+
+ut-plugins 的设计见它仓库的 `docs/design-components.md`；用户同意，两边按 #70、#71 定了下面这些。协议版本仍是 1。
+
+### 15.1 视图的 `components`
+
+- 视图可以写 `components`：一串 `{type, ...}`，说这个视图由哪些部件组成。视图原有的字段照旧有效（`filters`、`initials`、`columns`、`details`、`refresh`、`keys`、`place`、`opened`），组件只说有哪些部件。
+- 0.21 认的组合（按顺序，只有这几种）：
+  | `components` | 画成 | 部位 |
+  |---|---|---|
+  | `list`, `detail` | 像 inbox：列表和会话 | 1 视图列表，2 列表，3 会话 |
+  | `list`, `detail`, `composer` | 同上，加写的区 | 加 4 写的区 |
+  | `table` | 表格 | 1 视图列表，2 行 |
+  | `table`, `detail` | 表格加选中行的详情（等于 `details: true`） | 同上 |
+  | `sources` | 用户自己的条目（见 15.2） | 1 视图列表，2 条目 |
+- 不认识的 `type`、不在上表里的组合：这个视图按它的 `kind` 画，并在"不收的"里说一句。连 `kind` 也不认识：这个视图不收。
+- 写了 `components` 的视图，写的区只看有没有 `composer`（取代 0.20.1 按动作推断的规则）。这样的视图里有 `input: compose` 的动作却没有 `composer`：`ut plugin check` 和 hello 时说"这个动作在这个视图里不会出现"。
+- **兼容**：UnifyTerm 0.20 及以前 `kind` 必填，视图少了它整份清单都读不了。所以插件总是写 `kind`：`list` + `detail` 写 `inbox`，`table` 写 `table`，`sources` 写 `"sources"`（旧版不认识，只把这一个视图跳过）。0.21 起写了 `components` 的视图可以不写 `kind`，但给旧版用的插件不要省。
+- agenda、log、chart 在 0.21 仍按 `kind` 画，组件版在 0.23。
+
+### 15.2 `sources`：用户自己的条目（RSS 的订阅源、ics 的日历）
+
+组件：`{"type": "sources", "fields": [字段…], "editable": ["字段 id", …]}`。
+
+- `fields` 和表单的字段同一种写法（见六：`{id, label, kind, required, value, choices, hint}`）。`kind: secret` 的字段由 UnifyTerm 存进密钥库（见下）。
+- `editable`：可以改的字段；不写就都不能改（只能删了重加）。
+- 宿主画一张表：每个不是 secret 的字段一列（secret 显示成 `•••`），再加"来源"（设置 / 这里）、"状态"、"上次读"（多久以前）、"条数"。
+
+请求（宿主 → 插件）：
+
+| 请求 | 参数 | 回答 |
+|---|---|---|
+| `sources/list` | `{view}` | `{sources: [{id, fields: {字段 id: 值}, from: "settings"\|"here", state?: {text, tone}, read?: 毫秒, count?}]}` |
+| `sources/add` | `{view, fields: {字段 id: 值}}` | `{id, note?}`；不收：返回错误，`message` 是原因 |
+| `sources/update` | `{view, id, fields: {字段 id: 值}}`（只有 `editable` 里的字段） | `{note?}`；不收同上 |
+| `sources/remove` | `{view, id}` | `{note?}` |
+
+- 值：字符串；secret 字段是 `{"secret": "名字"}`（插件自己的密钥里的一个名字，插件用 `secret/get` 读）。
+- 键（部位 2）：`j`/`k`/`g`/`G` 移动，`a` 新增（宿主按 `fields` 开表单），`e` 改（表单只有 `editable` 的字段，填好当前值），`x` 删（先问），这几个是 UnifyTerm 的（`keys::taken_at(_, Part::Sources)`）。视图自己的动作在这里也能按，排在这些之后（同 0.20.2）。
+- `from: "settings"` 的条目只读：按 `e`、`x` 时说"在设置里，到那里改"。设置文件宿主从不写。
+- 新增和修改可能要一会儿（插件先去读这个地址），按动作的等待时间（60 秒）等，显示"正在读……"。插件不收：表单留着，原因写在表单上。
+- 用户在这里加的条目由插件保存在自己的文件夹（它知道这些字段是什么意思）。`ut plugin remove` 本来就删这个文件夹。导出走 `sources/list`。
+- 条目自己变了（插件读完一遍、状态变了），插件发 `view/changed {view}`，宿主重读。
+
+secret 字段（#71）：
+
+- 新增：宿主先把值存进密钥库，名字宿主起：`source:<view>:<12 位随机十六进制>:<字段 id>`，再把 `{"secret": 名字}` 交给插件。插件不收、出错或超时：宿主删掉这个密钥。
+- 修改：用户填了新值，宿主把新值存到这个条目原来的名字下（名字来自上次 `sources/list`），名字不变；没填新值，原样交回 `{"secret": 名字}`。
+- 删除：插件回答成功后，宿主删掉这个条目的 secret 字段指向的密钥（名字来自上次 `sources/list`）。
+- `sources/list` 里 secret 字段可以是插件自己的任意一个密钥名：ics 0.21 之前加的日历存在 `url:<名字>` 下，照样能改能删，不用搬。
+
+### 15.3 键
+
+- `keys` 加 `Part::Sources`。sources 视图的部位：`[Views, Sources]`；视图动作在两处都能按，排在每个部位自己的键之后。
+- `ut plugin check` 列出每个视图的组件，sources 视图列出字段和哪些可以改。
+
+### 15.4 分期
+
+- 0.21.0：本节（组件、sources）。
+- 0.22.0：agent 的提议（`sources/propose {view, fields, by}` → `{id}`；`y` 发 `sources/add {view, fields, proposal: id}`，插件丢掉这个提议；`n` 发 `sources/decline {view, id}`；提议存在插件那边，窗口里的进程要能看到并发 `view/changed` 和 `notify`），和宿主生成的读取工具（每个插件一个 `<插件名>_read {view, filter?, query?, item?, limit?, cursor?}`，只给视图写了 `"agents": "read"` 的；别人写的内容由宿主当作数据框起来；插件为 agent 启动时也要回答这些列表请求）。
+- 0.23.0：chart、log、calendar 做成组件；主部件加图表放在一个视图里（图表在主部件下面，约占三分之一高，宿主定；`z` 让有键的部位占满视图）。
