@@ -1508,11 +1508,7 @@ impl PluginView {
     /// events, those of an event and those of the view.
     fn actions_in(&self, zone: Zone) -> Vec<&Action> {
         let Some(view) = self.current_view() else { return Vec::new() };
-        let mut actions = actions_for(self.manifest.as_ref(), &view.id, zone);
-        if self.is_agenda() && zone == Zone::List {
-            actions.extend(actions_for(self.manifest.as_ref(), &view.id, Zone::Side));
-        }
-        actions
+        actions_pressed(self.manifest.as_ref(), &view.id, zone)
     }
 
     /// A key of the plugin's own: the action it names in `zone`; whether there was one.
@@ -1701,6 +1697,17 @@ impl PluginView {
 /// The plugin's actions that the keys of `zone` may run in the view `view`: of the view at the
 /// side, of an item in the list, of the conversation or a message in it; one named for some views
 /// only in those.
+/// The plugin's actions a key in `zone` of the view `view` may run, in order: the zone's own (an
+/// item's on the list, a thread's or a message's in the conversation), then, on the list and in the
+/// conversation, the view's own, which are pressed in every part of it (R refreshes from the
+/// articles as from the list of views). What UnifyTerm takes in the zone comes before all of them.
+fn actions_pressed<'a>(manifest: Option<&'a Manifest>, view: &str, zone: Zone) -> Vec<&'a Action> {
+    let mut actions = actions_for(manifest, view, zone);
+    if matches!(zone, Zone::List | Zone::Conversation) {
+        actions.extend(actions_for(manifest, view, Zone::Side));
+    }
+    actions
+}
 fn actions_for<'a>(manifest: Option<&'a Manifest>, view: &str, zone: Zone) -> Vec<&'a Action> {
     let scopes: &[Scope] = match zone {
         Zone::Side => &[Scope::View],
@@ -1861,7 +1868,9 @@ fn plugin_key_lines(manifest: &Manifest) -> Vec<(String, String)> {
                 .find(|clash| clash.action == action.id)
                 .and_then(|clash| {
                     let view = manifest.views.iter().find(|view| view.id == clash.view)?;
-                    Some(format!(" (not in {}: UnifyTerm's {} there)", view.title, clash.does))
+                    // A view's action still runs in the view's other parts: the part is said.
+                    let part = if clash.everywhere { String::new() } else { format!(", {}", clash.part.words()) };
+                    Some(format!(" (not in {}{part}: UnifyTerm's {} there)", view.title, clash.does))
                 })
                 .unwrap_or_default();
             Some((key, format!("{}{asks}{taken}", action.title)))
@@ -3392,6 +3401,34 @@ mod tests {
     }
 
     #[test]
+    fn a_view_s_action_is_pressed_in_every_zone_after_the_zone_s_own() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "gh", "title": "GH", "version": "0",
+            "views": [{"id": "inbox", "kind": "inbox", "title": "Inbox"}],
+            "actions": [
+                {"id": "refresh", "title": "Refresh", "key": "R", "on": "view"},
+                {"id": "add", "title": "Add", "key": "a", "on": "view"},
+                {"id": "approve", "title": "Approve", "key": "a", "on": "thread", "confirm": "Approve?"},
+                {"id": "star", "title": "Star", "key": "s", "on": "item"},
+            ],
+        }))
+        .expect("a manifest");
+        let first = |zone, key: &str| {
+            actions_pressed(Some(&manifest), "inbox", zone)
+                .into_iter()
+                .find(|action| action.key.as_deref() == Some(key))
+                .map(|action| action.id.as_str())
+        };
+        assert_eq!(first(Zone::Side, "R"), Some("refresh"));
+        assert_eq!(first(Zone::List, "R"), Some("refresh"), "the view's, on the list too");
+        assert_eq!(first(Zone::Conversation, "R"), Some("refresh"), "and in the conversation");
+        assert_eq!(first(Zone::Conversation, "a"), Some("approve"), "the conversation's own first");
+        assert_eq!(first(Zone::List, "a"), Some("add"), "on the list, the view's");
+        assert_eq!(first(Zone::List, "s"), Some("star"));
+        assert_eq!(first(Zone::Side, "s"), None, "an item's not in the list of views");
+        assert!(actions_pressed(Some(&manifest), "inbox", Zone::Compose).is_empty(), "nothing while writing");
+    }
+    #[test]
     fn only_a_view_that_takes_something_written_has_a_fourth_zone() {
         let manifest = |actions: serde_json::Value| -> Manifest {
             serde_json::from_value(serde_json::json!({
@@ -3472,21 +3509,23 @@ mod tests {
     /// a key UnifyTerm takes first is listed, a key it hands to the plugin is not.
     #[test]
     fn the_keys_taken_before_a_plugin_s_are_the_plugin_crate_s_list() {
+        use unifyterm_plugin::keys::Part;
         for c in ' '..='~' {
             let key = typed(c);
             let cases = [
-                (ViewKind::Table, Scope::Item, !rows_hand_over(ViewKind::Table, &key)),
-                (ViewKind::Log, Scope::Item, !rows_hand_over(ViewKind::Log, &key)),
-                (ViewKind::Chart, Scope::Item, !rows_hand_over(ViewKind::Chart, &key)),
-                (ViewKind::Agenda, Scope::Item, !rows_hand_over(ViewKind::Agenda, &key)),
-                (ViewKind::Inbox, Scope::Item, !handed_over(Zone::List, &key)),
-                (ViewKind::Inbox, Scope::Thread, !handed_over(Zone::Conversation, &key)),
-                (ViewKind::Inbox, Scope::View, !handed_over(Zone::Side, &key)),
-                (ViewKind::Table, Scope::View, !handed_over(Zone::Side, &key)),
+                (ViewKind::Table, Part::Rows, !rows_hand_over(ViewKind::Table, &key)),
+                (ViewKind::Log, Part::Rows, !rows_hand_over(ViewKind::Log, &key)),
+                (ViewKind::Chart, Part::Rows, !rows_hand_over(ViewKind::Chart, &key)),
+                (ViewKind::Agenda, Part::Rows, !rows_hand_over(ViewKind::Agenda, &key)),
+                (ViewKind::Inbox, Part::Rows, !handed_over(Zone::List, &key)),
+                (ViewKind::Inbox, Part::Conversation, !handed_over(Zone::Conversation, &key)),
+                (ViewKind::Inbox, Part::Views, !handed_over(Zone::Side, &key)),
+                (ViewKind::Table, Part::Views, !handed_over(Zone::Side, &key)),
+                (ViewKind::Agenda, Part::Views, !handed_over(Zone::Side, &key)),
             ];
-            for (kind, on, takes) in cases {
-                let listed = unifyterm_plugin::keys::taken(kind, on).iter().any(|taken| taken.key == c);
-                assert_eq!(listed, takes, "{c:?} in a {kind:?} view, an action on {on:?}");
+            for (kind, part, takes) in cases {
+                let listed = unifyterm_plugin::keys::taken_at(kind, part).iter().any(|taken| taken.key == c);
+                assert_eq!(listed, takes, "{c:?} in a {kind:?} view, in {}", part.words());
             }
         }
     }

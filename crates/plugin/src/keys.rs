@@ -1,7 +1,8 @@
-//! The keys UnifyTerm takes before a plugin's actions. An action's key is pressed in the part of
-//! a view its `on` names: an item's on the rows, a view's in the list of views (in a calendar, on
-//! the events too), a thread's or a message's in the conversation. There UnifyTerm's own keys
-//! come first; an action on one of them never runs in that view.
+//! The keys UnifyTerm takes before a plugin's actions. An action's key is pressed in the parts of
+//! a view its `on` names ([`parts`]): an item's on the rows, a thread's or a message's in the
+//! conversation, a view's in every part (after that part's own actions). There UnifyTerm's own
+//! keys come first ([`taken_at`]); an action whose key is taken in every part it is pressed in never
+//! runs in that view ([`taken`]).
 //!
 //! This is the one list: UnifyTerm's keys are tested against it, `ut plugin check` and the window
 //! say an action's key that is taken, and a plugin's tests can ask [`taken_in`]. A change to it is
@@ -132,26 +133,61 @@ const CONVERSATION: [Taken; 10] = [
     key('t', "the files"),
 ];
 
-/// The keys UnifyTerm takes before an action that is `on` this, in a view of `kind`, each once:
-/// the part's own first (what it does there), then the ones of every part. None where the action
-/// is never offered (a thread's in a table) and in a kind this version does not know.
-#[must_use]
-pub fn taken(kind: ViewKind, on: Scope) -> Vec<Taken> {
-    let parts: &[&[Taken]] = match (kind, on) {
-        (ViewKind::Agenda, Scope::Item | Scope::View) => &[&EVENTS, &EVERYWHERE],
-        (ViewKind::Inbox | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::View) => {
-            &[&VIEWS, &INBOX, &EVERYWHERE]
+/// A part of a view, where a key is pressed: the list of views, what the view lists (an inbox's
+/// list, a table's rows, a log's lines, a chart, a calendar's events), the conversation (an inbox's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Views,
+    Rows,
+    Conversation,
+}
+
+impl Part {
+    /// The part as a sentence names it.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Views => "the list of views",
+            Self::Rows => "the rows",
+            Self::Conversation => "the conversation",
         }
-        (ViewKind::Inbox, Scope::Item) => &[&MOVES, &INBOX, &EVERYWHERE],
-        (ViewKind::Inbox, Scope::Thread | Scope::Message) => &[&CONVERSATION, &INBOX, &EVERYWHERE],
-        (ViewKind::Table, Scope::Item) => &[&TABLE_ROWS, &EVERYWHERE],
-        (ViewKind::Log, Scope::Item) => &[&LOG_LINES, &EVERYWHERE],
-        (ViewKind::Chart, Scope::Item) => &[&CHART, &EVERYWHERE],
-        (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::Thread | Scope::Message)
-        | (ViewKind::Unknown, _) => &[],
+    }
+}
+
+/// The parts of a view of `kind` where an action that is `on` this is pressed: an item's on the
+/// rows, a thread's or a message's in the conversation (an inbox's only), a view's in every part
+/// (after that part's own actions). None in a kind this version does not know.
+#[must_use]
+pub fn parts(kind: ViewKind, on: Scope) -> &'static [Part] {
+    match (kind, on) {
+        (ViewKind::Unknown, _)
+        | (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::Thread | Scope::Message) => &[],
+        (_, Scope::Item) => &[Part::Rows],
+        (ViewKind::Inbox, Scope::Thread | Scope::Message) => &[Part::Conversation],
+        (ViewKind::Inbox, Scope::View) => &[Part::Views, Part::Rows, Part::Conversation],
+        (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::View) => {
+            &[Part::Views, Part::Rows]
+        }
+    }
+}
+
+/// The keys UnifyTerm takes first in `part` of a view of `kind`, each once: the part's own first
+/// (what it does there), then the ones of every part. None in a part the kind has not.
+#[must_use]
+pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
+    let lists: &[&[Taken]] = match (kind, part) {
+        (ViewKind::Unknown, _)
+        | (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Part::Conversation) => &[],
+        (_, Part::Views) => &[&VIEWS, &INBOX, &EVERYWHERE],
+        (ViewKind::Inbox, Part::Rows) => &[&MOVES, &INBOX, &EVERYWHERE],
+        (ViewKind::Inbox, Part::Conversation) => &[&CONVERSATION, &INBOX, &EVERYWHERE],
+        (ViewKind::Agenda, Part::Rows) => &[&EVENTS, &EVERYWHERE],
+        (ViewKind::Table, Part::Rows) => &[&TABLE_ROWS, &EVERYWHERE],
+        (ViewKind::Log, Part::Rows) => &[&LOG_LINES, &EVERYWHERE],
+        (ViewKind::Chart, Part::Rows) => &[&CHART, &EVERYWHERE],
     };
     let mut keys: Vec<Taken> = Vec::new();
-    for key in parts.iter().flat_map(|part| part.iter()) {
+    for key in lists.iter().flat_map(|list| list.iter()) {
         if !keys.iter().any(|kept| kept.key == key.key) {
             keys.push(*key);
         }
@@ -159,13 +195,30 @@ pub fn taken(kind: ViewKind, on: Scope) -> Vec<Taken> {
     keys
 }
 
-/// An action's key that UnifyTerm takes first in a view the action stands on.
+/// The keys UnifyTerm takes first in every part where an action that is `on` this is pressed, in a
+/// view of `kind`: an action on one of them never runs in that view. What each does is as in the
+/// first of those parts. None where the action is never offered (a thread's in a table).
+#[must_use]
+pub fn taken(kind: ViewKind, on: Scope) -> Vec<Taken> {
+    let parts = parts(kind, on);
+    let Some((first, rest)) = parts.split_first() else { return Vec::new() };
+    taken_at(kind, *first)
+        .into_iter()
+        .filter(|key| rest.iter().all(|part| taken_at(kind, *part).iter().any(|other| other.key == key.key)))
+        .collect()
+}
+
+/// An action's key that UnifyTerm takes first in a part of a view the action stands on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
     pub action: String,
     pub key: char,
     pub view: String,
     pub kind: ViewKind,
+    /// Where it is taken; a view's action may still run in its view's other parts.
+    pub part: Part,
+    /// Whether the action is pressed in that part only: then it never runs in the view.
+    pub everywhere: bool,
     pub does: &'static str,
 }
 
@@ -180,12 +233,14 @@ impl fmt::Display for Clash {
             ViewKind::Unknown => "?",
         };
         let key = if self.key == ' ' { "space".to_owned() } else { self.key.to_string() };
-        write!(f, "action {}: {key} is taken in view {} ({kind}): {}", self.action, self.view, self.does)
+        let part = if self.everywhere { String::new() } else { format!(", in {}", self.part.words()) };
+        write!(f, "action {}: {key} is taken in view {} ({kind}){part}: {}", self.action, self.view, self.does)
     }
 }
 
 /// Each action key of `manifest` that UnifyTerm takes first, in each view the action stands on
-/// (an action naming no views stands on every view), in the manifest's order.
+/// (an action naming no views stands on every view) and each part of it where the action is
+/// pressed, in the manifest's order.
 #[must_use]
 pub fn taken_in(manifest: &Manifest) -> Vec<Clash> {
     let mut clashes = Vec::new();
@@ -193,20 +248,24 @@ pub fn taken_in(manifest: &Manifest) -> Vec<Clash> {
         let Some(key) = action.key.as_deref().and_then(one_char) else { continue };
         let stands_on = manifest.views.iter().filter(|view| action.views.is_empty() || action.views.contains(&view.id));
         for view in stands_on {
-            if let Some(found) = taken(view.kind, action.on).into_iter().find(|taken| taken.key == key) {
-                clashes.push(Clash {
-                    action: action.id.clone(),
-                    key,
-                    view: view.id.clone(),
-                    kind: view.kind,
-                    does: found.does,
-                });
+            let parts = parts(view.kind, action.on);
+            for part in parts {
+                if let Some(found) = taken_at(view.kind, *part).into_iter().find(|taken| taken.key == key) {
+                    clashes.push(Clash {
+                        action: action.id.clone(),
+                        key,
+                        view: view.id.clone(),
+                        kind: view.kind,
+                        part: *part,
+                        everywhere: parts.len() == 1,
+                        does: found.does,
+                    });
+                }
             }
         }
     }
     clashes
 }
-
 fn one_char(key: &str) -> Option<char> {
     let mut chars = key.chars();
     let first = chars.next()?;
@@ -258,22 +317,31 @@ mod tests {
     }
 
     #[test]
-    fn a_view_s_action_is_pressed_in_the_list_of_views() {
+    fn a_view_s_action_is_pressed_in_every_part_and_said_where_its_key_is_taken() {
         let m = manifest(
             &serde_json::json!([{"id": "procs", "kind": "table", "title": "Processes", "columns": [{"id": "a", "title": "A"}]}]),
             &serde_json::json!([
                 {"id": "sweep", "title": "Sweep", "key": "s", "on": "view"},
                 {"id": "close", "title": "Close", "key": "c", "on": "view"},
+                {"id": "home", "title": "Home", "key": "g", "on": "view"},
             ]),
         );
         let said: Vec<String> = taken_in(&m).iter().map(ToString::to_string).collect();
         assert_eq!(
             said,
-            ["action close: c is taken in view procs (table): write something new"],
-            "s sorts the rows only"
+            [
+                "action sweep: s is taken in view procs (table), in the rows: sort",
+                "action close: c is taken in view procs (table), in the list of views: write something new",
+                "action home: g is taken in view procs (table), in the list of views: first view",
+                "action home: g is taken in view procs (table), in the rows: first row",
+            ],
+            "each part named: s and c still run in the other part"
         );
+        let taken_everywhere = |key| taken(ViewKind::Table, Scope::View).iter().any(|taken| taken.key == key);
+        assert!(taken_everywhere('g') && !taken_everywhere('s') && !taken_everywhere('c'), "only g runs nowhere");
+        assert_eq!(parts(ViewKind::Inbox, Scope::View), [Part::Views, Part::Rows, Part::Conversation]);
+        assert!(parts(ViewKind::Table, Scope::Thread).is_empty(), "never offered in a table");
     }
-
     #[test]
     fn each_key_is_listed_once_with_what_its_part_does() {
         let chart = taken(ViewKind::Chart, Scope::Item);
@@ -316,9 +384,10 @@ mod tests {
         assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/Fh1234[]");
         assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF[]");
         assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklh][twgG/q?fF1234");
-        assert_eq!(shown(ViewKind::Agenda, Scope::View), "jklh][twgG/q?fF1234");
+        assert_eq!(shown(ViewKind::Agenda, Scope::View), "hlgGjkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fFh1234[]");
-        assert_eq!(shown(ViewKind::Table, Scope::View), "hlgGjkcq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Table, Scope::View), "hgGjkq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Inbox, Scope::View), "hlgGjkcq?/fF1234[]", "taken in all three parts");
         assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234[]");
     }
 }
