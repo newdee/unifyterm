@@ -203,7 +203,8 @@
 插件在清单里声明动作：`{id, title, key, on: view|item|thread|message, views, sends, confirm, input}`（`views`：只在这几个视图里有，空则每个视图都有）。
 
 - `key` 是在那个区里按的键；和宿主自己的键冲突时，宿主的键优先，帮助里写明哪个没生效。
-  - 在哪个区按（0.19）：`on: item` 在行上（表格的行、日志的行、图表、日历的事件、inbox 的列表），`on: view` 在左边的视图列表（日历的事件区也能按），`on: thread`/`message` 在会话里（只有 inbox 有）。
+  - 在哪个区按（0.19；0.20.2 改）：`on: item` 在行上（表格的行、日志的行、图表、日历的事件、inbox 的列表），`on: thread`/`message` 在会话里（只有 inbox 有），`on: view` 在这个视图的每个部位都能按：视图列表、行、会话，都在 NORMAL 模式下，正在输入时不算（ut-plugins 2026-12-02 提：RSS 的 `a`、`R` 原来要先按 `1` 回到视图列表）。同一个键的先后：先是 UnifyTerm 在这个部位自己的键，再是这个部位的动作（行上的 item 动作、会话里的 thread/message 动作），最后是视图的动作。所以 GitHub 的 `a`（approve，在会话里）在会话里仍然优先。
+  - `keys` 按部位给出：`parts(kind, on)` 是动作在哪些部位按，`taken_at(kind, part)` 是这个部位被 UnifyTerm 先拿走的键，`taken(kind, on)` 是这个动作在每个能按的部位都被占的键（这种动作在这个视图里永远不生效）。`taken_in` 对每个被占的部位报一条；视图动作的那条写明部位（"…, in the rows: sort"），只在一个部位按的动作写法不变。
   - 宿主先拿的键只有一份清单，在 `unifyterm-plugin` 的 `keys` 模块（ut-plugins 2026-12-01 提，原因是 procs 0.1.0 把"结束进程"放在 `k` 上，而表格里 `k` 是上移，没有任何检查发现）：
     - `keys::taken(kind, on)`：这一种视图里、这一种动作的键被宿主先拿走的那些，以及宿主拿它做什么。
     - `keys::taken_in(manifest)`：清单里每个被先拿走的动作键，每个视图一条（没写 `views` 的动作算在每个视图上）。
