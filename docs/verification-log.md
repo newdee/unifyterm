@@ -1,5 +1,29 @@
 # 验收记录
 
+## 2026-12-02 · 插件的拒绝原因原样给人和 agent（0.22.1）
+
+ut-plugins（#77）提出：`sources/propose` 被拒时，请把插件的原话交给 agent，让它照着改。现在 agent 看到的是 "the plugin refused sources/propose: … (1)"。
+
+- 定性：共性问题，属于结构缺陷。0.21 修表单时，只在 `entries` 里就地把 `Refused` 换成插件原话；同一个假设（拒绝原因写给人看，应该原样显示）在另外两处也成立，却没有处理：
+  - `made` 的读取和提议（给 agent）；
+  - runtime 交给窗口的所有回答（动作被拒时，窗口底部的提示也带着这个前缀）。
+- 修改：
+  - 在 `client` 里新增 `as_written(error)`：是 `Refused` 就只留插件写的 `message`，其他错误不变。
+  - runtime 交给窗口的每一个错误都经过它，所以表单和底部提示都显示原话。`entries` 里原来的就地处理去掉，避免两处各做一遍。
+  - `made` 的读取和提议也经过它。
+  - `Refused` 本身的显示文字不变：`ut plugin check` 等直接用 client 的地方照旧。
+  - 搜索 "plugin refused"：除了 `Refused` 自己的 Display，没有别的代码或测试依赖这个前缀。
+- 会不会引入新 bug：等不到回答（`NoAnswer`）的判断改成先取出来再格式化，"可能已经做了"的提示和超时后重启插件的行为都不变（相关测试全部通过）。
+
+验收（共 3 轮，连续干净）：
+
+1. 静态 + 测试（计数，干净 1）：fmt、clippy 0；unifyterm 297、plugin 48、client 16、runtime 12、tools 4、ut 138，其余 4/4/3，全部通过。新增断言：动作被拒时窗口收到的文字是 `no action Some("missing")`；提议被拒时，agent 收到的文字和插件写的完全一致。
+2. 机制通路（计数，干净 2）：
+   - 先给假插件加了一个会被拒绝的搜索（query 为 "refuse"），补上"读取被拒"的测试；之前没有测试覆盖读取被拒。
+   - 4 个变异全部被抓到：runtime 不用 `as_written`、提议不用、读取不用、`as_written` 带上前缀。跑完后工作区差异统计不变（7 个文件，+33/-13）。
+3. 端到端（计数，干净 3）：
+   - 真实 `ut mcp`：提议缺地址时得到 "a feed needs its address"；被拒的搜索得到 "that search is not taken here"，都是插件的原话。
+   - 窗口：新增被拒的那一帧，和 0.21 验收时哈希相同（5B38DF08）。拒绝原因现在由 runtime 统一处理，屏幕上的效果不变。
 ## 2026-12-02 · agent 的提议和生成的读取工具（0.22.0）
 
 第十五节定的第二期，规格写在 `plan-plugins.md` 第十六节。
