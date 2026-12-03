@@ -96,6 +96,7 @@ pub struct Config {
     pub ai: AiConfig,
     pub agents: AgentsConfig,
     pub updates: UpdatesConfig,
+    pub images: ImagesConfig,
     pub mail: MailConfig,
     pub secrets: SecretsConfig,
     /// The plugins, by name: `[plugins.NAME]`.
@@ -530,6 +531,32 @@ impl Default for UpdatesConfig {
     fn default() -> Self {
         Self { check: true }
     }
+}
+
+/// Images in messages: whether the window fetches them at once, or when one is clicked.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImagesConfig {
+    /// In mails: when clicked, so a sender's one-pixel image does not learn when a mail is read.
+    pub mail: Fetch,
+    /// In plugins' messages (an article's pictures are part of it).
+    pub plugins: Fetch,
+}
+
+impl Default for ImagesConfig {
+    fn default() -> Self {
+        Self { mail: Fetch::Click, plugins: Fetch::Show }
+    }
+}
+
+/// When an image is fetched.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Fetch {
+    /// When the person clicks it.
+    Click,
+    /// As soon as the message shows.
+    Show,
 }
 
 /// Where UnifyTerm's secrets (the mailboxes' passwords and sign-ins, the plugins' tokens) get the

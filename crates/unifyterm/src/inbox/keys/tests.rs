@@ -173,7 +173,8 @@ fn files_show_over_the_inbox_and_are_chosen_opened_saved_shown() {
     assert_eq!(take(&mut keys, &key("s"), &facts), Outcome::Do(Step::File(1, Use::Save)));
     assert_eq!(take(&mut keys, &key("p"), &facts), Outcome::Do(Step::File(1, Use::Preview)));
     assert_eq!(take(&mut keys, &key("x"), &facts), Outcome::NotMine);
-    keys.overlay = Some(Overlay::Preview { name: "plan.txt".into(), path: PathBuf::from("plan.txt"), cursor: 1 });
+    keys.overlay =
+        Some(Overlay::Preview { name: "plan.txt".into(), path: PathBuf::from("plan.txt"), size: None, cursor: 1 });
     take(&mut keys, &key("escape"), &facts);
     assert_eq!(keys.overlay, Some(Overlay::Files { cursor: 1 }), "Esc on a preview: back to the files");
     take(&mut keys, &key("escape"), &facts);

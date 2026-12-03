@@ -29,7 +29,8 @@
 //! --deaf             read nothing more after the hello (and end a minute later)
 //! --till-eof         answer shutdown but end only when its standard input closes
 //!
-//! `FAKE_PLUGIN_SLOW=MS` in its environment is `--slow MS`.
+//! `FAKE_PLUGIN_SLOW=MS` in its environment is `--slow MS`. `FAKE_PLUGIN_IMAGE=URL` puts the image of
+//! Alex's article at that address.
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::{Arc, Mutex};
@@ -420,6 +421,56 @@ fn run(params: &Value, out: &Mutex<std::io::Stdout>, lines: &mut Lines<'_>) -> R
     }
 }
 
+/// A conversation: Lin's grows by one each time it changes, Ops' has a draft, Alex's is written
+/// in HTML and Markdown.
+fn thread(params: &Value) -> Value {
+    let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
+    // Ops' conversation has an answer waiting, written but not sent.
+    let draft = (id == "c2").then_some("Thanks: the page is back on our side too.");
+    let mut messages = vec![
+        json!({"id": "m1", "author": "Lin", "time": LIN_BEFORE, "text": "The release was Friday; marketing asks for Thursday morning."}),
+        json!({"id": "m2", "author": "Lin", "time": LIN_ASKED, "text": "Can the build and the tests make it?",
+               "files": [{"name": "plan.txt", "bytes": 12}]}),
+    ];
+    // Alex's conversation is written in Markdown and HTML (0.24): an article with a link, a
+    // table, code and an image, and a message in Markdown.
+    if id == "c3" {
+        messages = vec![
+            json!({"id": "a1", "author": "Alex", "time": ALEX_SAID - 60_000, "format": "html",
+                   "base": "https://blog.example.com/posts/zero-copy",
+                   "text": "<h2>Zero-copy parsing</h2><p>We cut <strong>41%</strong> of allocations. See the \
+                            <a href=\"/posts/arena\">arena post</a> and the <a href=\"javascript:alert(1)\">benchmark</a>.</p>\
+                            <img src=\"/img/flame.png\" alt=\"Flame graph\">\
+                            <ol><li>Tokens hold <code>&amp;str</code> slices.</li><li>Errors carry an offset:\
+                            <ul><li>no copy</li><li>printed on demand</li></ul></li></ol>\
+                            <pre><code class=\"language-rust\">fn token(input: &amp;str) -&gt; &amp;str {\n    input\n}</code></pre>\
+                            <table><tr><th>Case</th><th>Before</th><th>After</th></tr>\
+                            <tr><td>Small file</td><td>1.8 ms</td><td>1.1 ms</td></tr>\
+                            <tr><td>Large file</td><td>212 ms</td><td>131 ms</td></tr></table>\
+                            <blockquote><p>Borrow first, own when you must.</p></blockquote>\
+                            <script>track('read')</script><button onclick=\"x()\">Subscribe</button>"}),
+            json!({"id": "a2", "author": "Alex", "time": ALEX_SAID, "format": "markdown",
+                   "text": "## Release check\n\n**@you** the list, *by Friday*:\n\n1. CI green\n2. Notes, see \
+                            [the draft](https://github.com/example/app/releases)\n\n```shell\ngit revert v0.24.0\n```\n\n\
+                            - [x] tag pushed\n- [ ] notes written\n\n~~Thursday~~ Friday."}),
+        ];
+        // `FAKE_PLUGIN_IMAGE=URL`: the article's image at that address, to see one drawn.
+        if let Ok(src) = std::env::var("FAKE_PLUGIN_IMAGE") {
+            let text = messages[0]["text"].as_str().unwrap_or_default().replace("/img/flame.png", &src);
+            messages[0]["text"] = Value::String(text);
+        }
+    }
+    if id == "c1" {
+        for n in 1..=CHANGES.load(std::sync::atomic::Ordering::Relaxed) {
+            let at = LIN_ASKED + i64::try_from(n).unwrap_or(0) * 60_000;
+            messages.push(
+                json!({"id": format!("u{n}"), "author": "Lin", "time": at, "text": format!("One more thing ({n})")}),
+            );
+        }
+    }
+    json!({"id": id, "title": "Lin", "people": ["Lin"], "draft": draft, "messages": messages})
+}
+
 fn answer(
     method: &str,
     params: &Value,
@@ -453,23 +504,7 @@ fn answer(
             {"id": "c2", "title": "Ops", "subtitle": "The download page is back", "time": OPS_SAID, "unread": true},
             {"id": "c3", "title": "Alex", "subtitle": "I will read it and answer", "time": ALEX_SAID}
         ]})),
-        "thread/get" => {
-            let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
-            // Ops' conversation has an answer waiting, written but not sent.
-            let draft = (id == "c2").then_some("Thanks: the page is back on our side too.");
-            let mut messages = vec![
-                json!({"id": "m1", "author": "Lin", "time": LIN_BEFORE, "text": "The release was Friday; marketing asks for Thursday morning."}),
-                json!({"id": "m2", "author": "Lin", "time": LIN_ASKED, "text": "Can the build and the tests make it?",
-                       "files": [{"name": "plan.txt", "bytes": 12}]}),
-            ];
-            if id == "c1" {
-                for n in 1..=CHANGES.load(std::sync::atomic::Ordering::Relaxed) {
-                    let at = LIN_ASKED + i64::try_from(n).unwrap_or(0) * 60_000;
-                    messages.push(json!({"id": format!("u{n}"), "author": "Lin", "time": at, "text": format!("One more thing ({n})")}));
-                }
-            }
-            Ok(json!({"id": id, "title": "Lin", "people": ["Lin"], "draft": draft, "messages": messages}))
-        }
+        "thread/get" => Ok(thread(params)),
         "file/get" => {
             let folder = data_dir.lock().expect("lock poisoned").clone();
             if folder.is_empty() {

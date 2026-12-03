@@ -117,7 +117,7 @@
 - 宿主 → 插件 `items/list` `{view, filter, query, cursor}` → `{items, next}`
   - item：`{id, title, subtitle, time, unread, tags:[…], waiting:"you"|"them"|null}`
 - 宿主 → 插件 `thread/get` `{view, id}` → `{id, title, people:[…], messages:[…], draft}`
-  - message：`{id, author, mine, time, text, quoted, files:[{name, bytes}]}`
+  - message：`{id, author, mine, time, text, format, base, quoted, files:[{name, bytes}]}`（`format`、`base` 是 0.24 加的，见第十八节）
   - `text` 是纯文本，宿主照纯文本显示（不执行、不加载任何外部内容）
   - 宿主记住读过的会话（0.19.1，用户 2026-12-01 提："切换聊天后要好一会右边才加载"）。每个视图分开记，最多 50 个，最早读的先丢；插件换了一次运行就全部清掉。
     - 再选中一个读过的会话时，先立刻显示上次读到的内容，同时照常发 `thread/get`，回答到了原地替换。光标原来在最后一条，就跟到新的最后一条；用户移动过光标，就停在原来那条消息上。
@@ -539,34 +539,34 @@ secret 字段（#71）：
 - 块：段落、标题（1–3 级，更深的按 3 级）、列表（有序时带起始数字，项里还是块）、引用（里面还是块）、代码（带语言名）、表格（每格是一串行内元素，记住是不是表头）、分隔线、图片（地址、说明文字、是不是 1×1 的追踪图）。
 - 行内：文字、粗体、斜体、删除线、行内代码、链接（地址、里面的行内元素）、换行。行内的图片提到所在段落后面，成为图片块。
 - 两种纯文本：
-  - `Doc::shown()`：显示出来的字，VISUAL 选中、复制、引用回复、气泡宽度都按它算。块之间空一行，列表项前写 `• ` 或 `1. `，表格每行的格用 ` | ` 隔开，链接写成 `文字 (域名)`（文字里已经有域名时不重复），图片写 `[图片：说明]`。画的时候每段文字记住它在 `shown()` 里的起点，选中的部分照旧标出来。
-  - `Doc::for_agents()`：和 `shown()` 一样，只是链接写成 `文字 <完整地址>`、图片写 `[图片：说明 <地址>]`。
-- HTML（html5ever 解析）只认这些：`p h1–h6 ul ol li blockquote pre code table thead tbody tr th td hr br img a strong b em i del s strike`；`div section article figure figcaption main header footer center span` 等只留里面的内容。
-  - 整个丢掉（连里面的内容）：`script style iframe object embed form input button select textarea noscript svg video audio canvas link meta template title head`。
-  - 属性只读：`a` 的 `href`、`img` 的 `src alt width height`、`ol` 的 `start`、`code` 的 `class="language-…"`。`style`、`class`、`on…` 等一律不读。
-  - 链接只收 `http`、`https`、`mailto`；相对地址按 `base` 补全，补不了的只留文字。
-  - 排版用的表格（邮件常见：格里有段落、标题、图片或别的表格，或者只有一行）不画成表格，只留格里的内容。
+  - `Doc::shown()`：显示出来的字，VISUAL 选中、复制、引用回复、气泡宽度都按它算。块之间空一行，列表项前写 `• ` 或 `1. `，表格每行的格用 ` | ` 隔开，链接写成 `文字 (域名)`（`mailto:` 写地址；文字里已经有时不重复），图片写 `[image: 说明]`，1×1 的写 `[tracking image]`，横线写 `---`。画的时候每段文字记住它在 `shown()` 里的起点，选中的部分照旧标出来。
+  - `Doc::for_agents()`：和 `shown()` 一样，只是链接写成 `文字 <完整地址>`、图片写 `[image: 说明 <地址>]`。
+- HTML（scraper 解析，底下是 html5ever）只认这些：`p h1–h6 ul ol li blockquote pre code table thead tbody tfoot tr th td hr br img a strong b em i del s strike`，`kbd samp tt` 当行内代码；`div section article figure figcaption main header footer center` 等容器和 `span font u small` 等没列出的行内标签只留里面的内容。
+  - 整个丢掉（连里面的内容）：`script style iframe frame frameset object embed applet form input button select option textarea noscript svg math video audio canvas link meta template title head base map dialog`。任务列表的勾选框（`input type=checkbox`）例外，写成 `☒`/`☐`（不用 `☑`：GPUI 从 emoji 字体画它，和 `☐` 不一样）。
+  - 属性只读：`a` 的 `href`、`img` 的 `src alt width height`、`ol` 的 `start`、`code`/`pre` 的 `class="language-…"`（或 `lang-…`）、勾选框的 `type checked`，以及找邮件引用时 18.4 列的 `class id type`。`style`、`on…` 等一律不读。
+  - 链接只收 `http`、`https`、`mailto`；图片只收 `http`、`https`（`data:`、`cid:` 不收）。相对地址按 `base` 补全，补不了的只留文字。
+  - 排版用的表格（邮件常见：格里有 `table p div h1–h6 ul ol img blockquote pre`，或者不到两行）不画成表格，只留格里的内容。
   - 不读 CSS，不执行任何东西，不取任何外部资源（图片见 18.3）。
-- Markdown（pulldown-cmark）：CommonMark 加表格、删除线、任务列表（画成 `☐`/`☑`）。Markdown 里夹带的 HTML 走上面同一个筛选。
-- 上限：嵌套超过 16 层的块压平到第 16 层；超过 4000 个块或 `text` 超过 1 MB 时，后面的不画，末尾写"后面还有，没有显示"。
-- 每次转换返回"丢掉了什么"的清单（测试用，也写进 debug 日志），不显示给用户。
+- Markdown：pulldown-cmark 先转成 HTML（CommonMark 加表格、删除线、任务列表），再走上面同一个筛选，所以 Markdown 里夹带的 HTML 也照样筛，两种格式只有一条路。
+- 上限：列表、引用嵌套超过 16 层的压平到第 16 层；元素嵌套超过 256 层的只取文字（不会爆栈）；超过 4000 个块或 `text` 超过 1 MB 时，后面的不画，末尾写 `(The rest is not shown: the message is too long.)`。纯文本不截，照 0.24 以前整段显示。
+- 每次转换返回"丢掉了什么"的清单（测试用），不显示给用户。
 
 ### 18.3 显示
 
-- 同一个气泡（`inbox::look::bubble`），邮件和插件的会话都用：标题加大加粗；代码块用等宽字体、底色，右上写语言；引用左边一条竖线；列表缩进带符号；表格画成格子，数字靠右；分隔线。
-- 链接：下划线，后面用小字写出域名（`mailto:` 写 mail），防止文字和地址不一致。点链接用系统浏览器打开。
+- 同一个气泡（`inbox::look::bubble`），邮件和插件的会话都用：标题加大加粗；代码块用终端的字体、底色，上方写语言；引用左边一条竖线；列表缩进带符号；表格画成格子，数字靠右；分隔线。
+- 链接：蓝色加下划线，后面用浅色写出 `(域名)`，防止文字和地址不一致；域名也能点。点链接用系统浏览器打开。
 - 图片：
-  - 不自动取图时，显示一行"图片：说明 · 域名 · 点一下加载"；1×1 的追踪图写"追踪图"。
-  - 取图：在后台用 https 取（http 不取），最多 5 MB，10 秒超时，只认 PNG、JPEG、GIF、WebP，宽度不超过气泡。按地址在内存里缓存。失败时那一行写原因。
-  - 什么时候自动取：设置 `[images]` 的 `mail`（默认 `"click"`：点了才取，防追踪图）和 `plugins`（默认 `"show"`：图片是正文）。`"click"` 和 `"show"` 之外的值在设置检查里报错。
+  - 没取的图显示一行 `image: 说明 · 域名 · click to load`；1×1 的写 `tracking image`，用红字。取图中写 `loading…`，失败写 `not loaded: 原因 · click to try again`。
+  - 取图：在后台用 https 取（http 不取），最多 5 MB，10 秒超时，只认 PNG、JPEG、GIF、WebP，长宽都不超过 8000 像素；画出来宽度不超过气泡，高度不超过 480，按原比例缩小（宽高都由宿主算好给 GPUI：只给 `max_h` 时，布局会让高度跟着宽度走，`max_h` 不起作用）。按地址在内存里缓存（最多 200 张，满了放掉已经取完的）。只发地址和 `unifyterm/版本`。每张在自己的线程里取，同时最多 4 张：取图最多等 10 秒，放在窗口的后台线程里（Linux 上和核数一样多）会挡住发信等别的事。
+  - 什么时候自动取：设置 `[images]` 的 `mail`（默认 `"click"`：点了才取，防追踪图）和 `plugins`（默认 `"show"`：图片是正文），改了立刻生效。`"click"` 和 `"show"` 之外的值在设置检查里报错。1×1 的图即使是 `"show"` 也不自动取（画出来什么也看不见，只会告诉对方你读了）。
 - 原来按纯文本算的地方改按 `shown()` 算：气泡宽度、VISUAL 的 `v V y` 和引用回复。
 
 ### 18.4 邮件
 
 - 收信时，邮件有真正的 `text/html` 部分（不是由纯文本生成的），就把它另存一份（新表，旧库打开时自动建）。纯文本 `body` 照旧存，搜索、agent、回复时的引用都照旧用纯文本。
 - 显示时有 HTML 就画 HTML，否则照旧画纯文本。0.24 之前收下的邮件只有纯文本（原始邮件没有留），照旧显示。
-- 引用折叠：HTML 里末尾的引用（`blockquote`、`gmail_quote`、`moz-cite-prefix`、Outlook 的 `divRplyFwdMsg` 及其后的内容）当作引用部分，照旧默认折起，写"show the quoted mail"。
-- 远程图片默认不取（`images.mail = "click"`）。
+- 引用折叠：从这些标记开始到末尾当作引用部分：`class` 含 `gmail_quote`、`moz-cite-prefix`、`yahoo_quoted`、`protonmail_quote`，`id` 是 `divRplyFwdMsg`、`appendonsend`（Outlook），`blockquote type=cite`（Apple Mail）；没有标记时，结尾的 `blockquote` 和它前面以冒号结尾的那句（"On Monday, Lin wrote:"）。照旧默认折起，`show the N quoted lines` 的 N 是有字的行数。引用之外什么也不剩时不折。
+- 远程图片默认不取（`images.mail = "click"`）。邮件里内嵌的图（`cid:`）这一版不显示。
 
 ### 18.5 ut-plugins 要做的（0.24 发出后）
 

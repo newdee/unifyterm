@@ -133,9 +133,20 @@ impl Visual {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Overlay<P> {
     Help,
-    Files { cursor: usize },
-    Preview { name: String, path: PathBuf, cursor: usize },
-    Confirm { text: String, then: P },
+    Files {
+        cursor: usize,
+    },
+    /// A file shown; `size` is a picture's, in pixels, read when it opened.
+    Preview {
+        name: String,
+        path: PathBuf,
+        size: Option<(u32, u32)>,
+        cursor: usize,
+    },
+    Confirm {
+        text: String,
+        then: P,
+    },
 }
 
 /// What is done with a message's file once it is on this machine.

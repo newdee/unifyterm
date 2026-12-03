@@ -209,8 +209,17 @@ pub struct Message {
     #[serde(default)]
     pub mine: bool,
     pub time: Millis,
-    /// Plain text: shown as it is, nothing in it is run or fetched.
+    /// Its words, read as `format` says: nothing in them is run, and images are fetched only as
+    /// the settings' `[images]` say.
     pub text: String,
+    /// How `text` is read: `text` (when not given), `markdown` or `html`. A word this version does
+    /// not know is read as `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// An `http` or `https` address that completes relative links and images in `text`: an
+    /// article's own address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// What it quotes, folded under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quoted: Option<String>,
@@ -218,6 +227,30 @@ pub struct Message {
     pub files: Vec<FileInfo>,
 }
 
+impl Message {
+    /// How its text is read; `Err` with the word when this version does not know it (read as text).
+    pub fn format(&self) -> Result<unifyterm_rich::Format, &str> {
+        match self.format.as_deref() {
+            None => Ok(unifyterm_rich::Format::Text),
+            Some(word) => unifyterm_rich::Format::of(word).ok_or(word),
+        }
+    }
+
+    /// Its text as blocks; what it quotes stays apart, in `quoted`.
+    pub fn read(&self) -> unifyterm_rich::Read {
+        let format = self.format().unwrap_or_default();
+        unifyterm_rich::read(format, &self.text, self.base.as_deref(), unifyterm_rich::Quotes::Keep)
+    }
+
+    /// Its text for an agent: Markdown and plain text as they are, HTML as the words shown, with
+    /// links' addresses.
+    pub fn for_agents(&self) -> String {
+        match self.format() {
+            Ok(unifyterm_rich::Format::Html) => self.read().doc.for_agents(),
+            _ => self.text.clone(),
+        }
+    }
+}
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FileInfo {

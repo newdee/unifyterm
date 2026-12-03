@@ -3,6 +3,7 @@
 //! (`docs/plan-plugins.md`). What is shown comes from the inbox's source (the mail's store, a
 //! plugin); how it is taken ([`keys`]) and drawn ([`look`]) is here.
 
+pub(crate) mod body;
 pub(crate) mod files;
 pub(crate) mod keys;
 pub(crate) mod look;

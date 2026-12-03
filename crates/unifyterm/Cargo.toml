@@ -60,6 +60,10 @@ unifyterm-process = { path = "../process" }
 unifyterm-plugin = { path = "../plugin" }
 # A plugin's secrets: where they are kept, with the settings' secrets.key_command.
 unifyterm-secrets = { path = "../secrets" }
+# Messages in Markdown or HTML, as the blocks a bubble draws.
+unifyterm-rich = { path = "../rich" }
+# A link's host, said after it (already in the tree through ureq).
+url = "2"
 # The mail's times, in the local time zone (already in the tree through imap).
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
@@ -68,7 +72,7 @@ ureq = { version = "3.5", features = ["json"] }
 unicode-width = "0.2"
 base64 = "0.22"
 # The same version GPUI draws with: its frames are this crate's.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 # The icon and the name Windows shows for the program are part of the program file:
 # the window, the taskbar and Explorer take them from there, not from an installer.

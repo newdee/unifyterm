@@ -53,6 +53,8 @@ pub struct Parsed {
     pub date_ms: Option<i64>,
     /// Its words: the text part, or the HTML part as text.
     pub text: String,
+    /// Its HTML part as written, when it has one (not one made from its text part).
+    pub html: Option<String>,
     pub attachments: Vec<Attachment>,
 }
 
@@ -79,6 +81,11 @@ pub fn parse(raw: &[u8]) -> Parsed {
         list.map(|list| list.iter().map(bare_id).filter(|id| !id.is_empty()).collect()).unwrap_or_default()
     };
     let text = message.body_text(0).map(std::borrow::Cow::into_owned).unwrap_or_default();
+    let html: Vec<String> = message
+        .html_body()
+        .filter(|part| matches!(part.kind(), mail_parser::PartKind::Html))
+        .filter_map(|part| part.text().map(std::borrow::Cow::into_owned))
+        .collect();
     let attachments = message
         .attachments()
         .map(|part| Attachment {
@@ -97,6 +104,7 @@ pub fn parse(raw: &[u8]) -> Parsed {
         subject: message.subject().unwrap_or_default().trim().to_owned(),
         date_ms: message.date().map(|date| date.to_timestamp().saturating_mul(1000)),
         text: tidy(&text),
+        html: (!html.is_empty()).then(|| html.join("\n")),
         attachments,
     }
 }
@@ -253,6 +261,19 @@ On Wed, Nov 25, 2026 at 4:30 PM me <me@example.com> wrote:\r\n\
             "{:?}",
             mail.text
         );
+        assert_eq!(
+            mail.html.as_deref(),
+            Some("<p>Hello <b>there</b></p><p>Second</p>"),
+            "the HTML part kept as written"
+        );
+        let both = "Subject: x\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nplain words\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>html words</p>\r\n--b--\r\n";
+        let mail = parse(both.as_bytes());
+        assert_eq!(
+            (mail.text.as_str(), mail.html.as_deref()),
+            ("plain words", Some("<p>html words</p>")),
+            "each part kept"
+        );
+        assert_eq!(parse(ANSWER.as_bytes()).html, None, "a text mail has no HTML: none is made from its text");
         let gbk = b"Subject: =?GBK?B?xOO6ww==?=\r\nContent-Type: text/plain; charset=gbk\r\n\r\n\xc4\xe3\xba\xc3\r\n";
         let mail = parse(gbk);
         assert_eq!((mail.subject.as_str(), mail.text.as_str()), ("你好", "你好"), "GBK, as Chinese mail often is");

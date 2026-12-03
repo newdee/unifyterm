@@ -205,6 +205,27 @@ const LATER: Letter = Letter {
     read: Read::Unseen,
 };
 
+/// A newsletter in HTML, laid out in tables, with a remote image, a one-pixel one and a quoted
+/// answer under it (0.24). Its id begins with h; it comes only when `FAKE_MAILBOX_IDS` names h.
+const HTML_MAIL: &str = concat!(
+    "Message-ID: <h1@example.com>\r\nFrom: Example Shop <news@shop.example.com>\r\nTo: me@example.com\r\n",
+    "Subject: Your order has shipped\r\nDate: Fri, 27 Nov 2026 12:00:00 +0800\r\nMIME-Version: 1.0\r\n",
+    "Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n",
+    "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour order has shipped. Track it at https://track.example.com/c/9f2e\r\n",
+    "--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
+    "<div style=\"background:#f4f4f4\"><table width=\"600\"><tr><td>",
+    "<img src=\"https://cdn.shop.example.com/logo.png\" alt=\"Example Shop\" width=\"160\" height=\"40\">",
+    "<h1>Your order has shipped</h1><p>Hi, order <b>#58213</b> left our warehouse today.</p>",
+    "<table><tr><th>Item</th><th>Qty</th><th>Price</th></tr><tr><td>USB-C cable, 2 m</td><td>2</td><td>$18.00</td></tr>",
+    "<tr><td>Travel adapter</td><td>1</td><td>$29.50</td></tr></table>",
+    "<p><a href=\"https://track.example.com/c/9f2e\">Track your parcel</a> · <a href=\"mailto:help@shop.example.com\">help@shop.example.com</a></p>",
+    "<form action=\"https://shop.example.com/rate\"><button>Rate us</button></form>",
+    "<img src=\"https://px.example.com/open.gif?id=58213\" width=\"1\" height=\"1\" alt=\"\">",
+    "<div class=\"gmail_quote\">On Thu, you wrote:<blockquote>Can you ship before Friday?</blockquote></div>",
+    "</td></tr></table></div>\r\n",
+    "--b--\r\n",
+);
+
 /// A mail with two files: the icon and a log. Its id begins with p.
 const WITH_FILES: &str = concat!(
     "Message-ID: <p1@example.com>\r\nFrom: =?utf-8?B?6L+Q57u05YC854+t?= <ops@example.com>\r\nTo: me@example.com\r\n",
@@ -248,6 +269,9 @@ fn main() {
     }
     if only.as_ref().is_none_or(|only| only.contains('p')) {
         fake.deliver("INBOX", WITH_FILES.as_bytes(), Read::Unseen);
+    }
+    if only.as_ref().is_some_and(|only| only.contains('h')) {
+        fake.deliver("INBOX", HTML_MAIL.as_bytes(), Read::Unseen);
     }
     if only.as_ref().is_none_or(|only| only.contains('m')) {
         fake.deliver("INBOX", many_files().as_bytes(), Read::Unseen);

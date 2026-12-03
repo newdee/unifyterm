@@ -283,6 +283,7 @@ mod tests {
             outgoing,
             seen: true,
             sent_by: None,
+            html: None,
         }
     }
 

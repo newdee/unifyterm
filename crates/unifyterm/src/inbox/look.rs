@@ -7,6 +7,7 @@ use gpui::{App, ClickEvent, FontWeight, Hsla, SharedString, Window, div, img, pr
 use crate::solid;
 use crate::theme::{Rgb, Theme};
 
+use super::body::{self, Body, Draw, Media, Open};
 use super::keys::Mode;
 
 /// The list: this share of the window, within these widths.
@@ -354,10 +355,9 @@ pub(crate) struct Bubble {
     /// Who wrote it, as the circle and the head show it.
     pub(crate) author: String,
     pub(crate) at_ms: i64,
-    /// Its words as shown: the quoted part left out, or not.
-    pub(crate) words: String,
-    /// How many quoted lines it has (0: none), and whether they show.
-    pub(crate) quoted: usize,
+    /// Its words, with what it quotes (and how many lines that is).
+    pub(crate) body: std::rc::Rc<Body>,
+    /// Whether the quoted part shows.
     pub(crate) open: bool,
     /// Its files: name and size in bytes.
     pub(crate) files: Vec<(String, u64)>,
@@ -370,17 +370,20 @@ pub(crate) struct Marks {
     pub(crate) selected: Option<std::ops::Range<usize>>,
 }
 
-/// A message as a bubble, `toggle` showing or hiding its quoted lines.
+/// A message as a bubble, `toggle` showing or hiding its quoted lines; `media` gives its images.
 pub(crate) fn bubble(
     theme: &Theme,
     widths: Widths,
     message: &Bubble,
     marks: &Marks,
     toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    media: &Media<'_>,
 ) -> gpui::AnyElement {
     let colors = Colors::of(theme);
     let widest = widths.bubble;
-    let wraps = widths.wraps(&message.words);
+    let flat = message.body.shown(if message.open { Open::Yes } else { Open::No });
+    // Blocks (a table, code, an image) take the bubble's width; plain words only when they wrap.
+    let wraps = !body::plain(flat) || widths.wraps(&flat.text);
     let mut bubble =
         div()
             .max_w(px(widest))
@@ -417,13 +420,22 @@ pub(crate) fn bubble(
                     .text_size(px(13.5))
                     // Words that wrap are given the width they wrap at: measured and drawn alike.
                     .when(wraps, |text| text.w(px(widest - BUBBLE_INSIDE)))
-                    .child(words(theme, &message.words, marks.selected.clone())),
+                    .child(body::draw(
+                        flat,
+                        &Draw {
+                            theme,
+                            media,
+                            key: message.key,
+                            selected: marks.selected.clone(),
+                            widest: widest - BUBBLE_INSIDE,
+                        },
+                    )),
             );
-    if message.quoted > 0 {
+    if message.body.quoted > 0 {
         let label = if message.open {
             "hide the quoted mail".to_owned()
         } else {
-            format!("show the {} quoted lines", message.quoted)
+            format!("show the {} quoted lines", message.body.quoted)
         };
         bubble = bubble.child(
             div()
@@ -459,21 +471,6 @@ pub(crate) fn bubble(
         .into_any_element()
 }
 
-/// A message's words: the part selected in VISUAL, when there is one, marked.
-fn words(theme: &Theme, words: &str, selected: Option<std::ops::Range<usize>>) -> gpui::AnyElement {
-    let text = SharedString::from(words.to_owned());
-    match selected {
-        Some(range) => {
-            let marked = gpui::HighlightStyle {
-                background_color: Some(solid(theme.ansi[3]).opacity(0.45)),
-                ..gpui::HighlightStyle::default()
-            };
-            gpui::StyledText::new(text).with_highlights(vec![(range, marked)]).into_any_element()
-        }
-        None => text.into_any_element(),
-    }
-}
-
 /// A group of keys in the help: its title, and each key with what it does.
 pub(crate) type Group = (SharedString, Vec<(SharedString, SharedString)>);
 
@@ -491,6 +488,8 @@ pub(crate) enum Card<'a> {
     Preview {
         name: &'a str,
         path: &'a std::path::Path,
+        /// A picture's size in pixels, when it is one whose size is read.
+        size: Option<(u32, u32)>,
     },
 }
 
@@ -555,9 +554,9 @@ pub(crate) fn card(theme: &Theme, window: f32, shown: &Card<'_>, scroll: &gpui::
                     )
             }))
             .child(div().text_size(px(12.)).text_color(colors.muted).child(SharedString::from((*said).to_owned()))),
-        Card::Preview { name, path } => card
+        Card::Preview { name, path, size } => card
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from((*name).to_owned())))
-            .child(preview(path, colors.ink)),
+            .child(preview(path, *size, colors.ink)),
     };
     div()
         .absolute()
@@ -593,11 +592,23 @@ fn help(theme: &Theme, groups: &[Group]) -> gpui::Div {
     }))
 }
 
+/// The widest and tallest a picture in a file's preview is drawn.
+const PREVIEW_WIDEST: f32 = 760.;
+const PREVIEW_TALLEST: f32 = 460.;
+
 /// A file shown in the window: a picture as it is, text as text, anything else said.
-fn preview(path: &std::path::Path, ink: Hsla) -> gpui::AnyElement {
+fn preview(path: &std::path::Path, size: Option<(u32, u32)>, ink: Hsla) -> gpui::AnyElement {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     if matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg") {
-        return img(path.to_path_buf()).max_w(px(760.)).max_h(px(460.)).into_any_element();
+        // Both sides given: `max_h` alone does not hold an image's height (see `pictures::fitted`).
+        // A picture whose size is not read (an SVG, one that is broken) is left to GPUI.
+        return match size {
+            Some((width, height)) => {
+                let (width, height) = crate::pictures::fitted(width, height, PREVIEW_WIDEST, PREVIEW_TALLEST);
+                img(path.to_path_buf()).w(px(width)).h(px(height)).into_any_element()
+            }
+            None => img(path.to_path_buf()).max_w(px(PREVIEW_WIDEST)).max_h(px(PREVIEW_TALLEST)).into_any_element(),
+        };
     }
     match std::fs::read(path) {
         Ok(bytes) if !bytes.contains(&0) => {

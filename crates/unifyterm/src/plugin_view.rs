@@ -21,6 +21,7 @@ mod threads;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -34,9 +35,10 @@ use unifyterm_plugin::manifest::{Action, Manifest, Scope, View, ViewKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{
     ActionRunParams, Compose, EventsListParams, FileGetParams, Item, ItemsListParams, Level, LogCloseParams,
-    LogOpenParams, RowGetParams, SeriesListParams, TabOpen, Thread, ThreadGetParams, Waiting,
+    LogOpenParams, Message, RowGetParams, SeriesListParams, TabOpen, Thread, ThreadGetParams, Waiting,
 };
 
+use crate::inbox::body::{Body, Open};
 use crate::inbox::keys::{self as inbox, Direction, Facts, Key, Mode, Outcome, Shape, Side, Step, Use, Zone, Zones};
 use crate::inbox::look::{self, Colors, Widths};
 use crate::plugins::{Shown, State};
@@ -154,6 +156,9 @@ pub(crate) struct PluginView {
     kept: threads::Kept,
     /// The messages whose quoted part shows.
     quotes_open: HashSet<String>,
+    /// The messages' words as read into blocks, and the images they name.
+    bodies: crate::inbox::body::Bodies,
+    pictures: crate::pictures::Pictures,
     nav: inbox::Nav<Pending>,
     /// What is being written, and what an input method is still composing.
     writing: Option<Writing>,
@@ -228,6 +233,8 @@ impl PluginView {
             thread: None,
             kept: threads::Kept::default(),
             quotes_open: HashSet::new(),
+            bodies: crate::inbox::body::Bodies::default(),
+            pictures: crate::pictures::Pictures::default(),
             nav: inbox::Nav::default(),
             writing: None,
             composing: String::new(),
@@ -1586,7 +1593,16 @@ impl PluginView {
         let texts: Vec<String> = self
             .thread
             .as_ref()
-            .map(|thread| thread.messages.iter().map(|message| message.text.clone()).collect())
+            .map(|thread| {
+                thread
+                    .messages
+                    .iter()
+                    .map(|message| {
+                        let open = if self.quotes_open.contains(&message.id) { Open::Yes } else { Open::No };
+                        self.body_of(message).shown(open).text.clone()
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_message().map_or(0, |message| message.files.len());
@@ -2035,7 +2051,8 @@ impl PluginView {
                 }
                 (Ok(path), Use::Preview) => {
                     this.note = None;
-                    this.nav.overlay = Some(inbox::Overlay::Preview { name, path, cursor: index });
+                    let size = image::image_dimensions(&path).ok();
+                    this.nav.overlay = Some(inbox::Overlay::Preview { name, path, size, cursor: index });
                 }
             }
         });
@@ -3172,36 +3189,98 @@ impl PluginView {
             .when(self.zones() == Zones::Four, |conversation| conversation.child(self.compose_box(cx)))
     }
 
+    /// A message's words as blocks, read once while it is the same.
+    fn body_of(&self, message: &Message) -> Rc<Body> {
+        let parts = [
+            message.id.as_str(),
+            message.text.as_str(),
+            message.format.as_deref().unwrap_or_default(),
+            message.base.as_deref().unwrap_or_default(),
+            message.quoted.as_deref().unwrap_or_default(),
+        ];
+        self.bodies.get(&parts, || {
+            if let Err(word) = message.format()
+                && self.bodies.first_time(word)
+            {
+                ::log::warn!("{}: a message's format {word:?} is not one this version knows: shown as text", self.name);
+            }
+            let quoted = message.quoted.as_deref().map(unifyterm_rich::Doc::text).unwrap_or_default();
+            Body::of(message.read().doc, quoted)
+        })
+    }
+
+    /// Fetches the image at `src` in the background, unless it is had or on its way.
+    fn fetch_picture(&mut self, src: String, cx: &mut Context<'_, Self>) {
+        if !self.pictures.begin(&src) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let got = crate::pictures::fetch_apart(src.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pictures.end(&src, got);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// With `images.plugins = "show"`: fetches the images of the conversation shown (not the
+    /// one-pixel ones, which show nothing).
+    fn fetch_shown_pictures(&mut self, cx: &mut Context<'_, Self>) {
+        if self.settings.config.images.plugins != unifyterm_config::Fetch::Show {
+            return;
+        }
+        let Some(thread) = &self.thread else { return };
+        let wanted: Vec<String> = thread
+            .messages
+            .iter()
+            .flat_map(|message| {
+                let body = self.body_of(message);
+                let open = if self.quotes_open.contains(&message.id) { Open::Yes } else { Open::No };
+                body.images(open).filter(|image| !image.pixel).map(|image| image.src.clone()).collect::<Vec<_>>()
+            })
+            .filter(|src| matches!(self.pictures.look(src), crate::pictures::Picture::Wait))
+            .collect();
+        for src in wanted {
+            self.fetch_picture(src, cx);
+        }
+    }
+
     /// The conversation's messages as bubbles.
     fn bubbles(&self, thread: &Thread, cx: &mut Context<'_, Self>) -> Vec<gpui::AnyElement> {
         let theme = &self.settings.theme;
+        let picture = |src: &str| self.pictures.look(src);
+        let fetch = |src: String| -> crate::inbox::body::OnClick {
+            Box::new(cx.listener(move |this, _, _, cx| this.fetch_picture(src.clone(), cx)))
+        };
+        let media = crate::inbox::body::Media {
+            mono: SharedString::from(self.settings.config.font.family.clone()),
+            picture: &picture,
+            fetch: &fetch,
+        };
         thread
             .messages
             .iter()
             .enumerate()
             .map(|(at, message)| {
                 let open = self.quotes_open.contains(&message.id);
-                let quoted = message.quoted.as_deref().unwrap_or_default();
-                let words = if open && !quoted.is_empty() {
-                    format!("{}\n\n{quoted}", message.text)
-                } else {
-                    message.text.clone()
-                };
+                let body = self.body_of(message);
+                let shown = &body.shown(if open { Open::Yes } else { Open::No }).text;
                 let marks = look::Marks {
                     cursor: self.nav.zone == Zone::Conversation && at == self.nav.message_at,
                     selected: self
                         .nav
                         .visual
                         .filter(|visual| self.nav.mode == Mode::Visual && visual.message == at)
-                        .map(|visual| visual.bytes(&message.text)),
+                        .map(|visual| visual.bytes(shown)),
                 };
                 let bubble = look::Bubble {
                     key: at,
                     mine: message.mine,
                     author: message.author.clone(),
                     at_ms: message.time,
-                    words,
-                    quoted: quoted.lines().count(),
+                    body: Rc::clone(&body),
                     open,
                     files: message.files.iter().map(|file| (file.name.clone(), file.bytes)).collect(),
                 };
@@ -3217,6 +3296,7 @@ impl PluginView {
                         }
                         cx.notify();
                     }),
+                    &media,
                 )
             })
             .collect()
@@ -3466,7 +3546,7 @@ impl PluginView {
                 cursor: *cursor,
                 said: "Enter opens with the system's program · s saves to Downloads · p shows it here.",
             },
-            inbox::Overlay::Preview { name, path, .. } => look::Card::Preview { name, path },
+            inbox::Overlay::Preview { name, path, size, .. } => look::Card::Preview { name, path, size: *size },
         };
         Some(look::card(&self.settings.theme, self.widths.window, &shown, &self.overlay_scroll))
     }
@@ -3608,6 +3688,7 @@ impl gpui::EntityInputHandler for PluginView {
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
+        self.fetch_shown_pictures(cx);
         // The question before a tab: when it is first drawn (its `y` waits from then).
         let asks_tab = matches!(&self.nav.overlay, Some(inbox::Overlay::Confirm { then: Pending::Tab(_), .. }));
         if !asks_tab {

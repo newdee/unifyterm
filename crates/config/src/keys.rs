@@ -95,7 +95,7 @@ impl Key {
             ("shell", _) | ("terminal", "scrollback") | ("prompt", "enabled") => Applies::NextTab,
             // The window starts its mail sync again with new mail settings; the secrets' key is
             // got from where the settings say each time they are opened.
-            ("font" | "theme" | "keys" | "prompt" | "mail" | "secrets", _)
+            ("font" | "theme" | "keys" | "prompt" | "mail" | "secrets" | "images", _)
             | ("terminal", "padding")
             | ("window", "tab_bar")
             | ("history", "candidates" | "limit")
@@ -120,7 +120,7 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 97] = [
+pub const KEYS: [Key; 99] = [
     setting("font.family", Kind::Text, "The font."),
     setting("font.size", Kind::Number { least: 6.0, most: 72.0 }, "The font's size, in pixels."),
     setting("font.line_height", Kind::Number { least: 1.0, most: 2.0 }, "A line's height as a multiple of the size."),
@@ -343,6 +343,16 @@ pub const KEYS: [Key; 97] = [
         "updates.check",
         Kind::Switch,
         "Once a day, ask GitHub whether a newer UnifyTerm is out, and name it in the row of tabs; and read the plugins' sources for a later version of a plugin installed from one.",
+    ),
+    setting(
+        "images.mail",
+        Kind::OneOf(&["click", "show"]),
+        "Images in mails: click fetches one when you click it (a sender's one-pixel image then cannot tell when you read it); show fetches them at once.",
+    ),
+    setting(
+        "images.plugins",
+        Kind::OneOf(&["click", "show"]),
+        "Images in plugins' messages (an article's pictures): show fetches them at once; click when you click one.",
     ),
     setting("mail.address", Kind::Text, "Your mail address: me@example.com. Empty: no mail."),
     setting(

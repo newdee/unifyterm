@@ -9,6 +9,7 @@ use unifyterm_mail::{Draft, Plan};
 
 use super::compose::Part;
 use super::{MailView, Read, Shown, Tone};
+use crate::inbox::body::Open;
 use crate::inbox::keys::{self as inbox, Facts, Key, Outcome, Shape, Side, Step, Zones};
 pub(super) use crate::inbox::keys::{Direction, Mode, Use, Zone};
 use crate::inbox::look;
@@ -107,7 +108,16 @@ impl MailView {
         let texts: Vec<String> = self
             .thread
             .as_ref()
-            .map(|thread| thread.mails.iter().map(|mail| mail.text.clone()).collect())
+            .map(|thread| {
+                thread
+                    .mails
+                    .iter()
+                    .map(|mail| {
+                        let open = if self.quotes_open.contains(&mail.id) { Open::Yes } else { Open::No };
+                        self.body_of(mail).shown(open).text.clone()
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_mail().map_or(0, |mail| mail.attachments.len());
@@ -408,7 +418,8 @@ impl MailView {
                     }
                     (Ok(path), Use::Preview) => {
                         this.note = None;
-                        this.nav.overlay = Some(Overlay::Preview { name, path, cursor: index });
+                        let size = image::image_dimensions(&path).ok();
+                        this.nav.overlay = Some(Overlay::Preview { name, path, size, cursor: index });
                     }
                 }
                 cx.notify();
@@ -526,7 +537,7 @@ impl MailView {
             Overlay::Help => look::Card::Help(&help),
             Overlay::Confirm { text, .. } => look::Card::Confirm(text),
             Overlay::Files { cursor } => look::Card::Files { files: &files, cursor: *cursor, said: FILES_SAID },
-            Overlay::Preview { name, path, .. } => look::Card::Preview { name, path },
+            Overlay::Preview { name, path, size, .. } => look::Card::Preview { name, path, size: *size },
         };
         Some(look::card(&self.settings.theme, self.widths.window, &shown, &self.overlay_scroll))
     }

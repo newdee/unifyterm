@@ -17,6 +17,7 @@ mod keys;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ use unifyterm_mail::{Filter, Plan, Status, Stopper, Store, Summary, Thread, mess
 use form::Form;
 pub(crate) use form::Purpose;
 
+use crate::inbox::body::{Bodies, Body, Media, Open};
 pub(super) use crate::inbox::look::Weight;
 use crate::inbox::look::{self, Colors, Widths};
 use crate::terminal::{Backdrop, Settings};
@@ -115,6 +117,9 @@ pub(crate) struct MailView {
     thread: Option<Thread>,
     /// The mails whose quoted part is shown.
     quotes_open: HashSet<i64>,
+    /// The mails' words as read into blocks, and the images they name.
+    bodies: Bodies,
+    pictures: crate::pictures::Pictures,
     /// The mail being written, and what an input method is still composing.
     compose: compose::Compose,
     composing: String,
@@ -179,6 +184,8 @@ impl MailView {
             chosen: None,
             thread: None,
             quotes_open: HashSet::new(),
+            bodies: Bodies::default(),
+            pictures: crate::pictures::Pictures::default(),
             compose: compose::Compose::default(),
             composing: String::new(),
             nav: keys::Nav::default(),
@@ -887,8 +894,17 @@ impl MailView {
                     ),
             )
             .child(self.button("archive", "Archive", Weight::Plain, cx.listener(|this, _, _, cx| this.archive(cx))));
+        let picture = |src: &str| self.pictures.look(src);
+        let fetch = |src: String| -> crate::inbox::body::OnClick {
+            Box::new(cx.listener(move |this, _, _, cx| this.fetch_picture(src.clone(), cx)))
+        };
+        let media = Media {
+            mono: SharedString::from(self.settings.config.font.family.clone()),
+            picture: &picture,
+            fetch: &fetch,
+        };
         let mut items: Vec<gpui::AnyElement> =
-            thread.mails.iter().enumerate().map(|(at, mail)| self.bubble(mail, at, cx)).collect();
+            thread.mails.iter().enumerate().map(|(at, mail)| self.bubble(mail, at, &media, cx)).collect();
         if let Some(draft) = &thread.draft {
             items.push(self.draft_box(draft, cx));
         }
@@ -936,18 +952,24 @@ impl MailView {
     }
 
     /// One mail as a bubble: theirs on the left, yours on the right.
-    fn bubble(&self, mail: &unifyterm_mail::Mail, at: usize, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
-        let (own, quoted) = message::fold_quote(&mail.text);
+    fn bubble(
+        &self,
+        mail: &unifyterm_mail::Mail,
+        at: usize,
+        media: &Media<'_>,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
         let open = self.quotes_open.contains(&mail.id);
         let id = mail.id;
-        let words = if open { mail.text.clone() } else { own };
+        let body = self.body_of(mail);
+        let shown = &body.shown(if open { Open::Yes } else { Open::No }).text;
         let marks = look::Marks {
             cursor: self.nav.zone == keys::Zone::Conversation && at == self.nav.message_at,
             selected: self
                 .nav
                 .visual
                 .filter(|visual| self.nav.mode == keys::Mode::Visual && visual.message == at)
-                .map(|visual| visual.bytes(&words)),
+                .map(|visual| visual.bytes(shown)),
         };
         let message = look::Bubble {
             key: usize::try_from(id).unwrap_or_default(),
@@ -958,8 +980,7 @@ impl MailView {
                 None => mail.from.shown().to_owned(),
             },
             at_ms: mail.at_ms,
-            words,
-            quoted,
+            body: Rc::clone(&body),
             open,
             files: mail
                 .attachments
@@ -978,8 +999,67 @@ impl MailView {
                 }
                 cx.notify();
             }),
+            media,
         )
     }
+
+    /// A mail's words as blocks, read once while it is the same: its HTML part when it has one,
+    /// else its text, the quoted part apart either way.
+    pub(super) fn body_of(&self, mail: &unifyterm_mail::Mail) -> Rc<Body> {
+        let id = mail.id.to_string();
+        let parts = [id.as_str(), mail.text.as_str(), mail.html.as_deref().unwrap_or_default()];
+        self.bodies.get(&parts, || {
+            if let Some(html) = &mail.html {
+                let read = unifyterm_rich::read(unifyterm_rich::Format::Html, html, None, unifyterm_rich::Quotes::Fold);
+                return Body::of(read.doc, read.quoted);
+            }
+            let (own, quoted) = message::fold_quote(&mail.text);
+            Body {
+                shut: unifyterm_rich::Doc::text(&own).flat(unifyterm_rich::Links::Host),
+                whole: (quoted > 0).then(|| unifyterm_rich::Doc::text(&mail.text).flat(unifyterm_rich::Links::Host)),
+                quoted,
+            }
+        })
+    }
+
+    /// Fetches the image at `src` in the background, unless it is had or on its way.
+    fn fetch_picture(&mut self, src: String, cx: &mut Context<'_, Self>) {
+        if !self.pictures.begin(&src) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let got = crate::pictures::fetch_apart(src.clone()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pictures.end(&src, got);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// With `images.mail = "show"`: fetches the images of the conversation shown (not the
+    /// one-pixel ones, which show nothing but that the mail was read).
+    fn fetch_shown_pictures(&mut self, cx: &mut Context<'_, Self>) {
+        if self.settings.config.images.mail != unifyterm_config::Fetch::Show {
+            return;
+        }
+        let Some(thread) = &self.thread else { return };
+        let wanted: Vec<String> = thread
+            .mails
+            .iter()
+            .flat_map(|mail| {
+                let body = self.body_of(mail);
+                let open = if self.quotes_open.contains(&mail.id) { Open::Yes } else { Open::No };
+                body.images(open).filter(|image| !image.pixel).map(|image| image.src.clone()).collect::<Vec<_>>()
+            })
+            .filter(|src| matches!(self.pictures.look(src), crate::pictures::Picture::Wait))
+            .collect();
+        for src in wanted {
+            self.fetch_picture(src, cx);
+        }
+    }
+
     /// The draft waiting in the conversation: a dashed box, with Drop, Edit and Send.
     fn draft_box(&self, draft: &unifyterm_mail::Draft, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
         let buttons = div()
@@ -1135,6 +1215,7 @@ impl Render for MailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // The widths follow the window, each time it is drawn: resized, full screen, another display.
         self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
+        self.fetch_shown_pictures(cx);
         let colors = self.colors();
         let right = if self.form.is_some() {
             self.form_panel(cx)

@@ -89,6 +89,13 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 /// Who sent a mail sent from here, when it was not the person (an agent, `mail.agents = "send"`).
 /// Made where it is not there yet: a file of an earlier version takes it as it is, and an earlier
 /// version passes it over.
+/// A mail's HTML part, as it came, beside the text `messages.body` keeps (0.24): one kept before
+/// has none. It goes with its mail.
+const HTML: &str = "CREATE TABLE IF NOT EXISTS html (
+    message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    body    TEXT NOT NULL
+);";
+
 const SENT_BY: &str = "CREATE TABLE IF NOT EXISTS sent_by (
     account    TEXT NOT NULL,
     message_id TEXT NOT NULL,
@@ -209,6 +216,10 @@ pub struct Mail {
     /// Who sent it from here, when it was not the person: the agent's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_by: Option<String>,
+    /// Its HTML part, when it came with one (and was kept by 0.24 or later): what the window draws.
+    /// Agents and programs are given `text`.
+    #[serde(skip)]
+    pub html: Option<String>,
 }
 
 /// An answer not sent yet.
@@ -316,6 +327,7 @@ impl Store {
             .flatten();
         if current.as_deref() == Some(SCHEMA_VERSION) {
             db.execute_batch(SENT_BY)?;
+            db.execute_batch(HTML)?;
             return Ok(Self { db });
         }
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -335,6 +347,7 @@ impl Store {
             tx.execute("INSERT INTO meta (key, value) VALUES ('schema', ?1)", [SCHEMA_VERSION])?;
         }
         tx.execute_batch(SENT_BY)?;
+        tx.execute_batch(HTML)?;
         tx.commit()?;
         Ok(Self { db })
     }
@@ -489,6 +502,9 @@ impl Store {
             ],
         )?;
         let message = tx.last_insert_rowid();
+        if let Some(html) = &mail.html {
+            tx.execute("INSERT INTO html (message, body) VALUES (?1, ?2)", params![message, html])?;
+        }
         for id in named {
             tx.execute(
                 "INSERT OR IGNORE INTO ids (account, message_id, thread_id) VALUES (?1, ?2, ?3)",
@@ -652,7 +668,8 @@ impl Store {
         let mut list = self.db.prepare(
             "SELECT id, message_id, from_name, from_addr, reply_to, to_json, cc_json, subject, at, body, files_json,
                     refs, outgoing, seen,
-                    (SELECT s.by FROM sent_by s WHERE s.account = messages.account AND s.message_id = messages.message_id)
+                    (SELECT s.by FROM sent_by s WHERE s.account = messages.account AND s.message_id = messages.message_id),
+                    (SELECT h.body FROM html h WHERE h.message = messages.id)
              FROM messages WHERE thread_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2",
         )?;
         let rows = list.query_map(params![thread, limit], |row| {
@@ -672,12 +689,29 @@ impl Store {
                 row.get::<_, bool>(12)?,
                 row.get::<_, bool>(13)?,
                 row.get::<_, Option<String>>(14)?,
+                row.get::<_, Option<String>>(15)?,
             ))
         })?;
         let mut mails = Vec::new();
         for row in rows {
-            let (id, message_id, name, addr, reply_to, to, cc, subject, at, text, files, refs, outgoing, seen, sent_by) =
-                row?;
+            let (
+                id,
+                message_id,
+                name,
+                addr,
+                reply_to,
+                to,
+                cc,
+                subject,
+                at,
+                text,
+                files,
+                refs,
+                outgoing,
+                seen,
+                sent_by,
+                html,
+            ) = row?;
             mails.push(Mail {
                 id,
                 message_id,
@@ -693,6 +727,7 @@ impl Store {
                 outgoing,
                 seen,
                 sent_by,
+                html,
             });
         }
         Ok(mails)
@@ -1018,6 +1053,45 @@ mod tests {
             Added::New { thread, .. } => thread,
             Added::Known => panic!("expected a new mail"),
         }
+    }
+
+    #[test]
+    fn a_mails_html_is_kept_beside_its_text_and_goes_with_it() {
+        let mut store = Store::in_memory().expect("store");
+        let html = Parsed {
+            html: Some("<p>words of a1</p>".to_owned()),
+            ..mail("a1", "lin@example.com", "发布", &[], 1000)
+        };
+        let thread = thread_of(add(&mut store, "INBOX", 1, &html));
+        add(&mut store, "INBOX", 2, &mail("a2", "lin@example.com", "Re: 发布", &["a1"], 2000));
+        let mails = store.thread(thread).expect("read").expect("there").mails;
+        assert_eq!(mails[0].html.as_deref(), Some("<p>words of a1</p>"));
+        assert_eq!(mails[0].text, "words of a1", "the text is kept too: agents and search read it");
+        assert_eq!(mails[1].html, None, "a mail with no HTML part has none");
+        let json = serde_json::to_string(&mails[0]).expect("json");
+        assert!(!json.contains("<p>"), "programs and agents are given the text, not the HTML: {json}");
+        store.forget_account(ME).expect("forgotten");
+        let left: i64 = store.db.query_row("SELECT count(*) FROM html", [], |row| row.get(0)).expect("count");
+        assert_eq!(left, 0, "the HTML goes with its mail");
+    }
+    #[test]
+    fn a_file_of_before_html_takes_the_table_and_its_mails_show_their_text() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("mail.db");
+        let mut store = Store::open(&path).expect("open");
+        let thread = thread_of(add(&mut store, "INBOX", 1, &mail("a1", "lin@example.com", "发布", &[], 1000)));
+        store.db.execute_batch("DROP TABLE html").expect("as a file of 0.23 has it");
+        drop(store);
+        let mut store = Store::open(&path).expect("opened again: the table made");
+        let mails = store.thread(thread).expect("read").expect("there").mails;
+        assert_eq!((mails[0].text.as_str(), mails[0].html.as_deref()), ("words of a1", None), "kept before: text only");
+        let html = Parsed {
+            html: Some("<p>new</p>".to_owned()),
+            ..mail("a2", "lin@example.com", "Re: 发布", &["a1"], 2000)
+        };
+        add(&mut store, "INBOX", 2, &html);
+        let mails = store.thread(thread).expect("read").expect("there").mails;
+        assert_eq!(mails[1].html.as_deref(), Some("<p>new</p>"), "a mail that comes now keeps its HTML");
     }
 
     #[test]

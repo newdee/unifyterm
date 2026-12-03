@@ -296,7 +296,7 @@ fn thread_text(thread: &Thread) -> String {
         let files: Vec<String> = message.files.iter().map(|file| one_line(&file.name)).collect();
         let files = if files.is_empty() { String::new() } else { format!(" · files: {}", files.join(", ")) };
         let _ = writeln!(text, "- {} · {}{files}", one_line(&message.author), time(message.time));
-        text.push_str(&indented(&message.text));
+        text.push_str(&indented(&message.for_agents()));
     }
     if let Some(draft) = thread.draft.as_deref().filter(|draft| !draft.trim().is_empty()) {
         text.push_str("- a draft, not sent:\n");
@@ -443,6 +443,7 @@ fn time(millis: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Message;
 
     #[test]
     fn a_moment_is_written_as_a_utc_date_and_time() {
@@ -459,5 +460,34 @@ mod tests {
         assert_eq!(one_line(&"x".repeat(300)).chars().count(), LINE_MOST + 1, "cut, and said so");
         assert_eq!(indented("one\ntwo"), "  one\n  two\n");
         assert_eq!(indented("a\u{1b}[31mred"), "  a [31mred\n", "no escape reaches the agent's terminal");
+    }
+
+    #[test]
+    fn an_agent_reads_html_as_words_and_markdown_as_it_is() {
+        let message = |format: Option<&str>, text: &str| Message {
+            id: "1".to_owned(),
+            author: "Lin".to_owned(),
+            text: text.to_owned(),
+            format: format.map(str::to_owned),
+            base: Some("https://e.com/post/".to_owned()),
+            ..Message::default()
+        };
+        let thread = Thread {
+            id: "t".to_owned(),
+            title: "T".to_owned(),
+            messages: vec![
+                message(Some("html"), "<h2>News</h2><p>See <a href=\"more\">more</a><script>x()</script></p>"),
+                message(Some("markdown"), "**bold** [link](https://e.com)"),
+                message(None, "<b>plain</b>"),
+                message(Some("asciidoc"), "*a*"),
+            ],
+            ..Thread::default()
+        };
+        let text = thread_text(&thread);
+        assert!(text.contains("  News\n  \n  See more <https://e.com/post/more>\n"), "{text}");
+        assert!(!text.contains("script") && !text.contains("x()"), "{text}");
+        assert!(text.contains("  **bold** [link](https://e.com)\n"), "markdown as it is: {text}");
+        assert!(text.contains("  <b>plain</b>\n"), "text as it is: {text}");
+        assert!(text.contains("  *a*\n"), "a format it does not know, as text: {text}");
     }
 }

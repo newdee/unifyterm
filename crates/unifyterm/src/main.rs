@@ -23,6 +23,7 @@ mod link;
 mod logging;
 mod mailbox;
 mod marks;
+mod pictures;
 mod plugin_panel;
 mod plugin_side;
 mod plugin_view;
