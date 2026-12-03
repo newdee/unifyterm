@@ -143,6 +143,13 @@ impl Filling {
         }
     }
 
+    /// Whether a key that types text ([`crate::inbox::keys::types_text`]) is let go, its text to come as
+    /// text ([`Self::typed`]): while a field is written in, but for the keys that are the form's
+    /// there.
+    pub(crate) fn lets_text_through(&self, key: &Key) -> bool {
+        self.editing && !matches!(key.name.as_str(), "enter" | "escape" | "tab" | "backspace")
+    }
+
     /// A key; what it asks of the window, `None` when it is not the form's.
     pub(crate) fn key(&mut self, key: &Key) -> Option<Asked> {
         let name = key.name.as_str();
@@ -186,8 +193,7 @@ impl Filling {
             }
             "up" if kind == FieldKind::People => self.offered_at = self.offered_at.saturating_sub(1),
             "backspace" => return Some(self.backspace()),
-            // A typed key is text: it comes as text (`typed`), not as a key.
-            _ if key.typed.is_some() => return Some(Asked::Done),
+            // A key that types text is not the form's: see `lets_text_through`.
             _ => return None,
         }
         Some(Asked::Done)
@@ -613,6 +619,63 @@ mod tests {
         assert_eq!(filling.at, 3);
         filling.held[3] = Held::Text("09:05".into());
         assert!(matches!(filling.key(&ctrl_enter()), Some(Asked::Submit(_))));
+    }
+
+    const NONE: gpui::Modifiers =
+        gpui::Modifiers { control: false, alt: false, shift: false, platform: false, function: false };
+    const CTRL: gpui::Modifiers = gpui::Modifiers { control: true, ..NONE };
+
+    /// A key as GPUI gives it: `key_char` is what it types, none for a named key.
+    fn stroke(key: &str, key_char: Option<&str>, modifiers: gpui::Modifiers) -> gpui::Keystroke {
+        gpui::Keystroke { modifiers, key: key.into(), key_char: key_char.map(str::to_owned) }
+    }
+
+    /// A key pressed as the window takes it (`PluginView::key_down`): one let go comes back as its
+    /// text, as GPUI gives a key not taken to the input handler (Space's text is a space); one the
+    /// form takes comes as a key. What is let go is said.
+    fn press(filling: &mut Filling, keys: &gpui::Keystroke) -> bool {
+        let key = Key::of(keys);
+        let let_go = crate::inbox::keys::types_text(keys) && filling.lets_text_through(&key);
+        if let_go {
+            let text = keys.key_char.clone().unwrap_or_else(|| " ".to_owned());
+            filling.typed(&text);
+        } else {
+            filling.key(&key);
+        }
+        let_go
+    }
+
+    #[test]
+    fn letters_typed_into_a_field_are_let_go_and_come_back_as_text() {
+        let mut filling = filling();
+        assert!(!press(&mut filling, &stroke("i", Some("i"), NONE)), "i is the form's: writing in the title");
+        assert!(filling.editing);
+        for (key, typed) in [("a", "a"), ("b", "b"), ("c", "c"), ("x", "X"), ("1", "1"), ("/", "/")] {
+            assert!(press(&mut filling, &stroke(key, Some(typed), NONE)), "{typed} is text");
+        }
+        // Space as each system gives it: on Windows a named key with no character, elsewhere with one.
+        assert!(press(&mut filling, &stroke("space", None, NONE)), "Space on Windows");
+        assert!(press(&mut filling, &stroke("space", Some(" "), NONE)), "Space elsewhere");
+        assert_eq!(filling.held[0], Held::Text("abcX1/  ".into()), "each typed key's text is in the field");
+        // The keys that are the form's, while writing, are still taken; a key with Ctrl is not text.
+        for (key, typed) in [("enter", None), ("escape", None), ("tab", None), ("backspace", None), ("delete", None)] {
+            assert!(
+                !crate::inbox::keys::types_text(&stroke(key, typed, NONE))
+                    || !filling.lets_text_through(&Key::of(&stroke(key, typed, NONE))),
+                "{key}"
+            );
+        }
+        assert!(!press(&mut filling, &stroke("a", Some("a"), CTRL)), "Ctrl+A is not text");
+        assert!(!press(&mut filling, &stroke("space", None, CTRL)), "Ctrl+Space is not text");
+        assert!(!press(&mut filling, &stroke("backspace", None, NONE)));
+        assert!(!press(&mut filling, &stroke("backspace", None, NONE)));
+        assert_eq!(filling.held[0], Held::Text("abcX1/".into()), "Backspace takes the last off");
+        // Not writing: the letters are the form's keys again, none goes into a field.
+        assert!(!press(&mut filling, &stroke("escape", None, NONE)));
+        assert!(!filling.editing);
+        assert!(!press(&mut filling, &stroke("j", Some("j"), NONE)), "j moves, it is not text");
+        assert!(!press(&mut filling, &stroke("space", None, NONE)), "nor is Space");
+        assert_eq!((filling.at, filling.held[0].clone()), (1, Held::Text("abcX1/".into())));
     }
 
     #[test]

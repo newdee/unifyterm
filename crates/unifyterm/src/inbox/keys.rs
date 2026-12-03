@@ -45,6 +45,17 @@ impl Key {
     }
 }
 
+/// Whether the key types text, its text then coming as text through the input handler (only when
+/// the key is let go: a key taken stops the system making its text; on Windows no character
+/// message comes at all): a key with characters and no Ctrl, Alt or Cmd held, or Space, which is a
+/// named key on Windows with no character in the key itself.
+pub(crate) fn types_text(keys: &gpui::Keystroke) -> bool {
+    let held = keys.modifiers.control || keys.modifiers.alt || keys.modifiers.platform;
+    let characters =
+        keys.key_char.as_deref().is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control));
+    !held && (keys.key == "space" || characters)
+}
+
 /// The zones, in the order 1 to 4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Zone {

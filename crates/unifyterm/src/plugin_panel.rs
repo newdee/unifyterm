@@ -96,8 +96,7 @@ impl PluginPanel {
         let keys = &event.keystroke;
         let held = keys.modifiers.control || keys.modifiers.alt || keys.modifiers.platform;
         let stroke = Stroke::of(keys);
-        let text = keys.key_char.as_deref().is_some_and(|text| !text.chars().any(char::is_control));
-        if text && !held {
+        if crate::inbox::keys::types_text(keys) {
             return;
         }
         // The panel's own key, and the window's, still reach the window while a key is not being

@@ -1543,8 +1543,14 @@ impl PluginView {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let key = Key::of(&event.keystroke);
-        // A form takes every key while it is open (a confirmation over it first).
-        if self.nav.overlay.is_none() && self.filling.is_some() {
+        // A form takes every key while it is open (a confirmation over it first), but a key that
+        // types text into a field: that one goes on, so that its text comes, as text.
+        if self.nav.overlay.is_none()
+            && let Some(filling) = &self.filling
+        {
+            if inbox::types_text(&event.keystroke) && filling.lets_text_through(&key) {
+                return;
+            }
             self.form_key(&key, cx);
             cx.stop_propagation();
             cx.notify();
