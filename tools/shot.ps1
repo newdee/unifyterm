@@ -6,8 +6,11 @@
 # is taken from the window (PrintWindow): neither needs the window to be in
 # front, and nothing is ever typed into another program.
 #
-# -Type: plain characters are sent as text (WM_CHAR, the path an input
-# method's finished text takes, so Chinese works). In braces:
+# -Type: a plain character that a key of this keyboard types (with Shift or
+# not) is sent as that key going down, which the window itself turns into the
+# character, as with a real keyboard: a window that takes the key gets no text.
+# Any other character (Chinese) is sent as text (WM_CHAR, the path an input
+# method's finished text takes). In braces:
 #   {ENTER} {ESC} {TAB} {BACKSPACE} {UP} {DOWN} {LEFT} {RIGHT} {HOME} {END}
 #   {DELETE} {PGUP} {PGDN} {SPACE} {F1}..{F12}  a key
 #   {WAIT:500}                               pause, in milliseconds
@@ -106,6 +109,24 @@ public static class Win {
         SetKeyboardState(before);
         AttachThreadInput(me, them, false);
     }
+
+    [DllImport("user32.dll")] static extern short VkKeyScanW(char c);
+    [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint type);
+    // A character as the keyboard types it: its key goes down (with Shift held when it needs it)
+    // and the window makes the character from the key itself (TranslateMessage), only when it lets
+    // the key go. False: no key of this keyboard types it alone or with Shift.
+    public static bool Typed(IntPtr h, char c) {
+        short found = VkKeyScanW(c);
+        if (found == -1 || c < ' ') return false;
+        int vk = found & 0xFF, shifts = (found >> 8) & 0xFF;
+        if ((shifts & ~1) != 0) return false;
+        // The keys sent before are read first: Shift held now must not reach them.
+        if (shifts == 1) { System.Threading.Thread.Sleep(80); Combo(h, false, true, false, vk); return true; }
+        long scan = (long)MapVirtualKeyW((uint)vk, 0) << 16;
+        PostMessageW(h, WM_KEYDOWN, (IntPtr)vk, (IntPtr)(1 | scan));
+        PostMessageW(h, WM_KEYUP, (IntPtr)vk, (IntPtr)(0xC0000001L | scan));
+        return true;
+    }
 }
 '@
 [void][Win]::SetProcessDPIAware()
@@ -197,7 +218,10 @@ foreach ($part in [regex]::Split($Type, '(\{[A-Z0-9]+(?::[^}]*)?\})')) {
         }
         Start-Sleep -Milliseconds 40
     } else {
-        foreach ($c in $part.ToCharArray()) { [Win]::Char($h, $c); Start-Sleep -Milliseconds 8 }
+        foreach ($c in $part.ToCharArray()) {
+            if (-not [Win]::Typed($h, $c)) { [Win]::Char($h, $c) }
+            Start-Sleep -Milliseconds 8
+        }
     }
 }
 Start-Sleep -Seconds $After
