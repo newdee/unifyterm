@@ -63,21 +63,9 @@ impl PluginPanel {
         cx.notify();
     }
 
-    /// What is being done in the background; none: nothing.
-    pub(crate) fn busy(&mut self, busy: Option<String>, cx: &mut Context<'_, Self>) {
-        self.model.busy = busy;
-        cx.notify();
-    }
-
     /// Says `text` at the panel's foot.
     pub(crate) fn say(&mut self, text: String, cx: &mut Context<'_, Self>) {
         self.model.said = Some(text);
-        cx.notify();
-    }
-
-    /// Asks `sheet` before anything is changed.
-    pub(crate) fn ask(&mut self, sheet: Sheet, cx: &mut Context<'_, Self>) {
-        self.model.sheet = Some(sheet);
         cx.notify();
     }
 
@@ -102,7 +90,7 @@ impl PluginPanel {
         // The panel's own key, and the window's, still reach the window while a key is not being
         // chosen: Ctrl-Shift-P closes the panel again.
         let add_source = keys.modifiers.alt && !keys.modifiers.control && keys.key == "a";
-        if self.model.choosing.is_none() && self.model.sheet.is_none() && held && !add_source {
+        if self.model.choosing.is_none() && self.model.question(&self.snapshot).is_none() && held && !add_source {
             return;
         }
         let asked = self.model.key(&stroke, None, &self.snapshot);
@@ -293,7 +281,11 @@ impl PluginPanel {
                     Origin::Program(program) => format!("program {program}"),
                 };
                 let mut facts: Vec<(String, Hsla)> = vec![(origin, colors.muted)];
-                if let Some(latest) = &one.latest {
+                if let Some(busy) = self.snapshot.plugin_busy(&one.name) {
+                    facts.push((busy, colors.waiting));
+                } else if let Some(why) = self.snapshot.failed.get(&one.name) {
+                    facts.push((format!("failed: {why}"), colors.wrong));
+                } else if let Some(latest) = &one.latest {
                     facts.push((format!("{latest} is out"), colors.waiting));
                 }
                 if one.agents == unifyterm_config::Agents::Send {
@@ -415,60 +407,72 @@ impl PluginPanel {
                     rows.push(empty("Nothing found in the sources.".to_owned(), &colors).into_any_element());
                 }
                 for (index, offer) in shown.into_iter().enumerate() {
-                    let at = sources + index;
-                    let built = offer.offered.builds.contains_key(&unifyterm_plugin::source::platform());
-                    let mut line = offer.offered.description.clone();
-                    if !offer.offered.needs.is_empty() {
-                        let _ = write!(line, " · needs {}", offer.offered.needs.join(", "));
-                    }
-                    if !built {
-                        line.push_str(" · not built for this system");
-                    }
-                    let state = match &offer.installed {
-                        Some(version) => format!("installed {version}"),
-                        None => String::new(),
-                    };
-                    rows.push(
-                        self.row("panel-offer", at)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.model.cursor = at;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(SharedString::from(offer.offered.title.clone())),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(colors.muted)
-                                                    .child(SharedString::from(offer.offered.version.clone())),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(11.5))
-                                            .text_color(colors.muted)
-                                            .child(SharedString::from(line)),
-                                    ),
-                            )
-                            .child(div().text_size(px(11.)).text_color(colors.muted).child(SharedString::from(state)))
-                            .into_any_element(),
-                    );
+                    rows.push(self.offer_row(offer, sources + index, cx));
                 }
             }
         }
         rows
+    }
+
+    /// A plugin a source offers: its title, version and what it is; then whether it is installed,
+    /// or what is being done to it.
+    fn offer_row(&self, offer: &model::Offer, at: usize, cx: &mut Context<'_, Self>) -> gpui::AnyElement {
+        let colors = self.colors();
+        let built = offer.offered.builds.contains_key(&unifyterm_plugin::source::platform());
+        let mut line = offer.offered.description.clone();
+        if !offer.offered.needs.is_empty() {
+            let _ = write!(line, " · needs {}", offer.offered.needs.join(", "));
+        }
+        if !built {
+            line.push_str(" · not built for this system");
+        }
+        let name = &offer.offered.name;
+        let (state, state_color) =
+            match (self.snapshot.plugin_busy(name), self.snapshot.failed.get(name), &offer.installed) {
+                (Some(busy), _, _) => (busy, colors.waiting),
+                (None, Some(why), _) => (format!("failed: {why}"), colors.wrong),
+                (None, None, Some(version)) => (format!("installed {version}"), colors.muted),
+                (None, None, None) => (String::new(), colors.muted),
+            };
+        self.row("panel-offer", at)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.model.cursor = at;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(SharedString::from(offer.offered.title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(colors.muted)
+                                    .child(SharedString::from(offer.offered.version.clone())),
+                            ),
+                    )
+                    .child(
+                        div().truncate().text_size(px(11.5)).text_color(colors.muted).child(SharedString::from(line)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(220.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(state_color)
+                    .child(SharedString::from(state)),
+            )
+            .into_any_element()
     }
 
     /// The question asked before something is changed, over the panel.
@@ -477,8 +481,8 @@ impl PluginPanel {
     fn sheet(&self, cx: &mut Context<'_, Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let colors = self.colors();
         let mono = SharedString::from(self.settings.config.font.family.clone());
-        let sheet = self.model.sheet.as_ref()?;
-        let look = SheetLook::of(sheet);
+        let sheet = self.model.question(&self.snapshot)?;
+        let look = SheetLook::of(&sheet);
         let title = self.sheet_head(&look, &mono);
         let facts = look.asked.map(|asked| self.sheet_facts(asked));
         let boxed = look.boxed.clone().map(|text| {
@@ -748,12 +752,11 @@ impl PluginPanel {
                     .child(key),
             )
     }
-    /// The panel's foot: what the keys do here, or what was said, or what is being done.
+    /// The panel's foot: what the keys do here, or what was said; under it, what is being done in
+    /// the background, each thing apart.
     fn foot(&self) -> gpui::Div {
         let colors = self.colors();
-        let (text, color) = if let Some(busy) = &self.model.busy {
-            (busy.clone(), colors.waiting)
-        } else if let Some(choosing) = &self.model.choosing {
+        let (text, color) = if let Some(choosing) = &self.model.choosing {
             let text = match choosing {
                 Choosing::View { name } => {
                     let views = self
@@ -791,6 +794,7 @@ impl PluginPanel {
             };
             (keys.to_owned(), colors.muted)
         };
+        let working = self.snapshot.working.values().cloned().collect::<Vec<_>>().join(" · ");
         div()
             .px_3()
             .py(px(6.))
@@ -799,6 +803,9 @@ impl PluginPanel {
             .text_size(px(11.5))
             .text_color(color)
             .child(SharedString::from(text))
+            .children(
+                (!working.is_empty()).then(|| div().text_color(colors.waiting).child(SharedString::from(working))),
+            )
     }
 }
 
@@ -1040,6 +1047,34 @@ impl<'a> SheetLook<'a> {
                     ("Esc", &format!("Stay at {from}")),
                 )
             },
+            Sheet::Held(held) => {
+                let (title, version, yes, no) = match &held.from {
+                    Some(from) => (
+                        format!("Look before updating {}", held.asked.title),
+                        format!("{from} → {}", held.asked.version),
+                        "Update",
+                        format!("Stay at {from}"),
+                    ),
+                    None => (
+                        format!("Look before installing {}", held.asked.title),
+                        held.asked.version.clone(),
+                        "Install",
+                        "Not now".to_owned(),
+                    ),
+                };
+                Self {
+                    asked: Some(&held.asked),
+                    version: Some(version),
+                    warning: Some(RIGHTS),
+                    ..plain(
+                        title,
+                        vec!["It was downloaded, and it is not what was said yes to: see the marked lines."],
+                        ("Y", yes),
+                        Weight::Go,
+                        ("Esc", &no),
+                    )
+                }
+            }
             Sheet::Remove { name } => plain(
                 format!("Remove {name}?"),
                 vec![

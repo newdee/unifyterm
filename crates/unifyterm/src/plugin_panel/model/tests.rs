@@ -73,6 +73,7 @@ fn snapshot() -> Snapshot {
             offers: vec![offer("feishu", "0.2.1", Some("0.2.1")), offer("weather", "0.1.0", None)],
             unread: Vec::new(),
         },
+        ..Snapshot::default()
     }
 }
 
@@ -147,7 +148,10 @@ fn the_installed_page_does_what_its_letters_say_and_asks_before_removing() {
     assert_eq!(panel.key(&stroke("u"), Some("u"), &all), Ask::Nothing, "no later version");
     assert!(panel.said.as_deref().is_some_and(|said| said.contains("no later version")));
     panel.key(&stroke("down"), None, &all);
-    assert_eq!(panel.key(&stroke("u"), Some("u"), &all), Ask::PrepareUpdate("github".into()));
+    assert_eq!(panel.key(&stroke("u"), Some("u"), &all), Ask::Nothing, "asked first");
+    assert!(matches!(&panel.sheet, Some(Sheet::Update { name, from, asked })
+        if name == "github" && from == "0.1.0" && asked.version == "0.2.0"));
+    assert_eq!(panel.key(&stroke("escape"), None, &all), Ask::Nothing);
     assert_eq!(panel.key(&stroke("x"), Some("x"), &all), Ask::Nothing);
     assert_eq!(panel.sheet, Some(Sheet::Remove { name: "github".into() }));
     assert_eq!(panel.key(&stroke("t"), Some("t"), &all), Ask::Nothing, "while asked, other keys do nothing");
@@ -214,7 +218,11 @@ fn the_install_page_lists_the_sources_then_what_is_not_installed_first() {
     panel.key(&stroke("x"), Some("x"), &all);
     assert_eq!(panel.key(&stroke("y"), Some("y"), &all), Ask::RemoveSource("https://example.com/p.json".into()));
     panel.key(&stroke("down"), None, &all);
-    assert_eq!(panel.key(&stroke("enter"), None, &all), Ask::PrepareInstall(offer("weather", "0.1.0", None)));
+    assert_eq!(panel.key(&stroke("enter"), None, &all), Ask::Nothing, "asked first");
+    assert!(
+        matches!(&panel.sheet, Some(Sheet::Install { offer: asked_for, .. }) if asked_for.offered.name == "weather")
+    );
+    panel.key(&stroke("escape"), None, &all);
     panel.key(&stroke("down"), None, &all);
     assert_eq!(panel.key(&stroke("enter"), None, &all), Ask::Nothing, "installed: said, not installed again");
     assert_eq!(panel.said.as_deref(), Some("feishu 0.2.1 is installed"));
@@ -238,33 +246,39 @@ fn the_install_page_lists_the_sources_then_what_is_not_installed_first() {
     assert!(panel.sheet.is_none());
 }
 
-#[test]
-fn an_install_or_an_update_is_done_only_on_yes() {
-    let all = snapshot();
-    let asked = Asked {
-        name: "weather".into(),
-        title: "Weather".into(),
-        version: "0.1.0".into(),
+fn asked(name: &str, version: &str) -> Asked {
+    Asked {
+        name: name.into(),
+        title: name.into(),
+        version: version.into(),
         about: String::new(),
         icon: "W".into(),
         accent: None,
-        facts: vec![],
-    };
-    let mut panel = Panel {
-        sheet: Some(Sheet::Install { offer: offer("weather", "0.1.0", None), asked: asked.clone() }),
-        ..Panel::default()
-    };
-    assert_eq!(panel.key(&stroke("escape"), None, &all), Ask::Forget, "not taken: what was downloaded goes");
-    panel.sheet = Some(Sheet::Install { offer: offer("weather", "0.1.0", None), asked: asked.clone() });
+        facts: vec![Fact::heed("Version", "the source says 0.1.0, the program says 0.1.1".into())],
+    }
+}
+
+#[test]
+fn an_install_or_an_update_is_asked_before_anything_is_downloaded_and_begun_only_on_yes() {
+    let all = snapshot();
+    let mut panel = Panel { page: Page::Install, cursor: 2, ..Panel::default() };
+    panel.key(&stroke("enter"), None, &all);
+    let Some(Sheet::Install { asked, .. }) = panel.sheet.clone() else { panic!("asked: {:?}", panel.sheet) };
+    let labels: Vec<&str> = asked.facts.iter().map(|fact| fact.label).collect();
+    assert_eq!(labels, ["Built", "From", "After yes"], "what the source says; no build for this system: heeded");
+    assert!(asked.facts[0].heeded() && !asked.facts[1].heeded());
+    assert_eq!((asked.title.as_str(), asked.version.as_str(), asked.icon.as_str()), ("weather", "0.1.0", "W"));
+    assert_eq!(panel.key(&stroke("escape"), None, &all), Ask::Nothing, "not taken: nothing was downloaded");
+    assert_eq!(panel.said.as_deref(), Some("nothing changed"));
+    panel.key(&stroke("enter"), None, &all);
     assert_eq!(panel.key(&stroke("y"), Some("y"), &all), Ask::Install(offer("weather", "0.1.0", None)));
-    panel.sheet = Some(Sheet::Update {
-        name: "github".into(),
-        from: "0.1.0".into(),
-        asked: Asked { version: "0.2.0".into(), ..asked },
-    });
+    assert!(panel.sheet.is_none());
+    let mut installed = Panel { page: Page::Installed, cursor: 1, ..Panel::default() };
+    installed.key(&stroke("u"), Some("u"), &all);
     assert_eq!(
-        panel.key(&stroke("y"), Some("y"), &all),
-        Ask::Update { name: "github".into(), version: "0.2.0".into() }
+        installed.key(&stroke("y"), Some("y"), &all),
+        Ask::Update { name: "github".into(), version: "0.2.0".into() },
+        "the version said yes to goes with it"
     );
     let mut fresh = Panel { page: Page::Install, query: "x".into(), said: Some("old".into()), ..Panel::default() };
     fresh.opened();
@@ -273,6 +287,57 @@ fn an_install_or_an_update_is_done_only_on_yes() {
         (Page::Open, "", true),
         "opened again: from the start"
     );
+}
+
+#[test]
+fn a_plugin_being_downloaded_or_held_is_not_asked_for_again_and_others_are() {
+    let mut all = snapshot();
+    all.working.insert(Work::Plugin("weather".into()), "Downloading weather 0.1.0…".into());
+    all.working.insert(Work::Plugin("github".into()), "Downloading github 0.2.0…".into());
+    all.working.insert(Work::Sources, "Reading the sources…".into());
+    let mut panel = Panel { page: Page::Install, cursor: 2, ..Panel::default() };
+    assert_eq!(panel.key(&stroke("enter"), None, &all), Ask::Nothing);
+    assert_eq!((panel.sheet.is_none(), panel.said.as_deref()), (true, Some("Not now: Downloading weather 0.1.0…")));
+    let mut installed = Panel { page: Page::Installed, cursor: 1, ..Panel::default() };
+    for letter in ["u", "x", "c"] {
+        assert_eq!(installed.key(&stroke(letter), Some(letter), &all), Ask::Nothing, "{letter} while downloading");
+        assert_eq!(
+            (installed.sheet.is_none(), installed.said.as_deref()),
+            (true, Some("Not now: Downloading github 0.2.0…"))
+        );
+    }
+    assert_eq!(installed.key(&stroke("t"), Some("t"), &all), Ask::Pin("github".into()), "what it does not undo");
+    installed.cursor = 0;
+    assert_eq!(installed.key(&stroke("c"), Some("c"), &all), Ask::Check("feishu".into()), "another plugin: as before");
+    all.working.clear();
+    all.held.push(Held { name: "github".into(), from: Some("0.1.0".into()), asked: asked("github", "0.2.0") });
+    assert_eq!(all.plugin_busy("github").as_deref(), Some("github waits for your answer"));
+    assert_eq!(all.plugin_busy("feishu"), None);
+}
+
+#[test]
+fn installs_held_are_asked_one_at_a_time_after_the_panel_s_own_question_and_kept_when_it_closes() {
+    let mut all = snapshot();
+    all.held = vec![
+        Held { name: "weather".into(), from: None, asked: asked("weather", "0.1.0") },
+        Held { name: "github".into(), from: Some("0.1.0".into()), asked: asked("github", "0.2.0") },
+    ];
+    let mut panel = Panel { page: Page::Installed, ..Panel::default() };
+    assert!(matches!(panel.question(&all), Some(Sheet::Held(held)) if held.name == "weather"), "the first held first");
+    assert_eq!(panel.key(&stroke("t"), Some("t"), &all), Ask::Nothing, "while asked, other keys do nothing");
+    assert_eq!(panel.key(&stroke("y"), Some("y"), &all), Ask::TakeHeld("weather".into()));
+    // The window took it out: the next is asked.
+    all.held.remove(0);
+    assert!(matches!(panel.question(&all), Some(Sheet::Held(held)) if held.name == "github"));
+    panel.sheet = Some(Sheet::Remove { name: "feishu".into() });
+    assert_eq!(panel.question(&all), Some(Sheet::Remove { name: "feishu".into() }), "its own question first");
+    panel.key(&stroke("escape"), None, &all);
+    panel.opened();
+    assert!(matches!(panel.question(&all), Some(Sheet::Held(_))), "opened again: still asked");
+    assert_eq!(panel.key(&stroke("escape"), None, &all), Ask::ForgetHeld("github".into()));
+    assert_eq!(panel.said.as_deref(), Some("github: stays at 0.1.0; what was downloaded goes"));
+    all.held.clear();
+    assert_eq!(panel.question(&all), None);
 }
 
 #[test]

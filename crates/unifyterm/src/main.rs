@@ -366,8 +366,9 @@ struct Workspace {
     panel_shown: bool,
     _panel_events: Subscription,
     sources: workspace_panel::Sources,
-    /// A plugin downloaded and greeted from the panel, till the person says yes or no.
-    prepared: Option<workspace_panel::Prepared>,
+    /// What the panel has going in the background (downloads, greetings, sources read), and the
+    /// installs held for the person to look at.
+    jobs: workspace_panel::Jobs,
     /// The keys of the plugins' views as last bound.
     view_keys_bound: Vec<unifyterm_config::ViewKey>,
     /// The settings file, which the panel changes.
@@ -688,7 +689,7 @@ impl Workspace {
             panel_shown: false,
             _panel_events: panel_events,
             sources: workspace_panel::Sources::default(),
-            prepared: None,
+            jobs: workspace_panel::Jobs::default(),
             view_keys_bound,
             settings_path,
         };

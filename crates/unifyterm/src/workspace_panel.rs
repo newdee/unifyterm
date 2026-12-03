@@ -21,20 +21,62 @@ use unifyterm_secrets::Keeper;
 
 use crate::Workspace;
 use crate::plugin_panel::model::{
-    Ask, Asked, Catalog, Fact, Health, Installed, KeyMark, Mark, Offer, Origin, Place, Sheet, Snapshot, Target,
+    Ask, Asked, Catalog, Fact, Health, Held, Installed, KeyMark, Mark, Offer, Origin, Place, Snapshot, Target, Work,
 };
 use crate::plugin_panel::{PanelEvent, PluginPanel};
 use crate::plugins::State;
 
-/// A plugin downloaded and greeted, waiting for the person's yes.
+/// A plugin downloaded and greeted, to be let in.
 #[derive(Debug, Clone)]
-pub(crate) struct Prepared {
+struct Prepared {
     name: String,
     program: PathBuf,
     source: String,
     version: String,
     /// The plugin's folder was made for this look: it goes when the install is not taken.
     made_folder: Made,
+    /// What it gives, said once it is let in ("views Articles · Feeds, 1 tool for agents").
+    gives: String,
+}
+
+/// What the panel has going in the background, each thing apart: any number at once, one of each
+/// ([`Work`]), so that one finished never says, takes or undoes another's.
+#[derive(Debug, Default)]
+pub(crate) struct Jobs {
+    /// What is being done, and what the panel says of it.
+    working: BTreeMap<Work, String>,
+    /// The installs and updates downloaded that are not what was said yes to, the first first.
+    held: Vec<(Prepared, Held)>,
+    /// Each plugin whose last install or update failed, and why, till it is tried again.
+    failed: BTreeMap<String, String>,
+}
+
+impl Jobs {
+    /// Why nothing more is done to the plugin `name` now: it is being worked on, or it is held.
+    fn plugin_busy(&self, name: &str) -> Option<String> {
+        crate::plugin_panel::model::plugin_busy(&self.working, self.held.iter().map(|(_, held)| held), name)
+    }
+
+    /// The install or update held for `name`, taken out.
+    fn take_held(&mut self, name: &str) -> Option<Prepared> {
+        let at = self.held.iter().position(|(_, held)| held.name == name)?;
+        Some(self.held.remove(at).0)
+    }
+}
+
+/// What a plugin gives, as said once it is let in.
+fn gives_of(looked: &Looked) -> String {
+    let m = &looked.manifest;
+    let views: Vec<&str> = m.views.iter().map(|view| view.title.as_str()).collect();
+    let mut text = if views.is_empty() { "no view".to_owned() } else { format!("views {}", views.join(" · ")) };
+    match m.tools.len() {
+        0 => {}
+        1 => text.push_str(", 1 tool for agents"),
+        many => {
+            let _ = write!(text, ", {many} tools for agents");
+        }
+    }
+    text
 }
 
 /// How long what the sources offer is used before they are read again by themselves.
@@ -332,7 +374,15 @@ impl Workspace {
             });
         }
         let sources = data.as_deref().and_then(|data| source::sources(data).ok()).unwrap_or_default();
-        Snapshot { places, installed, sources, catalog }
+        Snapshot {
+            places,
+            installed,
+            sources,
+            catalog,
+            working: self.jobs.working.clone(),
+            held: self.jobs.held.iter().map(|(_, held)| held.clone()).collect(),
+            failed: self.jobs.failed.clone(),
+        }
     }
 
     /// The catalog, each offer with the version installed of it.
@@ -491,10 +541,18 @@ impl Workspace {
                 cx,
             ),
             Ask::Check(name) => self.check_plugin(name, cx),
-            Ask::PrepareUpdate(name) => self.prepare_update(name, cx),
-            Ask::PrepareInstall(offer) => self.prepare_install(offer, cx),
-            Ask::Install(_) | Ask::Update { .. } => self.take_prepared(window, cx),
-            Ask::Forget => self.forget_prepared(),
+            Ask::Update { name, version } => self.update(name, version, cx),
+            Ask::Install(offer) => self.install(offer, cx),
+            Ask::TakeHeld(name) => {
+                if let Some(prepared) = self.jobs.take_held(&name) {
+                    self.let_in(&prepared, cx);
+                }
+            }
+            Ask::ForgetHeld(name) => {
+                if let Some(prepared) = self.jobs.take_held(&name) {
+                    self.forget(&prepared);
+                }
+            }
             Ask::Remove(name) => self.remove_plugin(&name, cx),
             Ask::AddSource(given) => self.add_source(&given, cx),
             Ask::RemoveSource(given) => self.remove_source(&given, cx),
@@ -531,14 +589,36 @@ impl Workspace {
     }
 
     fn say_in_panel(&self, text: String, cx: &mut Context<'_, Self>) {
-        self.panel.update(cx, |panel, cx| {
-            panel.busy(None, cx);
-            panel.say(text, cx);
-        });
+        self.panel.update(cx, |panel, cx| panel.say(text, cx));
     }
 
-    fn busy(&self, text: String, cx: &mut Context<'_, Self>) {
-        self.panel.update(cx, |panel, cx| panel.busy(Some(text), cx));
+    /// `work` begun in the background: the panel says `text` of it until it ends.
+    fn begin(&mut self, work: Work, text: String, cx: &mut Context<'_, Self>) {
+        self.jobs.working.insert(work, text);
+        self.refresh_panel(cx);
+    }
+
+    /// `work` ended: the panel no longer says it, and shows what there is now.
+    fn end(&mut self, work: &Work, cx: &mut Context<'_, Self>) {
+        self.jobs.working.remove(work);
+        self.note_later();
+        self.refresh_panel(cx);
+        cx.notify();
+    }
+
+    /// Whether the plugin `name` is being worked on, or held: if so, the panel says so.
+    fn refused_while_busy(&self, name: &str, cx: &mut Context<'_, Self>) -> bool {
+        let Some(busy) = self.jobs.plugin_busy(name) else { return false };
+        self.say_in_panel(crate::plugin_panel::model::not_now(&busy), cx);
+        true
+    }
+
+    /// The install or update of `name` failed: why is said, and kept on its row till it is tried
+    /// again (another job ending says over the foot).
+    fn failed(&mut self, name: String, error: &anyhow::Error, cx: &mut Context<'_, Self>) {
+        let why = format!("{error:#}");
+        self.say_in_panel(format!("{name}: {why}"), cx);
+        self.jobs.failed.insert(name, why);
     }
 
     /// The sources read, the person having asked (the install page, a source added or taken away).
@@ -573,7 +653,7 @@ impl Workspace {
             self.sources.catalog = Catalog::Reading;
         }
         if how == Reading::Said {
-            self.busy("Reading the sources…".to_owned(), cx);
+            self.begin(Work::Sources, "Reading the sources…".to_owned(), cx);
         }
         cx.spawn(async move |this, cx| {
             let read = cx.background_spawn(async move { read_sources(&data) }).await;
@@ -581,13 +661,12 @@ impl Workspace {
                 if this.sources.reads != this_read {
                     return;
                 }
+                // The read taken ends the reading said, whichever read it was.
+                this.jobs.working.remove(&Work::Sources);
                 match (read, how) {
                     (Ok((offers, unread)), _) => {
                         this.sources.catalog = Catalog::Read { offers, unread };
                         this.sources.read_at = Some(Instant::now());
-                        if how == Reading::Said {
-                            this.panel.update(cx, |panel, cx| panel.busy(None, cx));
-                        }
                     }
                     (Err(error), Reading::Said) => {
                         this.sources.catalog = Catalog::Read { offers: Vec::new(), unread: Vec::new() };
@@ -630,8 +709,12 @@ impl Workspace {
         else {
             return;
         };
+        if self.refused_while_busy(&name, cx) {
+            return;
+        }
         let config = self.settings.config.clone();
-        self.busy(format!("Greeting {name}…"), cx);
+        let work = Work::Plugin(name.clone());
+        self.begin(work.clone(), format!("Greeting {name}…"), cx);
         cx.spawn(async move |this, cx| {
             let looked = cx
                 .background_spawn(async move {
@@ -639,6 +722,7 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.end(&work, cx);
                 let said = match looked {
                     Ok((name, looked)) => {
                         let left = if looked.left_out.is_empty() {
@@ -656,10 +740,18 @@ impl Workspace {
         .detach();
     }
 
-    fn prepare_install(&mut self, offer: Offer, cx: &mut Context<'_, Self>) {
+    /// The install the person said yes to: downloaded, its sha256 checked and greeted in the
+    /// background, then let in ([`Self::let_in_or_hold`]). Any number go at once, one for each plugin.
+    fn install(&mut self, offer: Offer, cx: &mut Context<'_, Self>) {
+        let name = offer.offered.name.clone();
+        if self.refused_while_busy(&name, cx) {
+            return;
+        }
         let Ok(data) = unifyterm_history::data_directory() else { return };
         let config = self.settings.config.clone();
-        self.busy(format!("Downloading {} {}, then greeting it…", offer.offered.title, offer.offered.version), cx);
+        self.jobs.failed.remove(&name);
+        let work = Work::Plugin(name.clone());
+        self.begin(work.clone(), format!("Downloading {} {}…", offer.offered.title, offer.offered.version), cx);
         cx.spawn(async move |this, cx| {
             let ready = cx
                 .background_spawn(async move {
@@ -674,35 +766,45 @@ impl Workspace {
                     }
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| match ready {
-                Ok((offer, program, looked, made)) => {
-                    let asked = asked_of(&offer.offered.name, &looked, &offer.offered, &offer.source);
-                    this.prepared = Some(Prepared {
-                        name: offer.offered.name.clone(),
-                        program,
-                        source: offer.source.clone(),
-                        version: offer.offered.version.clone(),
-                        made_folder: made,
-                    });
-                    this.panel.update(cx, |panel, cx| {
-                        panel.busy(None, cx);
-                        panel.ask(Sheet::Install { offer, asked }, cx);
-                    });
+            let _ = this.update(cx, |this, cx| {
+                this.jobs.working.remove(&work);
+                match ready {
+                    Ok((offer, program, looked, made)) => {
+                        let asked = asked_of(&offer.offered.name, &looked, &offer.offered, &offer.source);
+                        let prepared = Prepared {
+                            name: offer.offered.name.clone(),
+                            program,
+                            source: offer.source.clone(),
+                            version: offer.offered.version.clone(),
+                            made_folder: made,
+                            gives: gives_of(&looked),
+                        };
+                        this.let_in_or_hold(prepared, Held { name: offer.offered.name, from: None, asked }, cx);
+                    }
+                    Err(error) => this.failed(name, &error, cx),
                 }
-                Err(error) => this.say_in_panel(format!("{error:#}"), cx),
+                this.end(&work, cx);
             });
         })
         .detach();
     }
 
-    fn prepare_update(&mut self, name: String, cx: &mut Context<'_, Self>) {
+    /// The update to `version` the person said yes to: the later version downloaded, checked and
+    /// greeted in the background, then let in ([`Self::let_in_or_hold`]).
+    fn update(&mut self, name: String, version: String, cx: &mut Context<'_, Self>) {
+        if self.refused_while_busy(&name, cx) {
+            return;
+        }
         let Ok(data) = unifyterm_history::data_directory() else { return };
         let Some(kept) = source::installed(&data, &name) else {
             self.say_in_panel(format!("{name} was not installed from a source"), cx);
             return;
         };
         let config = self.settings.config.clone();
-        self.busy(format!("Downloading the later {name}, then greeting it…"), cx);
+        self.jobs.failed.remove(&name);
+        let work = Work::Plugin(name.clone());
+        self.begin(work.clone(), format!("Downloading {name} {version}…"), cx);
+        let about = name.clone();
         cx.spawn(async move |this, cx| {
             let ready = cx
                 .background_spawn(async move {
@@ -727,31 +829,59 @@ impl Workspace {
                     Ok((name, kept, offered, program, looked))
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| match ready {
-                Ok((name, kept, offered, program, looked)) => {
-                    let asked = asked_of(&name, &looked, &offered, &kept.source);
-                    this.prepared = Some(Prepared {
-                        name: name.clone(),
-                        program,
-                        source: kept.source.clone(),
-                        version: offered.version,
-                        made_folder: Made::Before,
-                    });
-                    this.panel.update(cx, |panel, cx| {
-                        panel.busy(None, cx);
-                        panel.ask(Sheet::Update { name, from: kept.version, asked }, cx);
-                    });
+            let _ = this.update(cx, |this, cx| {
+                this.jobs.working.remove(&work);
+                match ready {
+                    Ok((name, kept, offered, program, looked)) => {
+                        let mut asked = asked_of(&name, &looked, &offered, &kept.source);
+                        // The source offers another version than the one said yes to.
+                        if offered.version != version {
+                            asked.facts.insert(
+                                0,
+                                Fact::heed(
+                                    "Version",
+                                    format!("you said yes to {version}; the source offers {} now", offered.version),
+                                ),
+                            );
+                        }
+                        let prepared = Prepared {
+                            name: name.clone(),
+                            program,
+                            source: kept.source.clone(),
+                            version: offered.version,
+                            made_folder: Made::Before,
+                            gives: gives_of(&looked),
+                        };
+                        this.let_in_or_hold(prepared, Held { name, from: Some(kept.version), asked }, cx);
+                    }
+                    Err(error) => this.failed(about, &error, cx),
                 }
-                Err(error) => this.say_in_panel(format!("{error:#}"), cx),
+                this.end(&work, cx);
             });
         })
         .detach();
     }
 
-    /// The install or update the person said yes to: the program in the settings, written down
-    /// where it came from; for an update the version before goes.
-    fn take_prepared(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(prepared) = self.prepared.take() else { return };
+    /// A plugin downloaded and greeted: let in at once when it is what was said yes to; held, for
+    /// the person to look at, when it is not (`held` says how). An update of a plugin taken out of
+    /// the settings meanwhile is not let in.
+    fn let_in_or_hold(&mut self, prepared: Prepared, held: Held, cx: &mut Context<'_, Self>) {
+        if held.from.is_some() && !self.settings.config.plugins.contains_key(&prepared.name) {
+            self.say_in_panel(format!("{}: removed meanwhile; the update was not taken", prepared.name), cx);
+            self.forget(&prepared);
+            return;
+        }
+        if held.asked.facts.iter().any(Fact::heeded) {
+            self.say_in_panel(format!("{}: downloaded; look at it before it is let in", held.asked.title), cx);
+            self.jobs.held.push((prepared, held));
+            return;
+        }
+        self.let_in(&prepared, cx);
+    }
+
+    /// The program in the settings, written down where it came from; for an update the version
+    /// before goes. Not let in (the settings could not be written): what was downloaded goes.
+    fn let_in(&mut self, prepared: &Prepared, cx: &mut Context<'_, Self>) {
         let Ok(data) = unifyterm_history::data_directory() else { return };
         let was = source::installed(&data, &prepared.name).map(|kept| kept.version);
         let command = [prepared.program.display().to_string()];
@@ -761,8 +891,8 @@ impl Workspace {
             |file| {
                 file.set_plugin(&name, &command)?;
                 Ok(match &was {
-                    Some(was) => format!("{was} -> {}", prepared.version),
-                    None => format!("installed {}", prepared.version),
+                    Some(was) => format!("{was} -> {}, {}", prepared.version, prepared.gives),
+                    None => format!("installed {}, {}", prepared.version, prepared.gives),
                 })
             },
             cx,
@@ -778,14 +908,12 @@ impl Workspace {
             }
             source::forget_other_versions(&data, &name, &prepared.program);
         } else {
-            self.prepared = Some(prepared);
-            self.forget_prepared();
+            self.forget(prepared);
         }
     }
 
-    /// What was downloaded for an install or update not taken goes.
-    fn forget_prepared(&mut self) {
-        let Some(prepared) = self.prepared.take() else { return };
+    /// What was downloaded for an install or update not let in goes.
+    fn forget(&self, prepared: &Prepared) {
         let Ok(data) = unifyterm_history::data_directory() else { return };
         let in_use = source::installed(&data, &prepared.name).map(|kept| kept.program);
         if let Some(folder) = prepared.program.parent()
@@ -804,6 +932,10 @@ impl Workspace {
     /// The plugin out of the settings (it stops), and what it keeps: its folder, its program from
     /// a source, its secrets. As `ut plugin remove`.
     fn remove_plugin(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        // Not while it is downloaded or held: what is let in after would put it back.
+        if self.refused_while_busy(name, cx) {
+            return;
+        }
         self.change_settings(
             &format!("{name}: "),
             |file| {
@@ -836,23 +968,31 @@ impl Workspace {
     fn add_source(&mut self, given: &str, cx: &mut Context<'_, Self>) {
         let Ok(data) = unifyterm_history::data_directory() else { return };
         let given = source::normal(given);
-        self.busy(format!("Reading {given}…"), cx);
+        let work = Work::Source(given.clone());
+        if let Some(busy) = self.jobs.working.get(&work) {
+            self.say_in_panel(busy.clone(), cx);
+            return;
+        }
+        self.begin(work.clone(), format!("Reading {given}…"), cx);
         cx.spawn(async move |this, cx| {
-            let added = cx
-                .background_spawn(async move {
+            let read = {
+                let given = given.clone();
+                cx.background_spawn(async move { source::catalog(&given) }).await
+            };
+            let _ = this.update(cx, |this, cx| {
+                // The list of sources is read and written here, one at a time: two sources added
+                // at once each keep the other.
+                let added = read.and_then(|catalog| {
                     let mut kept = source::sources(&data)?;
                     if kept.contains(&given) {
                         return Ok(format!("{given} is a source already"));
                     }
-                    let catalog = source::catalog(&given)?;
                     kept.push(given.clone());
                     source::keep_sources(&data, &kept)?;
-                    Ok::<_, anyhow::Error>(format!("added the source {given} ({} plugins)", catalog.plugins.len()))
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let said = added.unwrap_or_else(|error| format!("{error:#}"));
-                this.say_in_panel(said, cx);
+                    Ok(format!("added the source {given} ({} plugins)", catalog.plugins.len()))
+                });
+                this.end(&work, cx);
+                this.say_in_panel(added.unwrap_or_else(|error| format!("{error:#}")), cx);
                 this.read_catalog(cx);
             });
         })
@@ -931,6 +1071,63 @@ mod tests {
                 .expect("an offer");
         let labels: Vec<&str> = asked_of("feishu", &quiet, &plain, "s").facts.iter().map(|fact| fact.label).collect();
         assert_eq!(labels, ["Views", "Sends", "For agents", "From", "Started"]);
+        // What decides whether it is let in at once or held: only the facts to heed.
+        assert!(asked.facts.iter().any(Fact::heeded), "another version, things left out: held");
+        assert!(!asked_of("feishu", &quiet, &plain, "s").facts.iter().any(Fact::heeded), "as said: let in at once");
+    }
+
+    #[test]
+    fn what_a_plugin_gives_is_said_once_it_is_let_in() {
+        let mut one = looked(serde_json::json!({
+            "protocol": 1, "name": "rss", "title": "RSS", "version": "0.4.0",
+            "views": [{"id": "a", "kind": "inbox", "title": "Articles"}, {"id": "f", "kind": "inbox", "title": "Feeds"}],
+            "tools": [{"name": "read", "title": "Read"}]
+        }));
+        assert_eq!(gives_of(&one), "views Articles · Feeds, 1 tool for agents");
+        one.manifest.views.clear();
+        one.manifest.tools.clear();
+        assert_eq!(gives_of(&one), "no view");
+    }
+
+    fn prepared(name: &str) -> Prepared {
+        Prepared {
+            name: name.to_owned(),
+            program: PathBuf::from("p"),
+            source: "s".to_owned(),
+            version: "0.1.0".to_owned(),
+            made_folder: Made::Before,
+            gives: String::new(),
+        }
+    }
+
+    #[test]
+    fn each_job_is_apart_and_one_taken_leaves_the_others() {
+        let mut jobs = Jobs::default();
+        jobs.working.insert(Work::Plugin("a".into()), "Downloading a…".into());
+        jobs.working.insert(Work::Plugin("b".into()), "Downloading b…".into());
+        let held = |name: &str| Held {
+            name: name.to_owned(),
+            from: None,
+            asked: Asked {
+                name: name.to_owned(),
+                title: name.to_owned(),
+                version: "0.1.0".to_owned(),
+                about: String::new(),
+                icon: String::new(),
+                accent: None,
+                facts: Vec::new(),
+            },
+        };
+        jobs.held = vec![(prepared("c"), held("c")), (prepared("d"), held("d"))];
+        assert_eq!(jobs.plugin_busy("a").as_deref(), Some("Downloading a…"));
+        assert_eq!(jobs.plugin_busy("d").as_deref(), Some("d waits for your answer"));
+        assert_eq!(jobs.plugin_busy("e"), None);
+        jobs.working.remove(&Work::Plugin("a".into()));
+        assert_eq!(jobs.plugin_busy("b").as_deref(), Some("Downloading b…"), "one ended: the other goes on");
+        assert_eq!(jobs.take_held("d").map(|one| one.name), Some("d".to_owned()));
+        assert_eq!(jobs.take_held("d").map(|one| one.name), None, "taken once");
+        assert_eq!(jobs.held.len(), 1);
+        assert_eq!(jobs.held[0].1.name, "c", "the other held stays");
     }
     #[test]
     fn a_view_opened_from_a_row_has_no_keys_of_its_own_nor_the_settings() {

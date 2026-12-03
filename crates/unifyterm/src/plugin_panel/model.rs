@@ -3,6 +3,8 @@
 //! changed, and a key being chosen. The window gives it what there is ([`Snapshot`]) each time; a
 //! key pressed gives back what the window is to do ([`Ask`]).
 
+use std::collections::BTreeMap;
+
 use unifyterm_config::{Agents, KeyFrom, ViewKey};
 use unifyterm_plugin::source::Offered;
 use unifyterm_plugin::types::Color;
@@ -156,6 +158,27 @@ pub(crate) enum Catalog {
     },
 }
 
+/// What is being done in the background, each apart from the others: one at a time of each.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Work {
+    /// The sources read, the person having asked.
+    Sources,
+    /// A source being added: read first.
+    Source(String),
+    /// A plugin being downloaded, greeted, checked or installed.
+    Plugin(String),
+}
+
+/// An install or update downloaded whose program is not what was said yes to (it gives another
+/// version, it gave things that were left out): held, not let in, until the person looks at it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) name: String,
+    /// The version installed before: an update. None: an install.
+    pub(crate) from: Option<String>,
+    pub(crate) asked: Asked,
+}
+
 /// What there is, as the window gives it to the panel.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Snapshot {
@@ -163,6 +186,38 @@ pub(crate) struct Snapshot {
     pub(crate) installed: Vec<Installed>,
     pub(crate) sources: Vec<String>,
     pub(crate) catalog: Catalog,
+    /// What is being done in the background, and what the panel says of it.
+    pub(crate) working: BTreeMap<Work, String>,
+    /// The installs and updates held, the first held first: each asked in turn.
+    pub(crate) held: Vec<Held>,
+    /// Each plugin whose last install or update failed, and why: said on its row (the panel's foot
+    /// says one thing, and another job ending says over it), till it is tried again.
+    pub(crate) failed: BTreeMap<String, String>,
+}
+
+/// What is said when the plugin is asked for again while it is `busy`.
+pub(crate) fn not_now(busy: &str) -> String {
+    format!("Not now: {busy}")
+}
+
+/// Why nothing more is done to the plugin `name` now: it is being worked on (`working`), or it is
+/// held (`held`). The window and the panel both ask this.
+pub(crate) fn plugin_busy<'a>(
+    working: &BTreeMap<Work, String>,
+    mut held: impl Iterator<Item = &'a Held>,
+    name: &str,
+) -> Option<String> {
+    working
+        .get(&Work::Plugin(name.to_owned()))
+        .cloned()
+        .or_else(|| held.any(|held| held.name == name).then(|| format!("{name} waits for your answer")))
+}
+
+impl Snapshot {
+    /// Why nothing more is done to the plugin `name` now ([`plugin_busy`]).
+    pub(crate) fn plugin_busy(&self, name: &str) -> Option<String> {
+        plugin_busy(&self.working, self.held.iter(), name)
+    }
 }
 
 /// What a plugin that said hello asks for: what the question before it is let in shows.
@@ -202,16 +257,99 @@ impl Fact {
     pub(crate) fn heed(label: &'static str, value: String) -> Self {
         Self { label, value, tone: FactTone::Heed }
     }
+
+    /// Whether this fact is to be heeded.
+    pub(crate) fn heeded(&self) -> bool {
+        self.tone == FactTone::Heed
+    }
+}
+
+/// What is said of what happens after yes, before anything is downloaded.
+const AFTER_YES: &str = "downloaded and checked in the background, then let in; asked again only if the program is not what its source says";
+
+/// What its source says of a plugin, and where it is said.
+fn source_facts(offered: Option<&Offered>, source: &str) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    if let Some(offered) = offered.filter(|offered| !offered.needs.is_empty()) {
+        facts.push(Fact::plain("Needs", format!("{}, on the PATH", offered.needs.join(", "))));
+    }
+    facts.push(Fact::plain("From", source.to_owned()));
+    if let Some(offered) = offered.filter(|offered| !offered.homepage.is_empty()) {
+        facts.push(Fact::plain("Homepage", offered.homepage.clone()));
+    }
+    facts.push(Fact::plain("After yes", AFTER_YES.to_owned()));
+    facts
+}
+
+impl Asked {
+    /// What the question before an install shows: what the source says (nothing is downloaded
+    /// before yes).
+    pub(crate) fn of_offer(offer: &Offer) -> Self {
+        let offered = &offer.offered;
+        let mut facts = Vec::new();
+        if !offered.builds.contains_key(&unifyterm_plugin::source::platform()) {
+            facts.push(Fact::heed("Built", "not for this system: the download will fail".to_owned()));
+        }
+        facts.extend(source_facts(Some(offered), &offer.source));
+        Self {
+            name: offered.name.clone(),
+            title: offered.title.clone(),
+            version: offered.version.clone(),
+            about: offered.description.clone(),
+            icon: offered.title.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default(),
+            accent: None,
+            facts,
+        }
+    }
+
+    /// What the question before an update to `latest` shows: the plugin as installed, and what
+    /// its source says of it, when the sources were read.
+    fn of_update(one: &Installed, latest: &str, catalog: &Catalog) -> Self {
+        let source = match &one.origin {
+            Origin::Source(source) | Origin::Program(source) => source.as_str(),
+        };
+        let offered = match catalog {
+            Catalog::Read { offers, .. } => offers
+                .iter()
+                .find(|offer| offer.offered.name == one.name && offer.source == source)
+                .map(|offer| &offer.offered),
+            Catalog::NotRead | Catalog::Reading => None,
+        };
+        Self {
+            name: one.name.clone(),
+            title: one.title.clone(),
+            version: latest.to_owned(),
+            about: offered.map(|offered| offered.description.clone()).unwrap_or_default(),
+            icon: one.icon.clone(),
+            accent: one.accent,
+            facts: source_facts(offered, source),
+        }
+    }
 }
 
 /// A question asked before something is changed, or a source's address being typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Sheet {
-    Install { offer: Offer, asked: Asked },
-    Update { name: String, from: String, asked: Asked },
-    Remove { name: String },
-    AddSource { text: String },
-    RemoveSource { source: String },
+    Install {
+        offer: Offer,
+        asked: Asked,
+    },
+    Update {
+        name: String,
+        from: String,
+        asked: Asked,
+    },
+    /// An install or update held (the window keeps them; the panel asks the first).
+    Held(Held),
+    Remove {
+        name: String,
+    },
+    AddSource {
+        text: String,
+    },
+    RemoveSource {
+        source: String,
+    },
 }
 
 /// A key being chosen for a view of a plugin.
@@ -269,8 +407,7 @@ pub(crate) enum Ask {
     Pin(String),
     Background(String),
     Check(String),
-    /// Download the later version and greet it (then the panel asks).
-    PrepareUpdate(String),
+    /// Download the later version (the one said yes to), greet it and let it in.
     Update {
         name: String,
         version: String,
@@ -281,11 +418,12 @@ pub(crate) enum Ask {
         view: String,
         keys: Option<Vec<String>>,
     },
-    /// Download it and greet it (then the panel asks).
-    PrepareInstall(Offer),
+    /// Download it, greet it and let it in.
     Install(Offer),
-    /// The install or update asked was not taken: what was downloaded for it goes.
-    Forget,
+    /// The install or update held for this plugin: let in after all.
+    TakeHeld(String),
+    /// The install or update held for this plugin: not let in; what was downloaded for it goes.
+    ForgetHeld(String),
     AddSource(String),
     RemoveSource(String),
     /// Read the sources again.
@@ -300,8 +438,6 @@ pub(crate) struct Panel {
     pub(crate) cursor: usize,
     pub(crate) sheet: Option<Sheet>,
     pub(crate) choosing: Option<Choosing>,
-    /// What is being done in the background ("Downloading feishu 0.2.1…").
-    pub(crate) busy: Option<String>,
     /// The last thing said ("feishu said hello in 31 ms").
     pub(crate) said: Option<String>,
     /// What was opened, the last first: it comes first again.
@@ -376,9 +512,14 @@ impl Panel {
         self.recent.insert(0, target);
     }
 
+    /// The question shown: the panel's own, else the first install or update held.
+    pub(crate) fn question(&self, snapshot: &Snapshot) -> Option<Sheet> {
+        self.sheet.clone().or_else(|| snapshot.held.first().cloned().map(Sheet::Held))
+    }
+
     /// A key pressed in the panel.
     pub(crate) fn key(&mut self, stroke: &Stroke, typed: Option<&str>, snapshot: &Snapshot) -> Ask {
-        if let Some(sheet) = self.sheet.clone() {
+        if let Some(sheet) = self.question(snapshot) {
             return self.answer(sheet, stroke, typed);
         }
         if let Some(choosing) = self.choosing.clone() {
@@ -440,14 +581,26 @@ impl Panel {
             return Ask::Nothing;
         }
         let name = one.name.clone();
+        let busy = snapshot.plugin_busy(&name);
         match stroke.key.as_str() {
             "enter" => Ask::Open(Target::Plugin { name, view: None }),
             "t" => Ask::Pin(name),
             "b" => Ask::Background(name),
+            // Not while it is downloaded or held: what is let in after would undo it.
+            "c" | "u" | "x" if busy.is_some() => {
+                self.said = busy.as_deref().map(not_now);
+                Ask::Nothing
+            }
             "c" => Ask::Check(name),
-            "u" if one.latest.is_some() => Ask::PrepareUpdate(name),
             "u" => {
-                self.said = Some(format!("{}: no later version in its source", one.title));
+                match &one.latest {
+                    Some(latest) => {
+                        let from = one.version.clone().unwrap_or_else(|| "?".to_owned());
+                        let asked = Asked::of_update(one, latest, &snapshot.catalog);
+                        self.sheet = Some(Sheet::Update { name, from, asked });
+                    }
+                    None => self.said = Some(format!("{}: no later version in its source", one.title)),
+                }
                 Ask::Nothing
             }
             "x" => {
@@ -502,7 +655,13 @@ impl Panel {
                         self.said = Some(format!("{} {version} is installed", offer.offered.title));
                         Ask::Nothing
                     }
-                    None => Ask::PrepareInstall(offer),
+                    None => {
+                        match snapshot.plugin_busy(&offer.offered.name) {
+                            Some(busy) => self.said = Some(not_now(&busy)),
+                            None => self.sheet = Some(Sheet::Install { asked: Asked::of_offer(&offer), offer }),
+                        }
+                        Ask::Nothing
+                    }
                 }
             }
             "enter" => Ask::Nothing,
@@ -561,16 +720,20 @@ impl Panel {
         }
         self.sheet = None;
         if no {
-            self.said = Some("nothing changed".to_owned());
-            return if matches!(sheet, Sheet::Install { .. } | Sheet::Update { .. }) {
-                Ask::Forget
-            } else {
-                Ask::Nothing
+            let Sheet::Held(held) = sheet else {
+                self.said = Some("nothing changed".to_owned());
+                return Ask::Nothing;
             };
+            self.said = Some(match &held.from {
+                Some(from) => format!("{}: stays at {from}; what was downloaded goes", held.asked.title),
+                None => format!("{}: not installed; what was downloaded goes", held.asked.title),
+            });
+            return Ask::ForgetHeld(held.name);
         }
         match sheet {
             Sheet::Install { offer, .. } => Ask::Install(offer),
             Sheet::Update { name, asked, .. } => Ask::Update { name, version: asked.version },
+            Sheet::Held(held) => Ask::TakeHeld(held.name),
             Sheet::Remove { name } => Ask::Remove(name),
             Sheet::RemoveSource { source } => Ask::RemoveSource(source),
             Sheet::AddSource { .. } => Ask::Nothing,
