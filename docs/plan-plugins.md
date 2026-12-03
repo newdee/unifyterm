@@ -518,3 +518,59 @@ secret 字段（#71）：
 - `keys`：新增 `Part::Chart`。原来按种类的函数（`parts(kind, on)`、`taken_at(kind, part)`、`taken(kind, on)`）不变；新增按视图的 `parts_of(view, on)`、`taken_at_of(view, part)`、`taken_of(view, on)`，它们认识表格加图表。`taken_in(manifest)` 改用按视图的版本。
 - 给 agent 读（`"agents": "read"`）：表格加图表的视图只读行，和表格相同。
 - `ut plugin check` 列出组件，表格加图表的视图也列出图表的种类和坐标轴。
+
+## 十八、消息的格式：Markdown 和 HTML（0.24，用户 2026-12-03 定）
+
+起因：rss 插件用 html2text 把文章压成纯文本，标题、列表、表格、链接地址都丢了；邮件只取纯文本部分，只有 HTML 的邮件也被压平；飞书的富文本（post）只能发纯文本。用户看过演示页（三栏：进来的内容 → 宿主留下的块 → 显示）后定：每种内容照它本来的格式交给宿主，宿主转成同一种块结构，只留安全的部分，用同一套代码画。协议版本仍是 1。
+
+### 18.1 协议
+
+- `Message` 加两个字段，都可以不写：
+  - `format`：`"text"`（不写时）、`"markdown"`、`"html"`。说的是 `text` 字段怎么读；`quoted` 永远是纯文本。
+  - `base`：一个 `https://` 或 `http://` 地址，补全 `text` 里的相对链接和图片地址（文章的地址）。不写时，相对链接只留文字。
+- 认不出的 `format`（以后的新值）按 `"text"` 显示，并记进日志一次。
+- 旧宿主（0.23 及以前）不认识 `format`，会把 HTML 或 Markdown 原样当纯文本显示。所以插件看 `initialize` 里的 `host.version`：0.24.0 及以后才发 `markdown`/`html`，否则照旧发纯文本。
+- 给 agent 读的工具（`<plugin>_read`、`messages`）：`markdown` 原样给；`html` 给 `Doc::for_agents()`（18.2），不把标签交给 agent。
+
+### 18.2 宿主的块结构
+
+新 crate `unifyterm-rich`（不依赖 GPUI，可单独测试）：
+
+- 块：段落、标题（1–3 级，更深的按 3 级）、列表（有序时带起始数字，项里还是块）、引用（里面还是块）、代码（带语言名）、表格（每格是一串行内元素，记住是不是表头）、分隔线、图片（地址、说明文字、是不是 1×1 的追踪图）。
+- 行内：文字、粗体、斜体、删除线、行内代码、链接（地址、里面的行内元素）、换行。行内的图片提到所在段落后面，成为图片块。
+- 两种纯文本：
+  - `Doc::shown()`：显示出来的字，VISUAL 选中、复制、引用回复、气泡宽度都按它算。块之间空一行，列表项前写 `• ` 或 `1. `，表格每行的格用 ` | ` 隔开，链接写成 `文字 (域名)`（文字里已经有域名时不重复），图片写 `[图片：说明]`。画的时候每段文字记住它在 `shown()` 里的起点，选中的部分照旧标出来。
+  - `Doc::for_agents()`：和 `shown()` 一样，只是链接写成 `文字 <完整地址>`、图片写 `[图片：说明 <地址>]`。
+- HTML（html5ever 解析）只认这些：`p h1–h6 ul ol li blockquote pre code table thead tbody tr th td hr br img a strong b em i del s strike`；`div section article figure figcaption main header footer center span` 等只留里面的内容。
+  - 整个丢掉（连里面的内容）：`script style iframe object embed form input button select textarea noscript svg video audio canvas link meta template title head`。
+  - 属性只读：`a` 的 `href`、`img` 的 `src alt width height`、`ol` 的 `start`、`code` 的 `class="language-…"`。`style`、`class`、`on…` 等一律不读。
+  - 链接只收 `http`、`https`、`mailto`；相对地址按 `base` 补全，补不了的只留文字。
+  - 排版用的表格（邮件常见：格里有段落、标题、图片或别的表格，或者只有一行）不画成表格，只留格里的内容。
+  - 不读 CSS，不执行任何东西，不取任何外部资源（图片见 18.3）。
+- Markdown（pulldown-cmark）：CommonMark 加表格、删除线、任务列表（画成 `☐`/`☑`）。Markdown 里夹带的 HTML 走上面同一个筛选。
+- 上限：嵌套超过 16 层的块压平到第 16 层；超过 4000 个块或 `text` 超过 1 MB 时，后面的不画，末尾写"后面还有，没有显示"。
+- 每次转换返回"丢掉了什么"的清单（测试用，也写进 debug 日志），不显示给用户。
+
+### 18.3 显示
+
+- 同一个气泡（`inbox::look::bubble`），邮件和插件的会话都用：标题加大加粗；代码块用等宽字体、底色，右上写语言；引用左边一条竖线；列表缩进带符号；表格画成格子，数字靠右；分隔线。
+- 链接：下划线，后面用小字写出域名（`mailto:` 写 mail），防止文字和地址不一致。点链接用系统浏览器打开。
+- 图片：
+  - 不自动取图时，显示一行"图片：说明 · 域名 · 点一下加载"；1×1 的追踪图写"追踪图"。
+  - 取图：在后台用 https 取（http 不取），最多 5 MB，10 秒超时，只认 PNG、JPEG、GIF、WebP，宽度不超过气泡。按地址在内存里缓存。失败时那一行写原因。
+  - 什么时候自动取：设置 `[images]` 的 `mail`（默认 `"click"`：点了才取，防追踪图）和 `plugins`（默认 `"show"`：图片是正文）。`"click"` 和 `"show"` 之外的值在设置检查里报错。
+- 原来按纯文本算的地方改按 `shown()` 算：气泡宽度、VISUAL 的 `v V y` 和引用回复。
+
+### 18.4 邮件
+
+- 收信时，邮件有真正的 `text/html` 部分（不是由纯文本生成的），就把它另存一份（新表，旧库打开时自动建）。纯文本 `body` 照旧存，搜索、agent、回复时的引用都照旧用纯文本。
+- 显示时有 HTML 就画 HTML，否则照旧画纯文本。0.24 之前收下的邮件只有纯文本（原始邮件没有留），照旧显示。
+- 引用折叠：HTML 里末尾的引用（`blockquote`、`gmail_quote`、`moz-cite-prefix`、Outlook 的 `divRplyFwdMsg` 及其后的内容）当作引用部分，照旧默认折起，写"show the quoted mail"。
+- 远程图片默认不取（`images.mail = "click"`）。
+
+### 18.5 ut-plugins 要做的（0.24 发出后）
+
+- rss：宿主 ≥ 0.24 时，文章正文不再过 html2text，原样发 `format: "html"`，`base` 写文章地址。
+- feishu：post 转成 Markdown 发 `format: "markdown"`（粗体、斜体、删除线、链接、@某人写成粗体 `**@名字**`、代码块带语言）。飞书的图片要登录才能取，0.24 先写成文字 `[图片]`。
+- github：issue 和 PR 的正文本来就是 Markdown，发 `format: "markdown"`。
+- 以后再定：用 Markdown 写回复（飞书 post 的 `md` 标签、邮件发 HTML 加纯文本两份）。
