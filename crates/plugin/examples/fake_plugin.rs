@@ -28,6 +28,8 @@
 //! --long             write a line longer than a message may be before each answer
 //! --deaf             read nothing more after the hello (and end a minute later)
 //! --till-eof         answer shutdown but end only when its standard input closes
+//!
+//! `FAKE_PLUGIN_SLOW=MS` in its environment is `--slow MS`.
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::{Arc, Mutex};
@@ -75,7 +77,10 @@ impl Asked {
 }
 
 fn asked() -> Asked {
-    let mut asked = Asked::default();
+    // `FAKE_PLUGIN_SLOW`: as `--slow`, for a program started with no arguments (installed from a
+    // source), so that a check sees installs that overlap.
+    let mut asked =
+        Asked { slow: std::env::var("FAKE_PLUGIN_SLOW").ok().and_then(|ms| ms.parse().ok()), ..Asked::default() };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || args.next().and_then(|text| text.parse().ok());
