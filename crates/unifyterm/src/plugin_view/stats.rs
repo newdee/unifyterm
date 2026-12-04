@@ -41,9 +41,9 @@ impl Stats {
         Self { asked: self.asked, ..Self::default() }
     }
 
-    /// The numbers come: no more than [`STATS_MOST`] kept. Each that shows its trend adds its value
-    /// to its line; numbers of another row start their lines anew, and a number no longer given
-    /// (or no longer a number) loses its line.
+    /// The numbers come: no more than [`STATS_MOST`] kept. Each that shows its trend (a number,
+    /// share, size or time) adds its value to its line; numbers of another row start their lines
+    /// anew, and a number no longer given (or no longer a number) loses its line.
     pub(crate) fn read(&mut self, mut list: Vec<Stat>, item: Option<String>) {
         list.truncate(STATS_MOST);
         if item != self.item {

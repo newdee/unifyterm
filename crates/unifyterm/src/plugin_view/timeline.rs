@@ -114,7 +114,8 @@ impl Timeline {
     }
 
     /// The rows came: no more than [`SPAN_ROWS_MOST`], each with no more than [`SEGMENTS_MOST`]
-    /// segments, in the order of their start; a segment ending before it starts ends where it starts.
+    /// segments that start from 1970 to [`MOMENT_LAST`], in the order of their start; a segment
+    /// ending before it starts ends where it starts, one ending after the last moment there.
     pub(crate) fn read(&mut self, list: SpansList) {
         let mut rows = list.rows;
         rows.truncate(SPAN_ROWS_MOST);
@@ -310,7 +311,8 @@ fn summed(under: &[&Drawn], states: Option<&Rule>, now: i64) -> Vec<Drawn> {
             Some(last) if last.state == state && last.end == Some(from) => last.end = Some(to),
             _ => out.push(Drawn { start: from, end: Some(to), state }),
         }
-    } // Going on now when one under it does and the last stretch reaches now.
+    }
+    // Going on now when one under it does and the last stretch reaches now.
     if under.iter().any(|segment| segment.end.is_none())
         && let Some(last) = out.last_mut().filter(|last| last.end == Some(now))
     {
@@ -417,6 +419,7 @@ fn bars(theme: &Theme, look: &Look<'_>, segments: &[Drawn], whose: Whose) -> gpu
     });
     div().flex_1().min_w_0().h_full().relative().children(bars).children(cursor)
 }
+
 /// The words under the rows: at the cursor of time, each row's state then; else the row at the
 /// cursor's state, start and how long it took.
 pub(crate) fn readout(look: &Look<'_>) -> String {
@@ -621,5 +624,6 @@ pub(crate) fn timeline(theme: &Theme, look: &Look<'_>, scroll: &ScrollHandle) ->
         .child(readout)
         .child(legend(theme, look))
 }
+
 #[cfg(test)]
 mod tests;

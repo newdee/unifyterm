@@ -542,8 +542,9 @@ pub(crate) fn length_words(length: Millis) -> String {
         _ => format!("{}s", length / 1000),
     }
 }
-/// The lines shown counted in bars of one length, from the oldest line's bar to the newest's
-/// (empty ones too); lines with no time are not counted.
+
+/// Every line kept counted in bars of one length, from the oldest line's bar to the newest's
+/// (empty ones too), no more than [`BARS_MOST`]; lines with no time are not counted.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Volume {
     /// How long each bar is.
