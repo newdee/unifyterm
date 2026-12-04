@@ -99,7 +99,7 @@
     - 发现：p09 里父行的读数是 "restarting · started 17:21:00 · took 1h 00m (going on)"：状态取最后一段，开始和用时却取整行（第一段开始到最后结束），读起来像"restarting 已经持续了 1 小时"。CI 的一步只有一段，两种读法一样，所以单元测试和之前的截图都没暴露；容器一行有多段时就错了。读数原来没有测试。改成：最后一段的状态、这一段的开始和用时；一行有多段时再写第一段的开始和总用时。抽成纯函数 `row_words`。plan 20.5、README 跟着改。
     - 新测试：一段的 step 只写自己的时间；两段的容器写 "restarting · started 1:00 · took 30m 00s (going on) · from 0:00, 1h 30m in all"；没有段写 "nothing"。
     - 复查截图 v026j：父行 "restarting · started 18:22:00 · took 1m 31s (going on) · from 17:23:00, 1h 00m in all"；migrate-0412 "exited · started 17:27:00 · took 56m 33s (going on) · from 17:23:00, 1h 00m in all"。
-    - 测试：docs-check 0 项失败；clippy 0 条；窗口 332 个测试通过。
+    - 测试：docs-check 0 项失败；clippy 0 条；窗口 331 个测试通过。
 ## 2026-12-04 · 树形表格、数字条、diff（0.25.0）
 
 用户问"还有什么组件可以设计支持的"，看过建议后说"可以都一起做"：表格写 `"tree": true`、行写 `parent` 画成树；新组件 `stats`（视图最上面一行数字，`stats/get`）；消息的 `format` 加 `"diff"`。设计见 `docs/plan-plugins.md` 第十九节，已发 ut-plugins（keepane #93）。
