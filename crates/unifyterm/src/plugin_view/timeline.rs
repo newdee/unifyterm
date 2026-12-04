@@ -4,6 +4,7 @@
 //! them. A cursor of time reads every row at one moment. What the keys do, which rows show, a
 //! parent row's segments and the axis are here, apart from the window, and tested.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -286,25 +287,30 @@ fn summed(under: &[&Drawn], states: Option<&Rule>, now: i64) -> Vec<Drawn> {
     let mut cuts: Vec<i64> = under.iter().flat_map(|segment| [segment.start, end_of(segment)]).collect();
     cuts.sort_unstable();
     cuts.dedup();
+    // A sweep: the segments there now, the most pressing last; of states as pressing, the first in
+    // the plugin's order (the least place) last.
+    let mut by_start: Vec<usize> = (0..under.len()).collect();
+    by_start.sort_by_key(|at| under[*at].start);
+    let mut by_end: Vec<usize> = (0..under.len()).collect();
+    by_end.sort_by_key(|at| end_of(under[*at]));
+    let (mut started, mut ended) = (by_start.iter().peekable(), by_end.iter().peekable());
+    let mut there: BTreeSet<(usize, Reverse<usize>)> = BTreeSet::new();
     let mut out: Vec<Drawn> = Vec::new();
     for pair in cuts.windows(2) {
         let (from, to) = (pair[0], pair[1]);
-        let Some(state) = under
-            .iter()
-            .filter(|segment| segment.start <= from && from < end_of(segment))
-            // Of states as pressing, the first in the plugin's order (`max_by_key` keeps the last).
-            .rev()
-            .max_by_key(|segment| weight(&segment.state))
-            .map(|segment| segment.state.clone())
-        else {
-            continue;
-        };
+        while let Some(at) = started.next_if(|at| under[**at].start <= from) {
+            there.insert((weight(&under[*at].state), Reverse(*at)));
+        }
+        while let Some(at) = ended.next_if(|at| end_of(under[**at]) <= from) {
+            there.remove(&(weight(&under[*at].state), Reverse(*at)));
+        }
+        let Some(&(_, Reverse(at))) = there.last() else { continue };
+        let state = under[at].state.clone();
         match out.last_mut() {
             Some(last) if last.state == state && last.end == Some(from) => last.end = Some(to),
             _ => out.push(Drawn { start: from, end: Some(to), state }),
         }
-    }
-    // Going on now when one under it does and the last stretch reaches now.
+    } // Going on now when one under it does and the last stretch reaches now.
     if under.iter().any(|segment| segment.end.is_none())
         && let Some(last) = out.last_mut().filter(|last| last.end == Some(now))
     {

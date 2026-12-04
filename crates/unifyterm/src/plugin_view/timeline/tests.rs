@@ -1,6 +1,8 @@
 use unifyterm_plugin::manifest::{Rule, StateColor};
 use unifyterm_plugin::types::{RowTone, Segment};
 
+use std::cmp::Reverse;
+
 use super::*;
 
 const MIN: i64 = 60_000;
@@ -145,6 +147,60 @@ fn what_comes_is_kept_within_the_most_and_in_order() {
     assert_eq!(took(0, 188_000), "3m 08s");
     assert_eq!(took(0, 7_500_000), "2h 05m");
     assert_eq!(took(10, 0), "0s");
+}
+
+/// The parent's states found the slow way: at each cut, every segment looked at.
+fn summed_slowly(under: &[&Drawn], states: &Rule, now: i64) -> Vec<Drawn> {
+    let end_of = |segment: &Drawn| segment.end.unwrap_or(now).max(segment.start);
+    let mut cuts: Vec<i64> = under.iter().flat_map(|segment| [segment.start, end_of(segment)]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<Drawn> = Vec::new();
+    for pair in cuts.windows(2) {
+        let there =
+            under.iter().enumerate().filter(|(_, segment)| segment.start <= pair[0] && pair[0] < end_of(segment));
+        // The most pressing; of those as pressing, the first.
+        let Some((_, chosen)) = there.min_by_key(|(at, segment)| (Reverse(states.weight(&segment.state)), *at)) else {
+            continue;
+        };
+        match out.last_mut() {
+            Some(last) if last.state == chosen.state && last.end == Some(pair[0]) => last.end = Some(pair[1]),
+            _ => out.push(Drawn { start: pair[0], end: Some(pair[1]), state: chosen.state.clone() }),
+        }
+    }
+    if under.iter().any(|segment| segment.end.is_none())
+        && let Some(last) = out.last_mut().filter(|last| last.end == Some(now))
+    {
+        last.end = None;
+    }
+    out
+}
+
+#[test]
+fn a_parent_s_states_are_those_found_the_slow_way_whatever_the_segments() {
+    let words = ["queued", "success", "failure", "skipped"];
+    let mut seed: u64 = 0x2026_1204;
+    let mut next = |most: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        i64::try_from((seed >> 33) % most).expect("small")
+    };
+    let now = 400;
+    for _ in 0..300 {
+        let count = next(12);
+        let under: Vec<Drawn> = (0..count)
+            .map(|_| {
+                let start = next(300);
+                let end = match next(5) {
+                    0 => None,
+                    1 => Some(start),
+                    _ => Some(start + next(120)),
+                };
+                drawn(start, end, words[usize::try_from(next(4)).expect("small")])
+            })
+            .collect();
+        let refs: Vec<&Drawn> = under.iter().collect();
+        assert_eq!(summed(&refs, Some(&ci()), now), summed_slowly(&refs, &ci(), now), "{under:?}");
+    }
 }
 
 #[test]
