@@ -447,9 +447,9 @@ impl Log {
     }
 
     /// The bar `by` bars from the one chosen (none chosen: the newest) chosen; the cursor goes to
-    /// its first line among `shown` (an empty bar: the next line after it), and the view stops.
+    /// its first line among `shown` (none shown in it: the next shown after it), and the view stops.
     pub(crate) fn choose_bar(&mut self, shown: &[usize], by: isize) {
-        let volume = volume_of(self, shown);
+        let volume = volume_of(self);
         let Some(last) = volume.bars.len().checked_sub(1) else { return };
         let place = match self.bar.and_then(|moment| volume.place_of(moment)) {
             Some(place) => place.saturating_add_signed(by).min(last),
@@ -562,9 +562,10 @@ impl Volume {
     }
 }
 
-/// The volume of the lines `shown` of `log`.
-pub(crate) fn volume_of(log: &Log, shown: &[usize]) -> Volume {
-    let times = || shown.iter().map(|at| log.lines[*at].time).filter(|time| *time > 0);
+/// The volume of every line `log` has: when something went wrong, whatever level or words are
+/// shown (20.4).
+pub(crate) fn volume_of(log: &Log) -> Volume {
+    let times = || log.lines.iter().map(|line| line.time).filter(|time| *time > 0);
     let (Some(oldest), Some(newest)) = (times().min(), times().max()) else { return Volume::default() };
     // How many bars of `length` hold the lines, each bar starting at a whole number of them.
     let bars_of = |length: Millis| (newest - (oldest - oldest.rem_euclid(length))) / length + 1;
@@ -581,8 +582,7 @@ pub(crate) fn volume_of(log: &Log, shown: &[usize]) -> Volume {
         .map(|place| Bar { start: first + length * Millis::try_from(place).unwrap_or(0), ..Bar::default() })
         .collect();
     let mut volume = Volume { length, bars };
-    for at in shown {
-        let line = &log.lines[*at];
+    for line in &log.lines {
         // One place for every line: a line before the first bar (or with no time) is in none.
         let Some(place) = volume.place_of(line.time).filter(|_| line.time > 0) else { continue };
         let bar = &mut volume.bars[place];

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use gpui::{SharedString, div, prelude::*, px};
-use unifyterm_plugin::manifest::{Follows, Rule};
+use unifyterm_plugin::manifest::{ColumnKind, Follows, Rule};
 use unifyterm_plugin::types::{STATS_MOST, Stat};
 
 use super::table::{cell_text, number_of};
@@ -50,7 +50,11 @@ impl Stats {
             self.trends.clear();
         }
         let mut trends = BTreeMap::new();
-        for stat in list.iter().filter(|stat| stat.trend) {
+        // Only what is a number of its kind: a text that reads as one is a text (20.3).
+        let counted = |kind: ColumnKind| {
+            matches!(kind, ColumnKind::Number | ColumnKind::Share | ColumnKind::Bytes | ColumnKind::Time)
+        };
+        for stat in list.iter().filter(|stat| stat.trend && counted(stat.kind)) {
             let Some(value) = number_of(&stat.value).filter(|value| value.is_finite()) else { continue };
             let mut line = self.trends.remove(&stat.label).unwrap_or_default();
             line.push_back(value);
@@ -144,7 +148,6 @@ pub(crate) fn line(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use unifyterm_plugin::manifest::ColumnKind;
 
     use super::*;
 
@@ -205,6 +208,8 @@ mod tests {
         assert_eq!(cpu.len(), TREND_KEPT);
         assert_eq!((cpu[0], cpu[TREND_KEPT - 1]), (10., 39.), "the last kept, oldest first");
         assert!(!stats.trends.contains_key("Plain"), "no trend asked: none kept");
+        stats.read(vec![Stat { trend: true, ..stat("Words", json!("42"), ColumnKind::Text) }], Some("a".into()));
+        assert!(stats.trends.is_empty(), "a text, though it reads as a number: none kept");
         stats.read(vec![trend("CPU", json!("busy"))], Some("a".into()));
         assert!(stats.trends.is_empty(), "no longer a number: its line goes");
         stats.read(vec![trend("CPU", json!(1))], Some("a".into()));

@@ -3239,8 +3239,7 @@ impl PluginView {
     /// bar chosen lit, and what it holds.
     fn log_volume(&self) -> gpui::Div {
         let colors = self.colors();
-        let shown = self.log.shown(&self.query());
-        let volume = log::volume_of(&self.log, &shown);
+        let volume = log::volume_of(&self.log);
         let chosen = self.log.bar.and_then(|moment| volume.place_of(moment));
         let most = volume.bars.iter().map(log::Bar::total).max().unwrap_or(0).max(1);
         let height = |count: usize| -> f32 {

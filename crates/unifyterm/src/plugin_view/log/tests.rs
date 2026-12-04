@@ -208,7 +208,7 @@ fn fewer_lines_kept_takes_the_oldest_away_at_once_with_no_line_coming() {
 }
 
 #[test]
-fn the_volume_counts_the_lines_shown_in_the_shortest_bars_that_fit_their_span_in_sixty() {
+fn the_volume_counts_every_line_in_the_shortest_bars_that_fit_their_span_in_sixty() {
     const T: i64 = 1_800_000_000_000;
     let mut log = Log::default();
     log.push(vec![
@@ -218,36 +218,39 @@ fn the_volume_counts_the_lines_shown_in_the_shortest_bars_that_fit_their_span_in
         line(0, "no time", None),
         line(T + 59_000, "d", Some(Level::Debug)),
     ]);
-    let shown = log.shown("");
-    let volume = volume_of(&log, &shown);
+    let volume = volume_of(&log);
     assert_eq!(volume.length, 1000, "59 seconds fit in 60 bars of a second");
+    // Errors only shown: the bars are as they were.
+    log.least = Least::Error;
+    assert!(log.shown("").len() < 4, "fewer lines shown");
+    assert_eq!(volume_of(&log), volume, "every line counted, whatever is shown");
     assert_eq!(volume.bars.len(), 60, "every bar from the oldest's to the newest's, empty ones too");
     assert_eq!((volume.bars[0].errors, volume.bars[0].warnings, volume.bars[0].rest), (1, 1, 0));
     assert_eq!(volume.bars[1].total(), 1);
     assert_eq!(volume.bars.iter().map(Bar::total).sum::<usize>(), 4, "the line with no time is not counted");
     // A minute's span no longer fits in 60 one-second bars: five seconds each.
     log.push(vec![line(T + 60_000, "e", None)]);
-    let wider = volume_of(&log, &log.shown(""));
+    let wider = volume_of(&log);
     assert_eq!((wider.length, wider.bars.len()), (5000, 13));
     assert_eq!(wider.place_of(T + 60_000), Some(12));
     assert_eq!(wider.place_of(T - 1), None);
-    assert_eq!(volume_of(&Log::default(), &[]), Volume::default());
+    assert_eq!(volume_of(&Log::default()), Volume::default());
     // A day and more: bars of a day, the longest.
     let mut years = Log::default();
     years.push(vec![line(T, "a", None), line(T + 400 * 86_400_000, "b", None)]);
-    let years_volume = volume_of(&years, &years.shown(""));
+    let years_volume = volume_of(&years);
     assert_eq!((years_volume.length, years_volume.bars.len()), (86_400_000, BARS_MOST), "the newest 60 days only");
     assert_eq!(years_volume.bars.iter().map(Bar::total).sum::<usize>(), 1, "the line before them is in none");
     // Never more than 60 bars, wherever the lines fall: 59.5 seconds that would take 61 bars of a
     // second once the first starts at a whole second take bars of five.
     let mut edge = Log::default();
     edge.push(vec![line(T + 999, "a", None), line(T + 60_000, "b", None)]);
-    let edged = volume_of(&edge, &edge.shown(""));
+    let edged = volume_of(&edge);
     assert_eq!((edged.length, edged.bars.len()), (5000, 13));
     for span in [1000, 59_999, 60_000, 299_999, 3_600_000, 86_400_000 * 59] {
         let mut any = Log::default();
         any.push(vec![line(T + 777, "a", None), line(T + 777 + span, "b", None)]);
-        let drawn = volume_of(&any, &any.shown(""));
+        let drawn = volume_of(&any);
         assert!(drawn.bars.len() <= BARS_MOST, "{span}: {}", drawn.bars.len());
         assert_eq!(drawn.bars.iter().map(Bar::total).sum::<usize>(), 2, "{span}: both counted");
     }
