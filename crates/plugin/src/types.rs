@@ -477,7 +477,47 @@ pub struct Row {
     pub cells: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<RowTone>,
+    /// The row it is under, in a table drawn as a tree (0.25): its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
+
+/// `stats/get` (0.25): the line of numbers over a view, of the whole view or of one row.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsGetParams {
+    pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// The row at the cursor, when the numbers follow it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+/// `stats/get`'s answer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsList {
+    #[serde(default)]
+    pub stats: Vec<Stat>,
+}
+
+/// One number of the line: its label, and its value read as a table's cell of `kind` is.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Stat {
+    pub label: String,
+    #[serde(default)]
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub kind: crate::manifest::ColumnKind,
+    /// The value in one of the theme's colors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Color>,
+}
+
+/// The most numbers drawn in the line over a view.
+pub const STATS_MOST: usize = 12;
 
 /// How a whole row is marked: faint (stopped, done), or its first cell in one of the theme's colors.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

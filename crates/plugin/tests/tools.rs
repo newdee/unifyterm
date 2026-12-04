@@ -190,3 +190,27 @@ fn agents_read_the_views_that_let_them_and_propose_entries_without_secrets() {
     );
     tools.shutdown();
 }
+
+#[test]
+fn agents_read_a_tree_s_parents_and_its_numbers_of_the_view_or_of_the_row() {
+    let data = tempfile::tempdir().expect("a folder");
+    let containers = |args: &[&str]| common::example("fake_containers", args);
+    let mut tools = toolbox(data.path(), "containers", containers(&["--tree", "--stats", "view"]));
+    let read = text_of(&tools.call("containers_read", &json!({"view": "containers"})).expect("made"));
+    assert!(read.starts_with(unifyterm_plugin::made::NOTE), "{read}");
+    assert!(read.contains("containers (table):\nstats: Running: 4 · Stopped: 2 · Memory: "), "{read}");
+    assert!(read.contains("- a1f3 · Name: shop-api-1"), "{read}");
+    assert!(read.contains(" · parent: project-shop\n"), "{read}");
+    // An item's details: the view's numbers are not of it, so none.
+    let one = text_of(&tools.call("containers_read", &json!({"view": "containers", "item": "d4e8"})).expect("made"));
+    assert!(!one.contains("stats:"), "{one}");
+    let mut tools = toolbox(data.path(), "containers", containers(&["--stats", "row"]));
+    let one = text_of(&tools.call("containers_read", &json!({"view": "containers", "item": "d4e8"})).expect("made"));
+    assert!(one.contains("stats: CPU: ") && one.contains("% · Memory: 406847488 bytes · Up: "), "{one}");
+    assert!(one.contains("postgres"), "{one}");
+    // Numbers not given: said in their place, and the rows read all the same.
+    let mut tools = toolbox(data.path(), "containers", containers(&["--stats", "broken"]));
+    let read = text_of(&tools.call("containers_read", &json!({"view": "containers"})).expect("made"));
+    assert!(read.contains("containers (table):\nstats: not given: the numbers are not to be had\n- "), "{read}");
+    assert!(read.contains("- a1f3 · Name: shop-api-1"), "{read}");
+}

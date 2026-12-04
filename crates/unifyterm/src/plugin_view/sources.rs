@@ -120,7 +120,7 @@ pub(crate) fn rows(sources: &[Source], proposals: &[Proposal], fields: &[Field])
         let by = if proposal.by.trim().is_empty() { "an agent" } else { proposal.by.trim() };
         cells.insert(FROM.to_owned(), json!(format!("proposed by {by}")));
         cells.insert(STATE.to_owned(), json!({"text": "proposed", "color": "yellow"}));
-        Row { id: format!("{PROPOSAL_ROW}{}", proposal.id), cells, tone: None }
+        Row { id: format!("{PROPOSAL_ROW}{}", proposal.id), cells, tone: None, parent: None }
     });
     let rows = sources
         .iter()
@@ -142,7 +142,7 @@ pub(crate) fn rows(sources: &[Source], proposals: &[Proposal], fields: &[Field])
             if let Some(count) = source.count {
                 cells.insert(COUNT.to_owned(), json!(count));
             }
-            Row { id: source.id.clone(), cells, tone: None }
+            Row { id: source.id.clone(), cells, tone: None, parent: None }
         })
         .chain(waiting)
         .collect();

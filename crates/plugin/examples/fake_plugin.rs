@@ -30,7 +30,8 @@
 //! --till-eof         answer shutdown but end only when its standard input closes
 //!
 //! `FAKE_PLUGIN_SLOW=MS` in its environment is `--slow MS`. `FAKE_PLUGIN_IMAGE=URL` puts the image of
-//! Alex's article at that address.
+//! Alex's article at that address. `FAKE_PLUGIN_DIFF` adds a change, as a diff, to Alex's
+//! conversation (`crlf`: its lines ending in CR LF).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::{Arc, Mutex};
@@ -421,6 +422,21 @@ fn run(params: &Value, out: &Mutex<std::io::Stdout>, lines: &mut Lines<'_>) -> R
     }
 }
 
+/// The change Alex sends as a diff, with `FAKE_PLUGIN_DIFF`: two files, a long line, a file's end.
+const DIFF: &str = "diff --git a/src/parse.rs b/src/parse.rs\n\
+index 3f2a1c0..9b8e4d2 100644\n\
+--- a/src/parse.rs\n\
++++ b/src/parse.rs\n\
+@@ -40,8 +40,9 @@ impl Parser {\n     fn token(&mut self) -> Token {\n-        let text = self.input[self.at..].to_owned();\n\
++        // Borrow first, own when you must.\n+        let text = &self.input[self.at..];\n         \
+let end = text.find(' ').unwrap_or(text.len());\n         self.at += end;\n-        Token::Word(text[..end].to_owned())\n\
++        Token::Word(Cow::Borrowed(&text[..end]))\n     }\n \n     fn rest(&self) -> &str {\n\
+diff --git a/README.md b/README.md\n\
+--- a/README.md\n\
++++ b/README.md\n\
+@@ -1,2 +1,2 @@\n # parse\n-Fast enough.\n+Zero-copy: 41% fewer allocations than 0.3, measured on the large file of the benchmark in benches/parse.rs.\n\
+\\ No newline at end of file\n";
+
 /// A conversation: Lin's grows by one each time it changes, Ops' has a draft, Alex's is written
 /// in HTML and Markdown.
 fn thread(params: &Value) -> Value {
@@ -454,6 +470,12 @@ fn thread(params: &Value) -> Value {
                             [the draft](https://github.com/example/app/releases)\n\n```shell\ngit revert v0.24.0\n```\n\n\
                             - [x] tag pushed\n- [ ] notes written\n\n~~Thursday~~ Friday."}),
         ];
+        // `FAKE_PLUGIN_DIFF`: a change as a diff after them (0.25).
+        // `crlf`: its lines end as a Windows file's do.
+        if let Some(asked) = std::env::var_os("FAKE_PLUGIN_DIFF") {
+            let text = if asked == "crlf" { DIFF.replace('\n', "\r\n") } else { DIFF.to_owned() };
+            messages.push(json!({"id": "a3", "author": "Alex", "time": ALEX_SAID, "format": "diff", "text": text}));
+        }
         // `FAKE_PLUGIN_IMAGE=URL`: the article's image at that address, to see one drawn.
         if let Ok(src) = std::env::var("FAKE_PLUGIN_IMAGE") {
             let text = messages[0]["text"].as_str().unwrap_or_default().replace("/img/flame.png", &src);

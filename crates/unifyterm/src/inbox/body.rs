@@ -209,6 +209,7 @@ fn line(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors)
             .font_weight(FontWeight::BOLD)
             .child(text(flat, line, line.range.clone(), how.id(number, 0), how))
             .into_any_element(),
+        LineKind::Code { lang } if unifyterm_rich::is_diff(lang) => diff(flat, line, number, how, colors),
         LineKind::Code { lang } => div()
             .rounded(px(6.))
             .bg(colors.well)
@@ -230,6 +231,78 @@ fn line(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors)
         LineKind::Rule => div().my_1().h(px(1.)).bg(colors.rule).into_any_element(),
         LineKind::Image(image) => picture(image, line, number, how, colors),
     }
+}
+
+/// A diff (0.25): the old and new line numbers in a column at its left, added lines green, removed
+/// ones red, hunk headers blue, file headers bold; its lines not wrapped, the block scrolled
+/// sideways. Its words are the diff as it came, so what is copied is the diff.
+fn diff(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors) -> gpui::AnyElement {
+    let words = &flat.text[line.range.clone()];
+    let lines = unifyterm_rich::diff_lines(words);
+    let marks = diff_marks(words, &lines, how.theme);
+    let widest = lines.iter().flat_map(|line| [line.old, line.new]).flatten().max();
+    let gutter = widest.map(|widest| {
+        let width = widest.to_string().len();
+        let number = |at: Option<u64>| at.map_or_else(|| " ".repeat(width), |at| format!("{at:>width$}"));
+        let column: Vec<String> =
+            lines.iter().map(|line| format!("{} {}", number(line.old), number(line.new))).collect();
+        div()
+            .flex_none()
+            .pr_2()
+            .mr_2()
+            .border_r_1()
+            .border_color(colors.rule)
+            .text_color(colors.muted)
+            .child(SharedString::from(column.join("\n")))
+    });
+    let body = div().child(text_marked(flat, line, line.range.clone(), how.id(number, 0), how, marks));
+    div()
+        .rounded(px(6.))
+        .bg(colors.well)
+        .px_2()
+        .py_1()
+        .flex()
+        .flex_col()
+        .child(div().text_size(px(11.)).text_color(colors.muted).child("diff"))
+        .child(
+            div()
+                .id(how.id(number, 1))
+                .overflow_x_scroll()
+                .flex()
+                .whitespace_nowrap()
+                .font_family(how.media.mono.clone())
+                .text_size(px(12.5))
+                .children(gutter)
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// How each line of a diff is marked, as ranges of its words.
+fn diff_marks(words: &str, lines: &[unifyterm_rich::DiffLine], theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+    use unifyterm_rich::DiffKind;
+    let tinted = |color: gpui::Hsla| HighlightStyle {
+        color: Some(color),
+        background_color: Some(color.opacity(0.12)),
+        ..HighlightStyle::default()
+    };
+    let mut marks = Vec::new();
+    let mut start = 0;
+    for (text, line) in words.split('\n').zip(lines) {
+        let range = start..start + text.len();
+        start = range.end + 1;
+        let style = match line.kind {
+            DiffKind::Added => tinted(solid(theme.ansi[2])),
+            DiffKind::Removed => tinted(solid(theme.ansi[1])),
+            DiffKind::Hunk => HighlightStyle { color: Some(solid(theme.ansi[4])), ..HighlightStyle::default() },
+            DiffKind::File => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..HighlightStyle::default() },
+            DiffKind::Same => continue,
+        };
+        if !range.is_empty() {
+            marks.push((range, style));
+        }
+    }
+    marks
 }
 
 /// A table: its rows, each cell an equal share of the width.
@@ -309,10 +382,25 @@ fn picture(
 /// The words of `range`, marked as their spans say, the selected part marked too; links open in
 /// the system's browser.
 fn text(flat: &Flat, line: &Line, range: Range<usize>, id: gpui::ElementId, how: &Draw<'_>) -> gpui::AnyElement {
+    text_marked(flat, line, range, id, how, Vec::new())
+}
+
+/// As [`text`], with `more` marks besides the spans' (ranges of the words of `range`).
+fn text_marked(
+    flat: &Flat,
+    line: &Line,
+    range: Range<usize>,
+    id: gpui::ElementId,
+    how: &Draw<'_>,
+    more: Vec<(Range<usize>, HighlightStyle)>,
+) -> gpui::AnyElement {
     let words = SharedString::from(flat.text[range.clone()].to_owned());
     let spans = Flat::spans_in(line, &range);
-    let marked: Vec<(Range<usize>, HighlightStyle)> =
+    let mut marked: Vec<(Range<usize>, HighlightStyle)> =
         spans.iter().map(|span| (span.range.clone(), style(how.theme, span.marks))).collect();
+    if !more.is_empty() {
+        marked = gpui::combine_highlights(marked, more).collect();
+    }
     let selected: Vec<(Range<usize>, HighlightStyle)> = how
         .selected
         .as_ref()
@@ -387,6 +475,36 @@ mod tests {
     use unifyterm_rich::{Format, Quotes, read};
 
     use super::*;
+
+    #[test]
+    fn a_diff_s_lines_are_marked_by_kind_as_ranges_of_its_words() {
+        let theme = Theme::default();
+        let words = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n\n+";
+        let lines = unifyterm_rich::diff_lines(words);
+        let marks = diff_marks(words, &lines, &theme);
+        let marked: Vec<&str> = marks.iter().map(|(range, _)| &words[range.clone()]).collect();
+        assert_eq!(
+            marked,
+            ["--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@", "-old", "+new"],
+            "same lines and empty ones unmarked"
+        );
+        assert_eq!(marks[3].1.color, Some(solid(theme.ansi[1])), "removed: red");
+        assert_eq!(marks[4].1.color, Some(solid(theme.ansi[2])), "added: green");
+        assert_eq!(marks[0].1.font_weight, Some(FontWeight::BOLD), "a file's header: bold");
+        assert!(marks.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start), "in order, none over another");
+        // A diff from Markdown and one sent as a diff are drawn alike: a code block in the language diff.
+        let sent = read(Format::Diff, words, None, Quotes::Keep).doc.flat(Links::Host);
+        let fenced =
+            read(Format::Markdown, &format!("```patch\n{words}\n```"), None, Quotes::Keep).doc.flat(Links::Host);
+        for flat in [&sent, &fenced] {
+            assert!(
+                matches!(&flat.lines[0].kind, LineKind::Code { lang } if unifyterm_rich::is_diff(lang)),
+                "{flat:?}"
+            );
+            assert_eq!(flat.text, words, "copied as it came");
+        }
+        assert!(diff_marks("", &unifyterm_rich::diff_lines(""), &theme).is_empty());
+    }
 
     #[test]
     fn plain_words_are_told_from_blocks() {

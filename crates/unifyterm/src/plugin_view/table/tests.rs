@@ -25,7 +25,7 @@ fn row(id: &str, restarts: i64, age_s: i64, status: &str) -> Row {
     cells.insert("restarts".to_owned(), json!(restarts));
     cells.insert("age".to_owned(), json!(NOW - age_s * 1000));
     cells.insert("status".to_owned(), json!({"text": status, "color": "green"}));
-    Row { id: id.into(), cells, tone: None }
+    Row { id: id.into(), cells, tone: None, parent: None }
 }
 
 fn table_of(rows: Vec<Row>) -> Table {
@@ -73,14 +73,30 @@ fn numbers_sort_by_number_words_case_aside_and_empty_cells_last_both_ways() {
     odd.cells.insert("name".into(), json!(null));
     table.rows.push(odd);
     let columns = columns();
-    assert_eq!(ids(&table, &table.shown(&columns, "", NOW)), ["b", "A", "c", "d"], "the plugin's order at first");
+    assert_eq!(
+        ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)),
+        ["b", "A", "c", "d"],
+        "the plugin's order at first"
+    );
     table.sort_next(columns.len());
-    assert_eq!(ids(&table, &table.shown(&columns, "", NOW)), ["A", "b", "c", "d"], "by name, case aside, empty last");
+    assert_eq!(
+        ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)),
+        ["A", "b", "c", "d"],
+        "by name, case aside, empty last"
+    );
     table.sort_next(columns.len());
-    assert_eq!(ids(&table, &table.shown(&columns, "", NOW)), ["A", "b", "c", "d"], "9 before 10 before 100, n/a last");
+    assert_eq!(
+        ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)),
+        ["A", "b", "c", "d"],
+        "9 before 10 before 100, n/a last"
+    );
     table.reverse();
     assert_eq!(table.sort, Some((1, Order::Down)));
-    assert_eq!(ids(&table, &table.shown(&columns, "", NOW)), ["d", "c", "b", "A"], "the other way: the empty first");
+    assert_eq!(
+        ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)),
+        ["d", "c", "b", "A"],
+        "the other way: the empty first"
+    );
     table.sort_next(columns.len());
     table.sort_next(columns.len());
     table.sort_next(columns.len());
@@ -107,39 +123,39 @@ fn a_search_keeps_the_rows_with_it_in_any_cell_as_shown() {
     let table =
         table_of(vec![row("api-1", 0, 5, "Running"), row("worker", 14, 60, "CrashLoop"), row("web", 0, 3, "run")]);
     let columns = columns();
-    assert_eq!(ids(&table, &table.shown(&columns, "API", NOW)), ["api-1"], "case aside");
-    assert_eq!(ids(&table, &table.shown(&columns, "crash", NOW)), ["worker"], "a tag's words");
-    assert_eq!(ids(&table, &table.shown(&columns, "14", NOW)), ["worker"], "a number as shown");
-    assert_eq!(ids(&table, &table.shown(&columns, "1m", NOW)), ["worker"], "a time as shown");
-    assert_eq!(ids(&table, &table.shown(&columns, "  ", NOW)).len(), 3, "spaces alone: every row");
-    assert!(table.shown(&columns, "nothing", NOW).is_empty());
+    assert_eq!(ids(&table, &table.shown(&columns, "API", NOW, Rows::Flat)), ["api-1"], "case aside");
+    assert_eq!(ids(&table, &table.shown(&columns, "crash", NOW, Rows::Flat)), ["worker"], "a tag's words");
+    assert_eq!(ids(&table, &table.shown(&columns, "14", NOW, Rows::Flat)), ["worker"], "a number as shown");
+    assert_eq!(ids(&table, &table.shown(&columns, "1m", NOW, Rows::Flat)), ["worker"], "a time as shown");
+    assert_eq!(ids(&table, &table.shown(&columns, "  ", NOW, Rows::Flat)).len(), 3, "spaces alone: every row");
+    assert!(table.shown(&columns, "nothing", NOW, Rows::Flat).is_empty());
 }
 
 #[test]
 fn the_cursor_stays_on_its_row_as_rows_are_read_again_and_sorted_and_keeps_its_place_when_it_goes() {
     let columns = columns();
     let mut table = table_of(vec![row("a", 3, 0, "x"), row("b", 1, 0, "x"), row("c", 2, 0, "x")]);
-    let shown = table.shown(&columns, "", NOW);
+    let shown = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!(table.current(&shown).map(|row| row.id.as_str()), Some("a"), "the first at first");
     table.step(Move::By(1), &shown);
     table.step(Move::By(5), &shown);
     assert_eq!(table.current(&shown).map(|row| row.id.as_str()), Some("c"), "not past the last");
     table.step(Move::By(-1), &shown);
     table.sort = Some((1, Order::Up));
-    let sorted = table.shown(&columns, "", NOW);
+    let sorted = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!(table.current(&sorted).map(|row| row.id.as_str()), Some("b"), "sorted: still on b");
     assert_eq!(table.at(&sorted), 0, "now first");
     table.read(
         RowsList { rows: vec![row("c", 2, 0, "x"), row("b", 9, 0, "x"), row("d", 0, 0, "x")], next: None },
         Page::First,
     );
-    let again = table.shown(&columns, "", NOW);
+    let again = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!(table.current(&again).map(|row| row.id.as_str()), Some("b"), "read again: still on b");
     table.read(RowsList { rows: vec![row("c", 2, 0, "x"), row("d", 0, 0, "x")], next: None }, Page::First);
-    let gone = table.shown(&columns, "", NOW);
+    let gone = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!(table.at(&gone), 1, "b gone: the place it was at, within the rows");
     table.read(RowsList::default(), Page::First);
-    let none = table.shown(&columns, "", NOW);
+    let none = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!((table.at(&none), table.current(&none)), (0, None), "no rows: nothing at the cursor");
     table.step(Move::Last, &none);
     table.mark(&none);
@@ -150,7 +166,7 @@ fn the_cursor_stays_on_its_row_as_rows_are_read_again_and_sorted_and_keeps_its_p
 fn marks_follow_the_cursor_down_go_with_their_rows_and_a_page_more_adds_only_new_rows() {
     let columns = columns();
     let mut table = table_of(vec![row("a", 0, 0, "x"), row("b", 0, 0, "x"), row("c", 0, 0, "x")]);
-    let shown = table.shown(&columns, "", NOW);
+    let shown = table.shown(&columns, "", NOW, Rows::Flat);
     table.mark(&shown);
     table.mark(&shown);
     assert_eq!(table.marked.iter().map(String::as_str).collect::<Vec<_>>(), ["a", "b"]);
@@ -161,7 +177,7 @@ fn marks_follow_the_cursor_down_go_with_their_rows_and_a_page_more_adds_only_new
     table.read(RowsList { rows: vec![row("a", 0, 0, "x"), row("c", 0, 0, "x")], next: Some("2".into()) }, Page::First);
     assert!(table.marked.is_empty(), "b's mark went with b");
     table.read(RowsList { rows: vec![row("c", 9, 0, "x"), row("d", 0, 0, "x")], next: None }, Page::More);
-    assert_eq!(ids(&table, &table.shown(&columns, "", NOW)), ["a", "c", "d"], "c once; d added");
+    assert_eq!(ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)), ["a", "c", "d"], "c once; d added");
     assert_eq!(table.next, None);
 }
 
@@ -170,7 +186,7 @@ fn more_rows_are_wanted_at_the_last_row_only_and_a_table_is_read_again_after_its
     let columns = columns();
     let mut table = Table::default();
     table.read(RowsList { rows: vec![row("a", 0, 0, "x"), row("b", 0, 0, "x")], next: Some("2".into()) }, Page::First);
-    let shown = table.shown(&columns, "", NOW);
+    let shown = table.shown(&columns, "", NOW, Rows::Flat);
     assert!(!table.wants_more(&shown));
     table.step(Move::Last, &shown);
     assert!(table.wants_more(&shown));
@@ -250,16 +266,20 @@ fn a_refresh_reads_the_first_page_anew_and_keeps_the_pages_read_after_it() {
     let mut table = Table::default();
     table.read(RowsList { rows: vec![row("a", 0, 0, "x"), row("b", 0, 0, "x")], next: Some("2".into()) }, Page::First);
     table.read(RowsList { rows: vec![row("c", 0, 0, "x"), row("d", 0, 0, "x")], next: Some("3".into()) }, Page::More);
-    let shown = table.shown(&columns, "", NOW);
+    let shown = table.shown(&columns, "", NOW, Rows::Flat);
     table.step(Move::Last, &shown);
     table.read(RowsList { rows: vec![row("a", 5, 0, "x"), row("c", 1, 0, "x")], next: Some("2".into()) }, Page::Again);
     assert_eq!(
-        ids(&table, &table.shown(&columns, "", NOW)),
+        ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)),
         ["a", "c", "d"],
         "b gone; c now on the first page; d kept"
     );
     assert_eq!(table.next.as_deref(), Some("3"), "the next page is still the one after those read");
-    assert_eq!(table.current(&table.shown(&columns, "", NOW)).map(|row| row.id.as_str()), Some("d"), "on its row");
+    assert_eq!(
+        table.current(&table.shown(&columns, "", NOW, Rows::Flat)).map(|row| row.id.as_str()),
+        Some("d"),
+        "on its row"
+    );
     let mut one_page = Table::default();
     one_page.read(RowsList { rows: vec![row("a", 0, 0, "x")], next: Some("2".into()) }, Page::First);
     one_page.read(RowsList { rows: vec![row("a", 0, 0, "x")], next: None }, Page::Again);
@@ -276,4 +296,152 @@ fn other_rows_drop_what_was_read_and_keep_the_sort_the_marks_and_the_counts() {
     assert!(other.rows.is_empty() && other.next.is_none() && other.details.is_none(), "nothing of the filter before");
     assert_eq!((other.sort, other.asked), (Some((1, Order::Down)), 4), "the sort and the count stay");
     assert!(other.marked.contains("b"), "marks stay until the rows come");
+}
+
+/// A row of a tree: its name, its CPU, the row it is under.
+fn node(id: &str, cpu: i64, parent: Option<&str>) -> Row {
+    let mut cells = std::collections::BTreeMap::new();
+    cells.insert("name".to_owned(), json!(id));
+    cells.insert("restarts".to_owned(), json!(cpu));
+    Row { id: id.into(), cells, tone: None, parent: parent.map(str::to_owned) }
+}
+
+#[test]
+fn a_tree_shows_each_row_under_its_parent_sorted_among_its_siblings() {
+    let columns = columns();
+    // The child before its parent, a parent not read, and a cycle: no row is lost.
+    let mut table = table_of(vec![
+        node("bash", 1, Some("init")),
+        node("init", 0, None),
+        node("vim", 9, Some("bash")),
+        node("cargo", 50, Some("bash")),
+        node("orphan", 3, Some("gone")),
+        node("a", 0, Some("b")),
+        node("b", 0, Some("a")),
+    ]);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(
+        ids(&table, &shown),
+        ["init", "bash", "vim", "cargo", "orphan", "a", "b"],
+        "the plugin's order under each"
+    );
+    let depths: Vec<usize> = table.outline(&shown, "").iter().map(|outline| outline.depth).collect();
+    assert_eq!(depths, [0, 1, 2, 2, 0, 0, 1], "the cycle cut at its first row");
+    // Sorted by CPU, down: among siblings only; a parent stays over its rows.
+    table.sort = Some((1, Order::Down));
+    assert_eq!(
+        ids(&table, &table.shown(&columns, "", NOW, Rows::Tree)),
+        ["orphan", "init", "bash", "cargo", "vim", "a", "b"]
+    );
+    // Flat as before: the view says no tree, or `t` laid it flat.
+    assert_eq!(ids(&table, &table.shown(&columns, "", NOW, Rows::Flat))[..2], ["cargo", "vim"]);
+    table.shape = Some(Shape::Flat);
+    assert_eq!(ids(&table, &table.shown(&columns, "", NOW, Rows::Tree))[..2], ["cargo", "vim"]);
+    assert!(table.fresh().shape.is_none() && table.fresh().folded.is_empty(), "another view: afresh");
+    // A tree that opens flat: flat until `t` makes it one; `t` laid flat stays flat either way.
+    let mut opened = table.fresh();
+    opened.rows.clone_from(&table.rows);
+    opened.sort = table.sort;
+    assert_eq!(opened.shape(Rows::TreeOpenedFlat), Shape::Flat);
+    assert_eq!(ids(&opened, &opened.shown(&columns, "", NOW, Rows::TreeOpenedFlat))[..2], ["cargo", "vim"]);
+    assert_eq!((opened.shape(Rows::Tree), opened.shape(Rows::Flat)), (Shape::Tree, Shape::Tree));
+    opened.shape = Some(Shape::Tree);
+    assert_eq!(ids(&opened, &opened.shown(&columns, "", NOW, Rows::TreeOpenedFlat))[..2], ["orphan", "init"]);
+    opened.shape = Some(Shape::Flat);
+    assert!(!opened.as_tree(Rows::Tree) && !opened.as_tree(Rows::TreeOpenedFlat) && !opened.as_tree(Rows::Flat));
+}
+
+#[test]
+fn folding_hides_the_rows_under_and_survives_a_refresh_and_a_search_opens_it() {
+    let columns = columns();
+    let mut table = table_of(vec![
+        node("init", 0, None),
+        node("bash", 1, Some("init")),
+        node("vim", 9, Some("bash")),
+        node("sshd", 2, Some("init")),
+    ]);
+    // On vim, with none under it: bash, above it, folds and the cursor goes there (not to sshd,
+    // now where vim was).
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    table.put(&shown, 2);
+    table.fold(&shown);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(ids(&table, &shown), ["init", "bash", "sshd"]);
+    assert_eq!(table.current(&shown).map(|row| row.id.as_str()), Some("bash"));
+    assert_eq!(table.outline(&shown, "")[1].fold, Fold::Folded(1), "bash: folded, one row under it");
+    // On bash: open, then folded again.
+    table.fold(&shown);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(shown.len(), 4);
+    table.fold(&shown);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(ids(&table, &shown), ["init", "bash", "sshd"]);
+    // On a row with none under it, its parent folds and the cursor goes there.
+    table.put(&shown, 2);
+    table.fold(&shown);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(ids(&table, &shown), ["init"]);
+    assert_eq!(table.current(&shown).map(|row| row.id.as_str()), Some("init"));
+    assert_eq!(table.outline(&shown, "")[0].fold, Fold::Folded(3));
+    // Read again: still folded. A search: the rows found and those above, none folded.
+    table.read(RowsList { rows: table.rows.clone(), next: None }, Page::Again);
+    assert_eq!(ids(&table, &table.shown(&columns, "", NOW, Rows::Tree)), ["init"]);
+    let found = table.shown(&columns, "vim", NOW, Rows::Tree);
+    assert_eq!(ids(&table, &found), ["init", "bash", "vim"]);
+    assert!(table.outline(&found, "vim").iter().all(|outline| !matches!(outline.fold, Fold::Folded(_))));
+    // O: all open (every parent was folded); again: all folded, the cursor on its tree's top.
+    table.fold_all(&table.shown(&columns, "", NOW, Rows::Tree));
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(shown.len(), 4);
+    table.put(&shown, 2);
+    table.fold_all(&shown);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(ids(&table, &shown), ["init"]);
+    assert_eq!(table.current(&shown).map(|row| row.id.as_str()), Some("init"));
+    // No row has rows under it: folding does nothing, and nothing breaks.
+    let mut flat = table_of(vec![node("x", 0, None), node("y", 0, None)]);
+    let shown = flat.shown(&columns, "", NOW, Rows::Tree);
+    flat.fold(&shown);
+    flat.fold_all(&shown);
+    assert_eq!(flat.shown(&columns, "", NOW, Rows::Tree).len(), 2);
+    let none = table_of(Vec::new());
+    assert!(none.shown(&columns, "", NOW, Rows::Tree).is_empty());
+}
+
+#[test]
+fn a_deep_tree_is_set_in_no_further_than_the_most() {
+    let rows: Vec<Row> =
+        (0..100).map(|at| node(&format!("r{at}"), 0, (at > 0).then(|| format!("r{}", at - 1)).as_deref())).collect();
+    let table = table_of(rows);
+    let shown = table.shown(&columns(), "", NOW, Rows::Tree);
+    assert_eq!(shown.len(), 100);
+    assert_eq!(table.outline(&shown, "").last().map(|outline| outline.depth), Some(DEPTH_MOST));
+    let key = |typed: char| Key { name: typed.to_string(), typed: Some(typed), ctrl: false, shift: false };
+    assert_eq!(folding_of(&key('o')), Some(Folding::Row));
+    assert_eq!(folding_of(&key('t')), Some(Folding::Shape));
+    assert_eq!(folding_of(&key('x')), None);
+}
+
+#[test]
+fn a_cycle_a_row_leads_into_is_cut_at_its_row_read_first_and_a_long_chain_is_whole() {
+    let columns = columns();
+    // x is under a; a, b, c are a cycle (a under b under c under a): cut at a, read first of them.
+    let table = table_of(vec![
+        node("x", 0, Some("a")),
+        node("a", 0, Some("b")),
+        node("b", 0, Some("c")),
+        node("c", 0, Some("a")),
+    ]);
+    let shown = table.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(ids(&table, &shown), ["a", "x", "c", "b"]);
+    let depths: Vec<usize> = table.outline(&shown, "").iter().map(|outline| outline.depth).collect();
+    assert_eq!(depths, [0, 1, 1, 2]);
+    // 5000 rows, each under the one before (walked up once each: 1.2 ms in a debug build, was 58).
+    let chain = table_of(
+        (0..5000).map(|at| node(&format!("r{at}"), 0, (at > 0).then(|| format!("r{}", at - 1)).as_deref())).collect(),
+    );
+    let shown = chain.shown(&columns, "", NOW, Rows::Tree);
+    assert_eq!(shown, (0..5000).collect::<Vec<usize>>());
+    let outline = chain.outline(&shown, "");
+    assert_eq!((outline[0].depth, outline[31].depth, outline[4999].depth), (0, 31, DEPTH_MOST));
 }

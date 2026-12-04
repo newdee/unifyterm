@@ -33,6 +33,8 @@ pub enum Format {
     Text,
     Markdown,
     Html,
+    /// A unified diff (0.25), drawn as a code block in the language `diff`.
+    Diff,
 }
 
 impl Format {
@@ -42,9 +44,100 @@ impl Format {
             "text" => Some(Self::Text),
             "markdown" => Some(Self::Markdown),
             "html" => Some(Self::Html),
+            "diff" => Some(Self::Diff),
             _ => None,
         }
     }
+}
+
+/// Whether a code block's language names a diff: then it is drawn as one (see [`diff_lines`]).
+pub fn is_diff(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("diff") || lang.eq_ignore_ascii_case("patch")
+}
+
+/// What a line of a unified diff is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    /// `diff --git`, `index`, `---`, `+++` and the like: which file.
+    File,
+    /// `@@ -a,b +c,d @@`: where the lines after it are.
+    Hunk,
+    Added,
+    Removed,
+    /// A line in both, or one that is none of the above.
+    Same,
+}
+
+/// A line of a diff: what it is, and its numbers in the old file and in the new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub old: Option<u64>,
+    pub new: Option<u64>,
+}
+
+/// The lines of `text` (split at `\n`) read as a unified diff: each line's kind and numbers, the
+/// numbers counted from the hunk headers. Lines before any hunk, and lines a hunk does not count,
+/// have no numbers; `+++` and `---` are a file's only outside a hunk's counted lines.
+pub fn diff_lines(text: &str) -> Vec<DiffLine> {
+    let (mut old, mut new) = (None::<u64>, None::<u64>);
+    // The lines of the hunk still to come, in the old file and in the new.
+    let (mut old_left, mut new_left) = (0_u64, 0_u64);
+    text.split('\n')
+        .map(|line| {
+            let in_hunk = old_left > 0 || new_left > 0;
+            let first = line.chars().next();
+            if !in_hunk {
+                if let Some((from, to)) = line.strip_prefix("@@ ").and_then(hunk_of) {
+                    (old, new) = (Some(from.0), Some(to.0));
+                    (old_left, new_left) = (from.1, to.1);
+                    return DiffLine { kind: DiffKind::Hunk, old: None, new: None };
+                }
+                let file = ["diff ", "index ", "--- ", "+++ ", "new file", "deleted file", "similarity ", "rename "]
+                    .iter()
+                    .any(|start| line.starts_with(start));
+                let kind = if file { DiffKind::File } else { DiffKind::Same };
+                return DiffLine { kind, old: None, new: None };
+            }
+            // Which files the line is in: an added line the new only, a removed one the old only.
+            let (kind, in_old, in_new) = match first {
+                Some('+') => (DiffKind::Added, Side::Out, Side::In),
+                Some('-') => (DiffKind::Removed, Side::In, Side::Out),
+                // `\ No newline at end of file` counts nowhere.
+                Some('\\') => return DiffLine { kind: DiffKind::Same, old: None, new: None },
+                _ => (DiffKind::Same, Side::In, Side::In),
+            };
+            let (at_old, at_new) = (old.filter(|_| in_old == Side::In), new.filter(|_| in_new == Side::In));
+            // The hunk's lines are counted by kind; past the largest number a line has none.
+            if in_old == Side::In {
+                old = old.and_then(|at| at.checked_add(1));
+                old_left = old_left.saturating_sub(1);
+            }
+            if in_new == Side::In {
+                new = new.and_then(|at| at.checked_add(1));
+                new_left = new_left.saturating_sub(1);
+            }
+            DiffLine { kind, old: at_old, new: at_new }
+        })
+        .collect()
+}
+
+/// Whether a line of a hunk is in one of the two files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    In,
+    Out,
+}
+
+/// A hunk header's two ranges, after its `@@ `: `-a,b +c,d @@` (a count left out is one).
+fn hunk_of(rest: &str) -> Option<((u64, u64), (u64, u64))> {
+    let (ranges, _) = rest.split_once(" @@")?;
+    let (old, new) = ranges.split_once(' ')?;
+    let range = |text: &str| -> Option<(u64, u64)> {
+        let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+        Some((start.parse().ok()?, count.parse().ok()?))
+    };
+    Some((range(old.strip_prefix('-')?)?, range(new.strip_prefix('+')?)?))
 }
 
 /// What to do with the part of a mail that quotes the one before.
@@ -143,10 +236,17 @@ pub fn read(format: Format, text: &str, base: Option<&str>, quotes: Quotes) -> R
             pulldown_cmark::html::push_html(&mut made, pulldown_cmark::Parser::new_ext(text, options));
             html::read(&made, base, quotes)
         }
-        Format::Text | Format::Html => html::read(text, base, quotes),
+        Format::Text | Format::Html | Format::Diff => html::read(text, base, quotes),
     };
     match (format, cut(text)) {
         (Format::Text, _) => Read { doc: Doc::text(text), ..Read::default() },
+        (Format::Diff, kept) => {
+            let code = |text: &str| Read { doc: Doc::diff(text), ..Read::default() };
+            match kept {
+                Ok(whole) => code(whole),
+                Err(kept) => said_cut(code(kept)),
+            }
+        }
         (_, Ok(whole)) => html_of(whole),
         (_, Err(kept)) => said_cut(html_of(kept)),
     }
@@ -182,6 +282,15 @@ impl Doc {
             return Self::default();
         }
         Self { blocks: vec![Block::Para(vec![Inline::Text(text.to_owned())])] }
+    }
+
+    /// A diff as one code block in the language `diff`, its last line break left out.
+    pub fn diff(text: &str) -> Self {
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        if text.is_empty() {
+            return Self::default();
+        }
+        Self { blocks: vec![Block::Code { lang: "diff".to_owned(), text: text.to_owned() }] }
     }
 
     pub fn is_empty(&self) -> bool {

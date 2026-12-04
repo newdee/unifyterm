@@ -74,6 +74,166 @@ pub(crate) fn asked_of(key: &Key, marked: usize) -> Option<Asked> {
     })
 }
 
+/// What a key asks of a table drawn as a tree (0.25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Folding {
+    /// The row at the cursor folded or opened; on a row with no rows under it, its parent folded.
+    Row,
+    /// Every row with rows under it folded; when every one is folded already, every row opened.
+    All,
+    /// A tree, or the rows flat.
+    Shape,
+}
+
+/// What a key asks of a table drawn as a tree, when it is a folding key (`o`, `O`, `t`).
+pub(crate) fn folding_of(key: &Key) -> Option<Folding> {
+    if key.ctrl {
+        return None;
+    }
+    match key.typed {
+        Some('o') => Some(Folding::Row),
+        Some('O') => Some(Folding::All),
+        Some('t') => Some(Folding::Shape),
+        _ => None,
+    }
+}
+
+/// How a view says its table's rows are: flat, a tree (`"tree": true`), or a tree that opens flat
+/// (`"tree": "flat"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rows {
+    Flat,
+    Tree,
+    TreeOpenedFlat,
+}
+
+impl Rows {
+    pub(crate) fn is_tree(self) -> bool {
+        self != Self::Flat
+    }
+}
+
+/// Whether a tree's rows are shown as one, or flat (`t`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Tree,
+    Flat,
+}
+
+/// The deepest a row is set in; deeper ones are set in as far.
+pub(crate) const DEPTH_MOST: usize = 32;
+/// How far a row is set in for each row above it.
+const DEPTH_INDENT: f32 = 14.;
+
+/// The rows read as a tree, as places among them: each row's parent, its children and the roots,
+/// in the plugin's order. A row whose parent is not among the rows is a root (no row is lost); a
+/// row whose parents come round to it is one too (a cycle is cut at its row read first).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Forest {
+    pub(crate) parent: Vec<Option<usize>>,
+    pub(crate) children: Vec<Vec<usize>>,
+    pub(crate) roots: Vec<usize>,
+    /// How many rows are above each.
+    depths: Vec<usize>,
+}
+
+pub(crate) fn forest(rows: &[unifyterm_plugin::types::Row]) -> Forest {
+    let mut place: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (at, row) in rows.iter().enumerate() {
+        place.entry(row.id.as_str()).or_insert(at);
+    }
+    let mut parent: Vec<Option<usize>> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, row)| row.parent.as_deref().and_then(|id| place.get(id).copied()).filter(|above| *above != at))
+        .collect();
+    // Each cycle cut at its row read first; every row walked up once (a chain of 5000 rows is
+    // drawn each frame).
+    let mut walk = vec![Walk::New; rows.len()];
+    let mut path = Vec::new();
+    for start in 0..rows.len() {
+        let mut up = Some(start);
+        while let Some(at) = up.filter(|at| walk[*at] == Walk::New) {
+            walk[at] = Walk::OnPath;
+            path.push(at);
+            up = parent[at];
+        }
+        if let Some(seen) = up.filter(|at| walk[*at] == Walk::OnPath)
+            && let Some(from) = path.iter().position(|at| *at == seen)
+            && let Some(first) = path[from..].iter().min().copied()
+        {
+            parent[first] = None;
+        }
+        for at in path.drain(..) {
+            walk[at] = Walk::Done;
+        }
+    }
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut roots = Vec::new();
+    for (at, above) in parent.iter().enumerate() {
+        match above {
+            Some(above) => children[*above].push(at),
+            None => roots.push(at),
+        }
+    }
+    let mut depths = vec![0; rows.len()];
+    let mut left = roots.clone();
+    while let Some(at) = left.pop() {
+        for child in &children[at] {
+            depths[*child] = depths[at] + 1;
+            left.push(*child);
+        }
+    }
+    Forest { parent, children, roots, depths }
+}
+
+/// Where a row is in [`forest`]'s walk up its parents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    New,
+    OnPath,
+    Done,
+}
+
+impl Forest {
+    /// How many rows are above the row `at`.
+    fn depth(&self, at: usize) -> usize {
+        self.depths[at]
+    }
+
+    /// The row at the top of the row `at`'s tree.
+    fn root(&self, at: usize) -> usize {
+        std::iter::successors(Some(at), |above| self.parent[*above]).last().unwrap_or(at)
+    }
+
+    /// How many rows are under the row `at`, at any depth.
+    fn under(&self, at: usize) -> usize {
+        let mut count = 0;
+        let mut left: Vec<usize> = self.children[at].clone();
+        while let Some(next) = left.pop() {
+            count += 1;
+            left.extend(&self.children[next]);
+        }
+        count
+    }
+}
+
+/// How a row of a tree is drawn: how deep, and whether rows are under it, open or folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Outline {
+    pub(crate) depth: usize,
+    pub(crate) fold: Fold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fold {
+    /// No row is under it.
+    Leaf,
+    Open,
+    /// Folded, with so many rows under it.
+    Folded(usize),
+}
+
 /// Which way a sort goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Order {
@@ -120,6 +280,10 @@ pub(crate) struct Table {
     pub(crate) asked_at: Option<Instant>,
     /// How many rows the first page brought: a refresh replaces those, and keeps the rest.
     first_page: usize,
+    /// In a tree, the rows folded, by id: kept as rows are read again and filters change.
+    pub(crate) folded: BTreeSet<String>,
+    /// In a tree, whether `t` laid it flat or made it one; none: as the view says.
+    pub(crate) shape: Option<Shape>,
 }
 
 impl Default for Table {
@@ -137,6 +301,8 @@ impl Default for Table {
             details_asked: 0,
             asked_at: None,
             first_page: 0,
+            folded: BTreeSet::new(),
+            shape: None,
         }
     }
 }
@@ -155,29 +321,129 @@ impl Table {
         Self { rows: Vec::new(), next: None, details: None, first_page: 0, ..self.clone() }
     }
 
+    /// Whether a tree shows as one or flat now: as `t` left it, else as the view says.
+    pub(crate) fn shape(&self, rows: Rows) -> Shape {
+        self.shape.unwrap_or(if rows == Rows::TreeOpenedFlat { Shape::Flat } else { Shape::Tree })
+    }
+
+    /// Whether its rows show as a tree now: the view says they are one, and they are not flat now.
+    pub(crate) fn as_tree(&self, rows: Rows) -> bool {
+        rows.is_tree() && self.shape(rows) == Shape::Tree
+    }
+
     /// The rows shown, as places among the rows read: those with `query` in a cell (case aside),
-    /// in the order of the sort (the plugin's when none, or between rows equal by it).
-    pub(crate) fn shown(&self, columns: &[Column], query: &str, now_ms: i64) -> Vec<usize> {
+    /// in the order of the sort (the plugin's when none, or between rows equal by it). As a tree,
+    /// each row under its parent, rows sorted among their siblings, those under a folded row left
+    /// out; while searching, the rows found and the rows above them, none folded.
+    pub(crate) fn shown(&self, columns: &[Column], query: &str, now_ms: i64, rows: Rows) -> Vec<usize> {
         let query = query.trim().to_lowercase();
-        let mut shown: Vec<usize> = (0..self.rows.len())
-            .filter(|at| {
-                query.is_empty()
-                    || columns.iter().any(|column| {
-                        let cell = self.rows[*at].cells.get(&column.id).unwrap_or(&Value::Null);
-                        cell_text(column.kind, cell, now_ms).to_lowercase().contains(&query)
-                    })
-            })
-            .collect();
+        let found = |at: &usize| {
+            query.is_empty()
+                || columns.iter().any(|column| {
+                    let cell = self.rows[*at].cells.get(&column.id).unwrap_or(&Value::Null);
+                    cell_text(column.kind, cell, now_ms).to_lowercase().contains(&query)
+                })
+        };
+        if !self.as_tree(rows) {
+            let mut shown: Vec<usize> = (0..self.rows.len()).filter(found).collect();
+            self.sort_places(&mut shown, columns);
+            return shown;
+        }
+        let forest = forest(&self.rows);
+        let searching = !query.is_empty();
+        let mut kept = vec![!searching; self.rows.len()];
+        if searching {
+            for at in (0..self.rows.len()).filter(found) {
+                for above in std::iter::successors(Some(at), |at| forest.parent[*at]) {
+                    if std::mem::replace(&mut kept[above], true) {
+                        break;
+                    }
+                }
+            }
+        }
+        let ordered = |places: &[usize]| {
+            let mut places: Vec<usize> = places.iter().copied().filter(|at| kept[*at]).collect();
+            self.sort_places(&mut places, columns);
+            places.reverse();
+            places
+        };
+        let mut shown = Vec::new();
+        let mut left = ordered(&forest.roots);
+        while let Some(at) = left.pop() {
+            shown.push(at);
+            if searching || !self.folded.contains(&self.rows[at].id) {
+                left.extend(ordered(&forest.children[at]));
+            }
+        }
+        shown
+    }
+
+    /// `places` in the order of the sort; rows equal by it, or no sort, in the plugin's order.
+    fn sort_places(&self, places: &mut [usize], columns: &[Column]) {
         if let Some((column, order)) = self.sort
             && let Some(column) = columns.get(column)
         {
             let key = |at: &usize| sort_key(column.kind, self.rows[*at].cells.get(&column.id).unwrap_or(&Value::Null));
-            shown.sort_by(|a, b| {
+            places.sort_by(|a, b| {
                 let ordered = key(a).cmp(&key(b));
                 if order == Order::Down { ordered.reverse() } else { ordered }
             });
         }
+    }
+
+    /// How each row of `shown` is drawn as a tree: how deep, open or folded (none folded while
+    /// `query` is searched for).
+    pub(crate) fn outline(&self, shown: &[usize], query: &str) -> Vec<Outline> {
+        let forest = forest(&self.rows);
+        let searching = !query.trim().is_empty();
         shown
+            .iter()
+            .map(|at| {
+                let fold = if forest.children[*at].is_empty() {
+                    Fold::Leaf
+                } else if !searching && self.folded.contains(&self.rows[*at].id) {
+                    Fold::Folded(forest.under(*at))
+                } else {
+                    Fold::Open
+                };
+                Outline { depth: forest.depth(*at).min(DEPTH_MOST), fold }
+            })
+            .collect()
+    }
+
+    /// The row at the cursor folded, or opened; on a row with none under it, the row above it
+    /// folded and the cursor put there.
+    pub(crate) fn fold(&mut self, shown: &[usize]) {
+        let Some(at) = shown.get(self.at(shown)).copied() else { return };
+        let forest = forest(&self.rows);
+        if !forest.children[at].is_empty() {
+            let id = self.rows[at].id.clone();
+            if !self.folded.remove(&id) {
+                self.folded.insert(id);
+            }
+        } else if let Some(above) = forest.parent[at] {
+            let id = self.rows[above].id.clone();
+            self.folded.insert(id.clone());
+            self.cursor = Some(id);
+        }
+    }
+
+    /// Every row with rows under it folded, the cursor put on the top of its tree; when every such
+    /// row is folded already, every row opened.
+    pub(crate) fn fold_all(&mut self, shown: &[usize]) {
+        let forest = forest(&self.rows);
+        let parents: BTreeSet<String> = (0..self.rows.len())
+            .filter(|at| !forest.children[*at].is_empty())
+            .map(|at| self.rows[at].id.clone())
+            .collect();
+        if parents.is_subset(&self.folded) {
+            self.folded.clear();
+            return;
+        }
+        self.folded.extend(parents);
+        if let Some(at) = shown.get(self.at(shown)).copied() {
+            self.cursor = Some(self.rows[forest.root(at)].id.clone());
+        }
     }
 
     /// The cursor's place among `shown`: its row's, else where it was (within the rows).
@@ -522,6 +788,8 @@ pub(crate) struct Look<'a> {
     /// The rows marked.
     pub(crate) marked: &'a BTreeSet<String>,
     pub(crate) note: Option<(String, Hsla)>,
+    /// As a tree: how each row shown is drawn (by its place among `shown`).
+    pub(crate) outline: Option<&'a [Outline]>,
 }
 
 /// A tag's color: the theme's of its name; none, the muted one.
@@ -566,11 +834,44 @@ fn cell_box(look: &Look<'_>, column: usize, grows: usize) -> gpui::Div {
 
 /// A cell drawn: a tag in its color, a share as a bar and a percentage, words otherwise (the
 /// first cell in the row's color, marked rows with a dot).
-fn cell(theme: &Theme, look: &Look<'_>, row: &unifyterm_plugin::types::Row, column: usize, grows: usize) -> gpui::Div {
+fn cell(
+    theme: &Theme,
+    look: &Look<'_>,
+    row: &unifyterm_plugin::types::Row,
+    (column, grows): (usize, usize),
+    outline: Option<Outline>,
+) -> gpui::Div {
     let colors = Colors::of(theme);
     let spec = &look.columns[column];
     let value = row.cells.get(&spec.id).unwrap_or(&Value::Null);
     let shown = cell_box(look, column, grows).text_size(px(13.));
+    // As a tree, the first cell is set in by its depth, after whether rows are under it.
+    if let (0, Some(outline)) = (column, outline) {
+        let depth = u16::try_from(outline.depth).map_or(f32::MAX, f32::from);
+        let (marker, folded) = match outline.fold {
+            Fold::Leaf => ("", None),
+            Fold::Open => ("▾", None),
+            Fold::Folded(under) => ("▸", Some(under)),
+        };
+        let words = if look.marked.contains(&row.id) {
+            format!("● {}", cell_text(spec.kind, value, look.now_ms))
+        } else {
+            cell_text(spec.kind, value, look.now_ms)
+        };
+        let ink = match row.tone {
+            Some(RowTone::Color(color)) => crate::accent_of(Some(color), theme).unwrap_or(colors.ink),
+            _ => colors.ink,
+        };
+        return shown
+            .flex()
+            .items_center()
+            .pl(px(depth.mul_add(DEPTH_INDENT, 10.)))
+            .child(div().flex_none().w(px(DEPTH_INDENT)).text_color(colors.muted).child(marker))
+            .child(div().min_w_0().truncate().text_color(ink).child(SharedString::from(words)))
+            .children(folded.map(|under| {
+                div().flex_none().ml_1().text_size(px(11.5)).text_color(colors.muted).child(format!("+{under}"))
+            }));
+    }
     match spec.kind {
         ColumnKind::Tag => match tag_of(value) {
             Some(tag) => {
@@ -681,7 +982,10 @@ pub(crate) fn table(
             .when(place == at && look.focused, |line| line.border_l_2().border_color(colors.accent))
             .when(row.tone == Some(RowTone::Faint), |line| line.opacity(0.5))
             .on_click(click(place))
-            .children(kept.iter().map(|column| cell(theme, look, row, *column, grows)))
+            .children(kept.iter().map(|column| {
+                let outline = look.outline.and_then(|outline| outline.get(place)).copied();
+                cell(theme, look, row, (*column, grows), outline)
+            }))
     });
     let empty = look.shown.is_empty().then(|| {
         let words = if table.rows.is_empty() {

@@ -83,6 +83,10 @@ const TABLE_ROWS: [Taken; 7] = [
     key(' ', "mark the row"),
 ];
 
+/// A table drawn as a tree (0.25): folding, and the tree or the rows flat.
+const TREE: [Taken; 3] =
+    [key('o', "fold or open the row"), key('O', "fold or open every row"), key('t', "a tree or flat rows")];
+
 const LOG_LINES: [Taken; 13] = [
     key(' ', "pause"),
     key('G', "follow the end"),
@@ -249,15 +253,20 @@ pub fn parts_of(view: &View, on: Scope) -> &'static [Part] {
 }
 
 /// The keys UnifyTerm takes first in `part` of `view`: as [`taken_at`] for its kind; in a table with
-/// a chart under it, the table's on the rows and the chart's on the chart, each with `z`.
+/// a chart under it, the table's on the rows and the chart's on the chart, each with `z`; on the
+/// rows of a table drawn as a tree, folding (0.25).
 #[must_use]
 pub fn taken_at_of(view: &View, part: Part) -> Vec<Taken> {
+    let tree: &[Taken] = if view.tree() && part == Part::Rows { &TREE } else { &[] };
     if view.chart_below().is_none() {
-        return taken_at(view.kind, part);
+        if tree.is_empty() {
+            return taken_at(view.kind, part);
+        }
+        return each_once(&[&TABLE_ROWS, tree, &EVERYWHERE]);
     }
     let lists: &[&[Taken]] = match part {
         Part::Views => &[&VIEWS, &INBOX, &EVERYWHERE],
-        Part::Rows => &[&TABLE_ROWS, &ZOOM, &EVERYWHERE],
+        Part::Rows => &[&TABLE_ROWS, tree, &ZOOM, &EVERYWHERE],
         Part::Chart => &[&CHART, &ZOOM, &EVERYWHERE],
         Part::Conversation | Part::Sources => &[],
     };
@@ -512,5 +521,53 @@ mod tests {
         let parts: Vec<Part> = taken_in(&manifest).iter().map(|clash| clash.part).collect();
         assert_eq!(parts, [Part::Rows, Part::Chart], "taken there, free in the list of views");
         assert!(taken_in(&manifest).iter().all(|clash| !clash.everywhere));
+    }
+
+    #[test]
+    fn a_tree_takes_o_big_o_and_t_on_its_rows_only_and_other_tables_do_not() {
+        let columns = serde_json::json!([{"id": "a", "title": "A"}]);
+        let chart = serde_json::json!({"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}});
+        let m = manifest(
+            &serde_json::json!([
+                {"id": "tree", "title": "Tree", "kind": "table", "columns": columns,
+                 "components": [{"type": "table", "tree": true}]},
+                {"id": "both", "title": "Both", "kind": "table", "columns": columns, "chart": chart,
+                 "components": [{"type": "stats"}, {"type": "table", "tree": true}, {"type": "chart"}]},
+                {"id": "flat", "title": "Flat", "kind": "table", "columns": columns}
+            ]),
+            &serde_json::json!([
+                {"id": "open", "title": "Open", "key": "o", "on": "item"},
+                {"id": "top", "title": "Top", "key": "t", "on": "view"},
+            ]),
+        );
+        let m = m.check().expect("used").0;
+        let [tree, both, flat] = [&m.views[0], &m.views[1], &m.views[2]];
+        let keys = |view: &View, part| -> String { taken_at_of(view, part).iter().map(|taken| taken.key).collect() };
+        for key in ['o', 'O', 't'] {
+            assert!(
+                keys(tree, Part::Rows).contains(key) && keys(both, Part::Rows).contains(key),
+                "{key} on a tree's rows"
+            );
+            assert!(!keys(flat, Part::Rows).contains(key), "{key}: free in a flat table");
+            assert!(!keys(tree, Part::Views).contains(key), "{key}: not in the list of views");
+        }
+        assert!(keys(both, Part::Chart).contains('t'), "the chart's own t, as before");
+        assert!(!keys(both, Part::Chart).contains('o'), "o is free on the chart");
+        // The flat table's lists are as released, the tree's are them and its three.
+        assert_eq!(
+            keys(flat, Part::Rows),
+            taken_at(ViewKind::Table, Part::Rows).iter().map(|taken| taken.key).collect::<String>()
+        );
+        let said: Vec<String> = taken_in(&m).iter().map(ToString::to_string).collect();
+        assert!(
+            said.contains(&"action open: o is taken in view tree (table): fold or open the row".to_owned()),
+            "{said:?}"
+        );
+        assert!(said.iter().all(|line| !line.contains("view flat")), "{said:?}");
+        // A view's t: taken on a tree's rows only; it still runs in the list of views.
+        assert!(
+            said.iter().any(|line| line.starts_with("action top: t is taken in view tree (table), in the rows")),
+            "{said:?}"
+        );
     }
 }

@@ -279,3 +279,84 @@ fn degenerate_input_gives_nothing_or_its_words() {
     assert_ranges(&flat);
     assert_eq!(flat.text, cut, "plain text is shown whole, as before 0.24");
 }
+
+const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,3 @@ fn main() {\n same\n-old\n+new\n+added\n--- a line that was \"-- \"\n\\ No newline at end of file\n@@ -40 +41 @@\n-x\n\\ No newline at end of file\n+y\n";
+
+#[test]
+fn a_diff_is_one_code_block_its_text_as_it_came() {
+    let got = read(Format::Diff, DIFF, None, Quotes::Fold);
+    assert_eq!(
+        got.doc.blocks,
+        vec![Block::Code { lang: "diff".to_owned(), text: DIFF.trim_end_matches('\n').to_owned() }]
+    );
+    assert!(got.quoted.is_empty() && got.dropped.is_empty());
+    // Copied and given to agents as it is.
+    assert_eq!(got.doc.shown(), DIFF.trim_end_matches('\n'));
+    assert_eq!(got.doc.for_agents(), DIFF.trim_end_matches('\n'));
+    assert_eq!(Format::of("diff"), Some(Format::Diff));
+    assert!(read(Format::Diff, "", None, Quotes::Keep).doc.is_empty());
+    assert!(is_diff("diff") && is_diff("Patch") && !is_diff("rust"));
+}
+
+#[test]
+fn a_diff_s_lines_are_numbered_from_its_hunks() {
+    use DiffKind::{Added, File, Hunk, Removed, Same};
+    let lines = diff_lines(DIFF.trim_end_matches('\n'));
+    let got: Vec<(DiffKind, Option<u64>, Option<u64>)> =
+        lines.iter().map(|line| (line.kind, line.old, line.new)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (File, None, None),
+            (File, None, None),
+            (File, None, None),
+            (File, None, None),
+            (Hunk, None, None),
+            (Same, Some(10), Some(10)),
+            (Removed, Some(11), None),
+            (Added, None, Some(11)),
+            (Added, None, Some(12)),
+            // Inside a hunk's counted lines a "---" line is a removed one, not a file's.
+            (Removed, Some(12), None),
+            (Same, None, None),
+            (Hunk, None, None),
+            (Removed, Some(40), None),
+            // Within a hunk too, `\ No newline` counts nowhere: y is still the hunk's.
+            (Same, None, None),
+            (Added, None, Some(41)),
+        ]
+    );
+}
+
+#[test]
+fn a_diff_too_long_is_cut_and_says_so_and_bad_hunks_number_nothing() {
+    let long = format!("@@ -1,1 +1,1 @@\n{}", "+x\n".repeat(MOST_BYTES / 3 + 10));
+    let cut = read(Format::Diff, &long, None, Quotes::Keep);
+    assert!(matches!(&cut.doc.blocks[0], Block::Code { lang, text } if lang == "diff" && text.len() <= MOST_BYTES));
+    assert_eq!(cut.doc.blocks.last(), Some(&Block::Para(vec![Inline::Text(CUT_NOTE.to_owned())])));
+    // Headers that cannot be read leave the lines unnumbered, and nothing panics.
+    for bad in ["@@ -a,b +c,d @@\n+x", "@@ -1, +2 @@\n-y", "@@ @@\n x", "@@ -99999999999999999999 +1 @@\n x"] {
+        assert!(diff_lines(bad).iter().all(|line| line.old.is_none() && line.new.is_none()), "{bad}");
+    }
+    // A code block of Markdown named diff stays a code block in that language.
+    let md = md("```diff\n-a\n+b\n```");
+    assert_eq!(md.doc.blocks, vec![Block::Code { lang: "diff".to_owned(), text: "-a\n+b".to_owned() }]);
+}
+
+#[test]
+fn a_hunk_at_the_largest_number_numbers_on_to_it_and_still_ends() {
+    let lines = diff_lines("@@ -18446744073709551615,2 +18446744073709551615,2 @@\n a\n b\n@@ -1 +1 @@\n c");
+    let got: Vec<(DiffKind, Option<u64>, Option<u64>)> =
+        lines.iter().map(|line| (line.kind, line.old, line.new)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (DiffKind::Hunk, None, None),
+            (DiffKind::Same, Some(u64::MAX), Some(u64::MAX)),
+            (DiffKind::Same, None, None),
+            (DiffKind::Hunk, None, None),
+            (DiffKind::Same, Some(1), Some(1)),
+        ],
+        "no number past the largest; the hunk ends after its two lines"
+    );
+}

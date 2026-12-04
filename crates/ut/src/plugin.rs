@@ -13,7 +13,7 @@ use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::{
-    Agents, Component, FieldKind, Follows, Input, Manifest, Place, Scope, ViewAgents, ViewKind,
+    Agents, Component, FieldKind, Follows, Input, Manifest, Place, Scope, Tree, ViewAgents, ViewKind,
 };
 use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
@@ -85,7 +85,11 @@ fn component_name(component: &Component) -> &'static str {
         Component::List => "list",
         Component::Detail => "detail",
         Component::Composer => "composer",
-        Component::Table => "table",
+        Component::Table { tree: Tree::Flat } => "table (a tree, opened flat)",
+        Component::Table { tree: Tree::Shown | Tree::Unknown } => "table (a tree)",
+        Component::Table { .. } => "table",
+        Component::Stats { follows: Follows::Row } => "stats (of the row at the cursor)",
+        Component::Stats { .. } => "stats",
         Component::Sources { .. } => "sources",
         Component::Chart { follows: Follows::Row } => "chart (of the row at the cursor)",
         Component::Chart { .. } => "chart",

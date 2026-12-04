@@ -15,11 +15,11 @@ use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
     ItemsListParams, LogCloseParams, LogOpenParams, LogOpened, PeopleSuggestParams, PeopleSuggested, RowDetails,
     RowGetParams, RowsList, SeriesList, SeriesListParams, SourceDeclineParams, SourceDone, SourcesList,
-    SourcesListParams, Thread, ThreadGetParams,
+    SourcesListParams, StatsGetParams, StatsList, Thread, ThreadGetParams,
 };
 use crate::wire::{
-    CloseLog, DeclineSource, GetFile, GetRow, GetThread, ListEvents, ListItems, ListRows, ListSeries, ListSources,
-    Notice, OpenLog, RunAction, SuggestPeople,
+    CloseLog, DeclineSource, GetFile, GetRow, GetStats, GetThread, ListEvents, ListItems, ListRows, ListSeries,
+    ListSources, Notice, OpenLog, RunAction, SuggestPeople,
 };
 
 /// The first wait after a plugin ends, and the longest.
@@ -121,6 +121,8 @@ pub enum Ask {
     LogOpen(LogOpenParams),
     LogClose(LogCloseParams),
     Series(SeriesListParams),
+    /// The line of numbers over a view (0.25).
+    Stats(StatsGetParams),
     /// A sources view's entries (0.21).
     Sources(SourcesListParams),
     /// An entry added or changed: its secret fields kept first (`entries`).
@@ -149,6 +151,7 @@ pub enum Answer {
     LogOpened(LogOpened),
     LogClosed,
     Series(SeriesList),
+    Stats(StatsList),
     Sources(SourcesList),
     SourceSaved(crate::entries::Saved),
     SourceRemoved(SourceDone),
@@ -254,6 +257,7 @@ fn ask(client: &mut Client, host: &Host, ask: Ask, within: Duration) -> anyhow::
         Ask::Row(params) => Answer::Row(client.call_waiting::<GetRow>(&params, within)?),
         Ask::LogOpen(params) => Answer::LogOpened(client.call_waiting::<OpenLog>(&params, within)?),
         Ask::Series(params) => Answer::Series(client.call_waiting::<ListSeries>(&params, within)?),
+        Ask::Stats(params) => Answer::Stats(client.call_waiting::<GetStats>(&params, within)?),
         Ask::LogClose(params) => {
             client.call_waiting::<CloseLog>(&params, within)?;
             Answer::LogClosed

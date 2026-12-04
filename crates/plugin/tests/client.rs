@@ -425,3 +425,44 @@ fn a_chart_s_series_come_for_its_range_and_its_item_and_new_points_follow_once_i
     let scatter = ask(&mut client, "latency", None, 1);
     assert!(scatter.series[1].points.iter().all(|point| point[1] > 120.), "the slow ones apart");
 }
+
+#[test]
+fn a_tree_s_rows_name_their_parent_and_the_numbers_come_of_the_view_or_of_a_row() {
+    use unifyterm_plugin::manifest::Follows;
+    use unifyterm_plugin::types::StatsGetParams;
+    use unifyterm_plugin::wire::GetStats;
+    let data = tempfile::tempdir().expect("a folder");
+    let data = data.path();
+    let (mut client, left_out) =
+        Client::start(&example("fake_containers", &["--tree", "--stats", "row"]), &hello(data.to_owned()), host(data))
+            .expect("started");
+    assert!(left_out.is_empty(), "{left_out:?}");
+    let view = &client.manifest.views[0];
+    assert!(view.tree() && view.details, "a tree, with details");
+    assert_eq!(view.stats(), Some(Follows::Row));
+    let rows =
+        client.call::<ListRows>(&ItemsListParams { view: "containers".into(), ..Default::default() }).expect("rows");
+    assert_eq!(rows.rows[0].id, "project-shop");
+    let under: Vec<&str> = rows
+        .rows
+        .iter()
+        .filter(|row| row.parent.as_deref() == Some("project-shop"))
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(under, ["a1f3", "a2c7", "a3d9", "c9d0"], "the shop's four");
+    let of_row = client
+        .call::<GetStats>(&StatsGetParams {
+            view: "containers".into(),
+            item: Some("d4e8".into()),
+            ..Default::default()
+        })
+        .expect("numbers");
+    let labels: Vec<&str> = of_row.stats.iter().map(|stat| stat.label.as_str()).collect();
+    assert_eq!(labels, ["CPU", "Memory", "Up"]);
+    assert_eq!(of_row.stats[1].kind, unifyterm_plugin::manifest::ColumnKind::Bytes);
+    let of_view =
+        client.call::<GetStats>(&StatsGetParams { view: "containers".into(), ..Default::default() }).expect("numbers");
+    assert_eq!(of_view.stats[0].label, "Running");
+    assert_eq!(of_view.stats[0].value, serde_json::json!(4));
+    client.shutdown();
+}

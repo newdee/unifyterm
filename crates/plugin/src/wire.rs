@@ -13,8 +13,8 @@ use crate::types::{
     InitializeParams, ItemsList, ItemsListParams, Log, LogCloseParams, LogEnded, LogLines, LogOpenParams, LogOpened,
     Notify, PeopleSuggestParams, PeopleSuggested, RowDetails, RowGetParams, RowsList, SeriesList, SeriesListParams,
     SourceAddParams, SourceAdded, SourceDeclineParams, SourceDone, SourceProposeParams, SourceProposed,
-    SourceRemoveParams, SourceUpdateParams, SourcesList, SourcesListParams, Status, Thread, ThreadGetParams,
-    ToolCallParams, ToolDone, ViewChanged,
+    SourceRemoveParams, SourceUpdateParams, SourcesList, SourcesListParams, StatsGetParams, StatsList, Status, Thread,
+    ThreadGetParams, ToolCallParams, ToolDone, ViewChanged,
 };
 
 /// The longest line read: a plugin that sends more is not believed (and memory not spent on it).
@@ -178,6 +178,15 @@ impl Call for ListSeries {
     const METHOD: &'static str = "series/list";
     type Params = SeriesListParams;
     type Answer = SeriesList;
+}
+
+/// The line of numbers over a view (0.25).
+#[derive(Debug)]
+pub struct GetStats;
+impl Call for GetStats {
+    const METHOD: &'static str = "stats/get";
+    type Params = StatsGetParams;
+    type Answer = StatsList;
 }
 
 /// The stream is no longer shown: the plugin stops reading it.

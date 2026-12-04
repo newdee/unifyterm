@@ -15,10 +15,11 @@ pub(crate) mod chart;
 mod form;
 mod log;
 mod sources;
+mod stats;
 pub(crate) mod table;
 mod threads;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -197,6 +198,10 @@ pub(crate) struct PluginView {
     log_list: ListState,
     /// The chart, when the view shown is one (or a table with one under it), and its values' scroll.
     chart: chart::Chart,
+    /// The line of numbers over the view (0.25).
+    stats: stats::Stats,
+    /// Each tree's view laid flat or as a tree with `t`, by its id: kept while the window is open.
+    shapes: HashMap<String, table::Shape>,
     /// Which part of a table with a chart under it fills the view (`z`), if one does.
     zoom: Zoom,
     chart_scroll: ScrollHandle,
@@ -259,6 +264,8 @@ impl PluginView {
             log_rows: Vec::new(),
             log_list: Self::log_list(cx),
             chart: chart::Chart::default(),
+            stats: stats::Stats::default(),
+            shapes: HashMap::new(),
             zoom: Zoom::Both,
             chart_scroll: ScrollHandle::new(),
             log_seen_end: 0,
@@ -522,8 +529,69 @@ impl PluginView {
         .detach();
     }
 
+    /// Asks for the line of numbers, when the view has one: of the whole view, or of the row at the
+    /// cursor when it follows the row (no row: none asked, the numbers of the row before go).
+    fn read_stats(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view() else { return };
+        let Some(follows) = view.stats() else { return };
+        let item = match follows {
+            unifyterm_plugin::manifest::Follows::Row => {
+                let row = self.table.current(&self.table_shown()).map(|row| row.id.clone());
+                if row.is_none() {
+                    // An answer still coming for the row before is let go too.
+                    self.stats.asked += 1;
+                    self.stats.read(Vec::new(), None);
+                    return;
+                }
+                row
+            }
+            unifyterm_plugin::manifest::Follows::View | unifyterm_plugin::manifest::Follows::Unknown => None,
+        };
+        let Some(view) = self.current_view() else { return };
+        let params = unifyterm_plugin::types::StatsGetParams {
+            view: view.id.clone(),
+            filter: view.filters.get(self.filter).cloned(),
+            item: item.clone(),
+        };
+        self.stats.asked += 1;
+        self.stats.asked_at = Some(std::time::Instant::now());
+        // Asked for this row: moving on it does not ask again while the answer comes.
+        self.stats.item.clone_from(&item);
+        let asked = self.stats.asked;
+        self.ask(Ask::Stats(params), cx, move |this, got, _| match got {
+            _ if asked != this.stats.asked => {}
+            Ok(Answer::Stats(list)) => this.stats.read(list.stats, item),
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => {
+                this.stats.read(Vec::new(), item);
+                this.note = Some((format!("stats: {why}"), Tone::Wrong));
+            }
+        });
+    }
+
+    /// The numbers drawn: those of the row at the cursor only, when they follow the row.
+    fn stats_shown(&self) -> &[unifyterm_plugin::types::Stat] {
+        let follows = self.current_view().and_then(View::stats);
+        let current = self.table.current(&self.table_shown()).map(|row| row.id.as_str());
+        self.stats.shown(follows, current)
+    }
+
+    /// The numbers of the row at the cursor read, when they follow the row and it is another.
+    fn read_stats_of_row(&mut self, cx: &mut Context<'_, Self>) {
+        if self.current_view().and_then(View::stats) != Some(unifyterm_plugin::manifest::Follows::Row) {
+            return;
+        }
+        let row = self.table.current(&self.table_shown()).map(|row| row.id.clone());
+        if row != self.stats.item || self.stats.asked_at.is_none() {
+            self.read_stats(cx);
+        }
+    }
+
     /// Reads the list of the view and filter shown, with the search; a calendar's week.
     fn read_list(&mut self, cx: &mut Context<'_, Self>) {
+        // The line of numbers read again with the list: of the row at the cursor now, when it follows
+        // the row (a row read later, another, asks again: `read_stats_of_row`).
+        self.read_stats(cx);
         if self.is_agenda() {
             return self.read_week(cx);
         }
@@ -723,7 +791,16 @@ impl PluginView {
 
     /// The table's rows shown now, as places among the rows read.
     fn table_shown(&self) -> Vec<usize> {
-        self.table.shown(&self.table_columns(), &self.query(), unifyterm_history::now_ms())
+        self.table.shown(&self.table_columns(), &self.query(), unifyterm_history::now_ms(), self.table_rows())
+    }
+
+    /// How the view shown says its table's rows are: flat, a tree, or a tree opened flat (0.25).
+    fn table_rows(&self) -> table::Rows {
+        match self.current_view() {
+            Some(view) if view.opens_flat() => table::Rows::TreeOpenedFlat,
+            Some(view) if view.tree() => table::Rows::Tree,
+            _ => table::Rows::Flat,
+        }
     }
 
     /// The view `at` shown in place of the one shown, with its first filter and nothing chosen; a
@@ -744,10 +821,14 @@ impl PluginView {
         // Nothing of the view before stays; what was asked of it is still counted, so its answers
         // are let go.
         self.table = self.table.fresh();
+        // A tree as `t` last left it while the window is open; never laid flat or made one: as
+        // the view says.
+        self.table.shape = self.current_view().and_then(|view| self.shapes.get(&view.id)).copied();
         self.sources.clear();
         self.proposals.clear();
         self.log = self.log.fresh();
         self.chart = self.chart.fresh();
+        self.stats = self.stats.fresh();
         self.zoom = Zoom::Both;
         self.log_rows.clear();
         self.log_list.reset(0);
@@ -823,6 +904,7 @@ impl PluginView {
                 if this.chart_below() == Some(unifyterm_plugin::manifest::Follows::Row) {
                     this.read_chart_below(cx);
                 }
+                this.read_stats_of_row(cx);
             }
             Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
             Err(why) => this.note = Some((why, Tone::Wrong)),
@@ -1080,6 +1162,7 @@ impl PluginView {
         self.seen = seen;
         match (was, seen) {
             (Seen::No, Seen::Yes) => {
+                self.read_stats(cx);
                 if self.is_log() {
                     self.open_log(cx);
                 } else if self.is_table() {
@@ -1102,6 +1185,9 @@ impl PluginView {
                     && self.chart.due(refresh, std::time::Instant::now())
                 {
                     self.read_series(cx);
+                }
+                if seen == Seen::Yes && self.stats.due(refresh, std::time::Instant::now()) {
+                    self.read_stats(cx);
                 }
             }
         }
@@ -1263,6 +1349,21 @@ impl PluginView {
             Some(table::Asked::Details) => {
                 self.note = Some(("this table has no details: its plugin gives none".into(), Tone::Fine));
             }
+            // A tree's folding keys, before the plugin's (`keys::taken_at_of`).
+            None if let Some(folding) = table::folding_of(key).filter(|_| view.tree()) => match folding {
+                table::Folding::Row => self.table.fold(&shown),
+                table::Folding::All => self.table.fold_all(&shown),
+                table::Folding::Shape => {
+                    let shape = match self.table.shape(self.table_rows()) {
+                        table::Shape::Tree => table::Shape::Flat,
+                        table::Shape::Flat => table::Shape::Tree,
+                    };
+                    self.table.shape = Some(shape);
+                    self.shapes.insert(view.id, shape);
+                    let said = if shape == table::Shape::Tree { "a tree" } else { "the rows flat" };
+                    self.note = Some((said.into(), Tone::Fine));
+                }
+            },
             None if key.name == "tab" => {
                 // A chart under the table is the next part.
                 let below = self.chart_below().is_some() && self.zoom != Zoom::Rows;
@@ -1286,6 +1387,7 @@ impl PluginView {
         if self.table.current(&shown).map(|row| row.id.clone()) != was {
             self.read_details(cx);
             self.read_chart_below(cx);
+            self.read_stats_of_row(cx);
         }
         true
     }
@@ -2624,7 +2726,9 @@ impl PluginView {
             .note
             .as_ref()
             .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
+        let outline = self.table.as_tree(self.table_rows()).then(|| self.table.outline(&shown, &query));
         let look = table::Look {
+            outline: outline.as_deref(),
             columns: &columns,
             shown: &shown,
             query: &query,
@@ -2644,6 +2748,8 @@ impl PluginView {
                     this.table.put(&shown, place);
                     this.nav.zone = Zone::List;
                     this.read_details(cx);
+                    this.read_chart_below(cx);
+                    this.read_stats_of_row(cx);
                     cx.notify();
                 });
             })
@@ -3402,6 +3508,17 @@ impl PluginView {
             (None, Mode::Normal, Zone::List) if self.is_agenda() => {
                 &[("j/k", "event"), ("h/l", "day"), ("w", "week or day"), ("t", "today")]
             }
+            (None, Mode::Normal, Zone::List) if self.table_rows().is_tree() && self.chart_below().is_some() => &[
+                ("j/k", "row"),
+                ("o/O", "fold"),
+                ("t", "tree or flat"),
+                ("s/S", "sort"),
+                ("Tab", "chart"),
+                ("z", "rows only, or not"),
+            ],
+            (None, Mode::Normal, Zone::List) if self.table_rows().is_tree() => {
+                &[("j/k", "row"), ("o/O", "fold"), ("t", "tree or flat"), ("s/S", "sort"), ("/", "search")]
+            }
             (None, Mode::Normal, Zone::List) if self.chart_below().is_some() => {
                 &[("j/k", "row"), ("s/S", "sort"), ("/", "search"), ("Tab", "chart"), ("z", "rows only, or not")]
             }
@@ -3484,6 +3601,16 @@ impl PluginView {
             if self.views().iter().any(|view| view.kind == kind) || (below && kind == ViewKind::Chart) {
                 groups.push(group(title, keys));
             }
+        }
+        if self.views().iter().any(View::tree) {
+            groups.push(group(
+                "[2] A table as a tree",
+                &[
+                    ("o", "fold or open the row (on a row with none under it: the row above)"),
+                    ("O", "fold every row, or open every row"),
+                    ("t", "a tree, or the rows flat"),
+                ],
+            ));
         }
         if below {
             groups.push(group(
@@ -3735,6 +3862,7 @@ impl Render for PluginView {
             })
             .text_color(colors.ink)
             .on_key_down(cx.listener(Self::key_down))
+            .children(stats::line(theme, self.stats_shown(), unifyterm_history::now_ms()))
             .child(body)
             .child(self.foot_line(cx))
             .children(filling)
@@ -4052,6 +4180,31 @@ mod tests {
         }))
         .expect("a view");
         assert!(with_chart.chart_below().is_some());
+        let tree = |components: serde_json::Value| -> View {
+            let view: View = serde_json::from_value(serde_json::json!({
+                "id": "procs", "title": "Processes", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+                "components": components,
+                "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}}
+            }))
+            .expect("a view");
+            assert!(view.tree());
+            view
+        };
+        let trees = [
+            (tree(serde_json::json!([{"type": "table", "tree": true}])), false),
+            (tree(serde_json::json!([{"type": "table", "tree": true}, {"type": "chart"}])), true),
+        ];
+        for c in ' '..='~' {
+            let key = typed(c);
+            // A table drawn as a tree: its folding keys too, in `table_key` before the rest.
+            for (view, below) in &trees {
+                let rest =
+                    if *below { below_hand_over(ViewKind::Table, &key) } else { rows_hand_over(ViewKind::Table, &key) };
+                let takes = table::folding_of(&key).is_some() || !rest;
+                let listed = unifyterm_plugin::keys::taken_at_of(view, Part::Rows).iter().any(|taken| taken.key == c);
+                assert_eq!(listed, takes, "{c:?} in a tree (with a chart: {below}), on the rows");
+            }
+        }
         for c in ' '..='~' {
             let key = typed(c);
             let cases = [

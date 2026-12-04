@@ -133,6 +133,32 @@ impl View {
         })
     }
 
+    /// Whether its table's rows are drawn as a tree (0.25): a table that says so, whether it opens
+    /// as one or flat.
+    #[must_use]
+    pub fn tree(&self) -> bool {
+        self.kind == ViewKind::Table
+            && self
+                .components
+                .iter()
+                .any(|component| matches!(component, Component::Table { tree } if *tree != Tree::No))
+    }
+
+    /// Whether its tree opens flat (`"tree": "flat"`): rows sorted over the whole table first.
+    #[must_use]
+    pub fn opens_flat(&self) -> bool {
+        self.tree() && self.components.contains(&Component::Table { tree: Tree::Flat })
+    }
+
+    /// What the line of numbers over it is of, when it has one (0.25).
+    #[must_use]
+    pub fn stats(&self) -> Option<Follows> {
+        self.components.iter().find_map(|component| match component {
+            Component::Stats { follows } => Some(*follows),
+            _ => None,
+        })
+    }
+
     /// Whether agents may propose its entries (a sources view that says so).
     #[must_use]
     pub fn proposals(&self) -> bool {
@@ -161,7 +187,17 @@ pub enum Component {
     /// Writing, for an action whose input is `compose`.
     Composer,
     /// Rows of the view's columns (`rows/list`).
-    Table,
+    Table {
+        /// Its rows as a tree, each under the row its `parent` names (0.25).
+        #[serde(default, skip_serializing_if = "Tree::is_no")]
+        tree: Tree,
+    },
+    /// A line of numbers over the rest (`stats/get`; 0.25): first, before one of the layouts.
+    Stats {
+        /// What the numbers are of: the whole view, or the row at the cursor of its table.
+        #[serde(default)]
+        follows: Follows,
+    },
     /// The person's own entries: listed, added, changed, removed (`sources/*`).
     Sources {
         fields: Vec<Field>,
@@ -186,8 +222,57 @@ pub enum Component {
     Unknown,
 }
 
-/// What a chart under a table is of (0.23). A word this version does not know is the whole view,
-/// and said.
+/// Whether a table's rows are a tree (0.25), and how it opens: written `true` (a tree), `"flat"` (a
+/// tree, shown flat first: the busiest rows of the whole table first) or `false`. Another word is a
+/// tree, and said.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(from = "TreeWritten", into = "TreeWritten")]
+pub enum Tree {
+    #[default]
+    No,
+    Shown,
+    Flat,
+    Unknown,
+}
+
+impl Tree {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde's skip_serializing_if passes a reference")]
+    fn is_no(&self) -> bool {
+        *self == Self::No
+    }
+}
+
+/// How `tree` is written: yes or no, or a word.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum TreeWritten {
+    Yes(bool),
+    Word(String),
+}
+
+impl From<TreeWritten> for Tree {
+    fn from(written: TreeWritten) -> Self {
+        match written {
+            TreeWritten::Yes(true) => Self::Shown,
+            TreeWritten::Yes(false) => Self::No,
+            TreeWritten::Word(word) if word == "flat" => Self::Flat,
+            TreeWritten::Word(_) => Self::Unknown,
+        }
+    }
+}
+
+impl From<Tree> for TreeWritten {
+    fn from(tree: Tree) -> Self {
+        match tree {
+            Tree::No => Self::Yes(false),
+            Tree::Shown | Tree::Unknown => Self::Yes(true),
+            Tree::Flat => Self::Word("flat".to_owned()),
+        }
+    }
+}
+
+/// What a chart under a table is of (0.23), or a line of numbers (0.25). A word this version does
+/// not know is the whole view, and said.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Follows {
@@ -815,10 +900,15 @@ fn take_components(view: &mut View, said: &mut Vec<String>) {
     if view.components.is_empty() {
         return;
     }
-    let layout = match view.components.as_slice() {
+    // A line of numbers comes first, before one of the layouts (0.25).
+    let rest = match view.components.as_slice() {
+        [Component::Stats { .. }, rest @ ..] => rest,
+        all => all,
+    };
+    let layout = match rest {
         [List, Detail] | [List, Detail, Composer] => Some((ViewKind::Inbox, view.details)),
-        [Table] | [Table, Component::Chart { .. }] => Some((ViewKind::Table, false)),
-        [Table, Detail] | [Table, Detail, Component::Chart { .. }] => Some((ViewKind::Table, true)),
+        [Table { .. }] | [Table { .. }, Component::Chart { .. }] => Some((ViewKind::Table, false)),
+        [Table { .. }, Detail] | [Table { .. }, Detail, Component::Chart { .. }] => Some((ViewKind::Table, true)),
         [Component::Sources { .. }] => Some((ViewKind::Sources, false)),
         [Component::Chart { .. }] => Some((ViewKind::Chart, false)),
         [Log] => Some((ViewKind::Log, false)),
@@ -843,12 +933,34 @@ fn take_components(view: &mut View, said: &mut Vec<String>) {
         view.components.retain(|component| !matches!(component, Component::Chart { .. }));
     }
     let id = view.id.clone();
+    let table = view.kind == ViewKind::Table;
     for component in &mut view.components {
         if let Component::Chart { follows } = component
             && *follows == Follows::Unknown
         {
             said.push(format!("view {id:?}: its chart follows something this UnifyTerm does not know; the whole view"));
             *follows = Follows::View;
+        }
+        if let Component::Table { tree } = component
+            && *tree == Tree::Unknown
+        {
+            said.push(format!("view {id:?}: its tree opens in a way this UnifyTerm does not know; as a tree"));
+            *tree = Tree::Shown;
+        }
+        if let Component::Stats { follows } = component {
+            match *follows {
+                Follows::Unknown => {
+                    said.push(format!(
+                        "view {id:?}: its stats follow something this UnifyTerm does not know; the whole view"
+                    ));
+                    *follows = Follows::View;
+                }
+                Follows::Row if !table => {
+                    said.push(format!("view {id:?}: its stats follow the row, and it has no table; the whole view"));
+                    *follows = Follows::View;
+                }
+                Follows::Row | Follows::View => {}
+            }
         }
         if let Component::Sources { fields, editable, .. } = component {
             editable.retain(|name| {
@@ -1380,5 +1492,98 @@ mod tests {
         let mut json = feishu();
         json["views"] = serde_json::json!([{"id": "cpu", "title": "CPU", "components": [{"type": "chart"}]}]);
         assert!(checked(json).expect("used").0.views.is_empty());
+    }
+
+    #[test]
+    fn a_line_of_numbers_comes_first_before_a_layout_and_a_table_may_be_a_tree() {
+        /// How 0.24 read a component: a table had nothing more.
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "type", rename_all = "lowercase")]
+        enum Before {
+            Table,
+            #[serde(other)]
+            Unknown,
+        }
+        /// A view as read: its id, kind, numbers, tree, whether the tree opens flat, chart under it.
+        type Seen<'a> = (&'a str, ViewKind, Option<Follows>, bool, bool, Option<Follows>);
+        let chart = serde_json::json!({"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}});
+        let columns = serde_json::json!([{"id": "a", "title": "A"}]);
+        let mut json = feishu();
+        json["views"] = serde_json::json!([
+            {"id": "procs", "title": "Processes", "columns": columns, "chart": chart,
+             "components": [{"type": "stats", "follows": "row"}, {"type": "table", "tree": true}, {"type": "detail"},
+                            {"type": "chart"}]},
+            {"id": "feed", "title": "Feed", "kind": "inbox",
+             "components": [{"type": "stats"}, {"type": "list"}, {"type": "detail"}]},
+            {"id": "row-less", "title": "Row-less", "components": [{"type": "stats", "follows": "row"}, {"type": "log"}]},
+            {"id": "odd", "title": "Odd", "columns": columns,
+             "components": [{"type": "stats", "follows": "sideways"}, {"type": "table"}]},
+            {"id": "last", "title": "Last", "kind": "table", "columns": columns,
+             "components": [{"type": "table"}, {"type": "stats"}]},
+            {"id": "twice", "title": "Twice", "kind": "table", "columns": columns,
+             "components": [{"type": "stats"}, {"type": "stats"}, {"type": "table"}]},
+            {"id": "alone", "title": "Alone", "kind": "table", "columns": columns, "components": [{"type": "stats"}]},
+            {"id": "flat", "title": "Flat", "kind": "table", "columns": columns},
+            {"id": "busiest", "title": "Busiest", "columns": columns, "components": [{"type": "table", "tree": "flat"}]},
+            {"id": "odd-tree", "title": "Odd tree", "columns": columns,
+             "components": [{"type": "table", "tree": "sideways"}]},
+            {"id": "no-tree", "title": "No tree", "columns": columns, "components": [{"type": "table", "tree": false}]}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        let got: Vec<Seen<'_>> = manifest
+            .views
+            .iter()
+            .map(|view| (view.id.as_str(), view.kind, view.stats(), view.tree(), view.opens_flat(), view.chart_below()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("procs", ViewKind::Table, Some(Follows::Row), true, false, Some(Follows::View)),
+                ("feed", ViewKind::Inbox, Some(Follows::View), false, false, None),
+                ("row-less", ViewKind::Log, Some(Follows::View), false, false, None),
+                ("odd", ViewKind::Table, Some(Follows::View), false, false, None),
+                // Not first, twice, or alone: no layout, drawn as its kind, without numbers.
+                ("last", ViewKind::Table, None, false, false, None),
+                ("twice", ViewKind::Table, None, false, false, None),
+                ("alone", ViewKind::Table, None, false, false, None),
+                ("flat", ViewKind::Table, None, false, false, None),
+                ("busiest", ViewKind::Table, None, true, true, None),
+                // A word not known: a tree, opened as one.
+                ("odd-tree", ViewKind::Table, None, true, false, None),
+                ("no-tree", ViewKind::Table, None, false, false, None),
+            ]
+        );
+        assert!(manifest.views[0].details, "the detail after the numbers counts");
+        for (view, words) in [
+            ("row-less", "follow the row, and it has no table"),
+            ("odd", "stats follow something this UnifyTerm does not know"),
+            ("last", "not a layout"),
+            ("twice", "not a layout"),
+            ("alone", "not a layout"),
+            ("odd-tree", "its tree opens in a way this UnifyTerm does not know"),
+        ] {
+            assert!(
+                said.iter().any(|line| line.contains(&format!("{view:?}")) && line.contains(words)),
+                "{view}: {said:?}"
+            );
+        }
+        assert_eq!(said.len(), 6, "{said:?}");
+        // 0.24's reading (a table had nothing more): a table that says tree is still a table there.
+        let before: Before = serde_json::from_value(serde_json::json!({"type": "table", "tree": true})).expect("read");
+        assert_eq!(before, Before::Table);
+        let table: Component =
+            serde_json::from_value(serde_json::json!({"type": "table", "tree": true})).expect("read");
+        assert_eq!(table, Component::Table { tree: Tree::Shown });
+        let before: Before =
+            serde_json::from_value(serde_json::json!({"type": "table", "tree": "flat"})).expect("read");
+        assert_eq!(before, Before::Table, "0.24 reads a tree opened flat as a table too");
+        for (tree, written) in [
+            (Tree::No, serde_json::json!({"type": "table"})),
+            (Tree::Shown, serde_json::json!({"type": "table", "tree": true})),
+            (Tree::Flat, serde_json::json!({"type": "table", "tree": "flat"})),
+        ] {
+            assert_eq!(serde_json::to_value(Component::Table { tree }).expect("written"), written);
+            assert_eq!(serde_json::from_value::<Component>(written).expect("read"), Component::Table { tree });
+        }
     }
 }

@@ -9,6 +9,7 @@
 //! container (an action's `tab`: this program again, as a pretend shell).
 //!
 //!   `fake_containers`                  the plugin, on standard input and output
+//!   `fake_containers --tree [flat] --stats view|row`  as the environment's `FAKE_CONTAINERS_TREE` and `_STATS`, below
 //!   `fake_containers --shell NAME`     a pretend shell "in" NAME: it says so, and echoes lines till `exit`
 //!
 //! For a check of the window's bounds, from the environment: `FAKE_CONTAINERS_EMPTY` (no rows),
@@ -16,7 +17,10 @@
 //! `FAKE_CONTAINERS_FLOOD=N` (N lines each time a stream says something, more than may be sent),
 //! `FAKE_CONTAINERS_SERIES` = `none` (no series), `one` (each series one point), `empty` (each no points),
 //! `FAKE_CONTAINERS_CHART` = `row` or `view` (the CPU chart under the containers' table, of the row at
-//! the cursor or of all running ones; 0.23).
+//! the cursor or of all running ones; 0.23), `FAKE_CONTAINERS_TREE` (the containers' table as a tree,
+//! the shop's containers under their Compose project; `flat`: a tree that opens flat; 0.25), `FAKE_CONTAINERS_STATS` = `view` or
+//! `row` (a line of numbers over the containers, of all or of the row at the cursor; 0.25), or
+//! `broken` (numbers of all that are asked for and never given).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,6 +102,28 @@ fn manifest() -> Value {
         table["chart"] = json!({"type": "line", "x": {"kind": "time"},
                                 "y": {"kind": "share", "title": "CPU", "min": 0, "max": 1}, "ranges": ["15m", "1h"]});
     }
+    // A tree, the Compose project over its containers, and a line of numbers (0.25).
+    let tree = asked("--tree", "FAKE_CONTAINERS_TREE");
+    let stats = asked("--stats", "FAKE_CONTAINERS_STATS");
+    if tree.is_some() || stats.is_some() {
+        let table = &mut manifest["views"][0];
+        let mut components = match table.get("components").and_then(Value::as_array) {
+            Some(components) => components.clone(),
+            None => vec![json!({"type": "table"}), json!({"type": "detail"})],
+        };
+        if let Some(tree) = &tree {
+            let tree = if tree == "flat" { json!("flat") } else { json!(true) };
+            components[0] = json!({"type": "table", "tree": tree});
+        }
+        if let Some(follows) = stats {
+            // `broken`: numbers of the view that are never given.
+            let follows = if follows == "broken" { "view".to_owned() } else { follows };
+            components.insert(0, json!({"type": "stats", "follows": follows}));
+        }
+        table["components"] = json!(components);
+        // Agents read it, numbers and parents with the rows.
+        table["agents"] = json!("read");
+    }
     if std::env::var_os("FAKE_CONTAINERS_PLAIN").is_some() {
         let table = &mut manifest["views"][0];
         table["details"] = json!(false);
@@ -143,17 +169,72 @@ fn rows(params: &Value, removed: &Mutex<Vec<String>>) -> Value {
                 "f0a1" => json!("faint"),
                 _ => Value::Null,
             };
-            json!({"id": id, "tone": tone, "cells": {
+            // As a tree, the shop's containers under their Compose project.
+            let parent = if name.starts_with("shop-") { json!(SHOP) } else { Value::Null };
+            json!({"id": id, "tone": tone, "parent": parent, "cells": {
                 "name": name, "image": image, "state": state, "cpu": cpu,
                 "memory": memory * 1024 * 1024, "up": now - up * 1000
             }})
         })
         .collect();
+    let mut rows = rows;
+    // A search gives the rows found and the rows above them, as a tree's plugin does.
+    let shop_found = rows.iter().any(|row| row["parent"] == SHOP);
+    if asked("--tree", "FAKE_CONTAINERS_TREE").is_some() && (query.is_empty() || shop_found) {
+        rows.insert(0, json!({"id": SHOP, "cells": {"name": "shop (compose)", "state": "project"}}));
+    }
     json!({"rows": rows})
+}
+
+/// What `flag` (on the command line: `--tree`, or `--stats row`) or else `env` asks; a flag with no
+/// word after it asks `yes`.
+fn asked(flag: &str, env: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.iter().position(|arg| arg == flag) {
+        Some(at) => {
+            Some(args.get(at + 1).filter(|word| !word.starts_with("--")).cloned().unwrap_or_else(|| "yes".into()))
+        }
+        None => std::env::var(env).ok(),
+    }
+}
+
+/// The Compose project's row, over the shop's containers, as a tree.
+const SHOP: &str = "project-shop";
+
+/// `stats/get`: of all the containers (how many run, how many do not, their CPU and memory), or of
+/// one (its CPU, memory and how long it is up).
+fn stats(params: &Value) -> Value {
+    let read = READS.load(Ordering::Relaxed);
+    let item = params.get("item").and_then(Value::as_str);
+    if let Some(id) = item {
+        let Some((at, (_, _, _, state, _, memory, up))) =
+            CONTAINERS.iter().enumerate().find(|(_, (known, ..))| *known == id)
+        else {
+            return json!({"stats": [{"label": "Project", "value": "shop"}]});
+        };
+        let step = u32::try_from((read + u64::try_from(at).unwrap_or(0)) % 7).unwrap_or(0);
+        let cpu = if *state == "running" { 0.06f64.mul_add(f64::from(step), 0.04) } else { 0. };
+        return json!({"stats": [
+            {"label": "CPU", "value": cpu, "kind": "share", "tone": if cpu > 0.3 { "red" } else { "green" }},
+            {"label": "Memory", "value": memory * 1024 * 1024, "kind": "bytes"},
+            {"label": "Up", "value": now_ms() - up * 1000, "kind": "time"}
+        ]});
+    }
+    let running = CONTAINERS.iter().filter(|(_, _, _, state, ..)| *state == "running").count();
+    let memory: u64 = CONTAINERS.iter().map(|(.., memory, _)| memory * 1024 * 1024).sum();
+    json!({"stats": [
+        {"label": "Running", "value": running, "kind": "number", "tone": "green"},
+        {"label": "Stopped", "value": CONTAINERS.len() - running, "kind": "number"},
+        {"label": "Memory", "value": memory, "kind": "bytes"},
+        {"label": "Read", "value": read, "kind": "number"}
+    ]})
 }
 
 fn details(params: &Value) -> Result<Value, (i64, String)> {
     let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id == SHOP {
+        return Ok(json!({"title": "shop (compose)", "fields": [{"label": "Project", "value": "shop"}]}));
+    }
     let Some((_, name, image, state, ..)) = CONTAINERS.iter().find(|(known, ..)| *known == id) else {
         return Err((wire::INVALID_PARAMS, format!("no container {id}")));
     };
@@ -410,6 +491,10 @@ fn answer(
     match method {
         "initialize" => Ok(manifest()),
         "rows/list" => Ok(rows(params, removed)),
+        "stats/get" if asked("--stats", "FAKE_CONTAINERS_STATS").as_deref() == Some("broken") => {
+            Err((wire::INVALID_PARAMS, "the numbers are not to be had".to_owned()))
+        }
+        "stats/get" => Ok(stats(params)),
         "row/get" => details(params),
         "series/list" => Ok(edge_series(series(params))),
         "log/open" => {
