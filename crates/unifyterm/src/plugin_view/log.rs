@@ -566,29 +566,33 @@ impl Volume {
 pub(crate) fn volume_of(log: &Log, shown: &[usize]) -> Volume {
     let times = || shown.iter().map(|at| log.lines[*at].time).filter(|time| *time > 0);
     let (Some(oldest), Some(newest)) = (times().min(), times().max()) else { return Volume::default() };
-    let span = newest - oldest;
-    let fits = |length: &&Millis| span / **length < Millis::try_from(BARS_MOST).unwrap_or(Millis::MAX);
-    let length = BAR_LENGTHS.iter().find(fits).copied().unwrap_or(BAR_LENGTHS[BAR_LENGTHS.len() - 1]);
-    let first = oldest - oldest.rem_euclid(length);
+    // How many bars of `length` hold the lines, each bar starting at a whole number of them.
+    let bars_of = |length: Millis| (newest - (oldest - oldest.rem_euclid(length))) / length + 1;
+    let most = Millis::try_from(BARS_MOST).unwrap_or(Millis::MAX);
+    let length = BAR_LENGTHS
+        .iter()
+        .copied()
+        .find(|length| bars_of(*length) <= most)
+        .unwrap_or(BAR_LENGTHS[BAR_LENGTHS.len() - 1]);
+    // Longer than the longest bars hold: the newest of them only (the older lines are not counted).
+    let first = (oldest - oldest.rem_euclid(length)).max(newest - newest.rem_euclid(length) - (most - 1) * length);
     let count = usize::try_from((newest - first) / length).map_or(1, |last| last + 1);
-    let mut bars: Vec<Bar> = (0..count)
+    let bars: Vec<Bar> = (0..count)
         .map(|place| Bar { start: first + length * Millis::try_from(place).unwrap_or(0), ..Bar::default() })
         .collect();
+    let mut volume = Volume { length, bars };
     for at in shown {
         let line = &log.lines[*at];
-        let Some(bar) = usize::try_from((line.time - first) / length).ok().and_then(|place| bars.get_mut(place)) else {
-            continue;
-        };
-        if line.time <= 0 {
-            continue;
-        }
+        // One place for every line: a line before the first bar (or with no time) is in none.
+        let Some(place) = volume.place_of(line.time).filter(|_| line.time > 0) else { continue };
+        let bar = &mut volume.bars[place];
         match line.level {
             Some(Level::Error) => bar.errors += 1,
             Some(Level::Warn) => bar.warnings += 1,
             _ => bar.rest += 1,
         }
     }
-    Volume { length, bars }
+    volume
 }
 
 /// What came of a key the log took.

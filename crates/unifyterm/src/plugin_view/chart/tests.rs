@@ -350,7 +350,8 @@ fn y_s_rule_draws_a_line_and_a_faint_band_at_each_step_within_y_and_dots_over_th
         "type": "line", "x": {"kind": "number"}, "y": {"kind": "number", "rule": "load"}
     }))
     .expect("a chart");
-    let chart = chart_of(vec![series("cpu", &[[0., 10.], [1., 60.], [2., 90.]])]);
+    // 50 is the first step's own from: a dot.
+    let chart = chart_of(vec![series("cpu", &[[0., 10.], [1., 50.], [2., 90.]])]);
     let places = vec![0., 1., 2.];
     let drawing = Drawing {
         spec: &spec,
