@@ -219,6 +219,22 @@ fn a_step_that_took_no_time_is_in_its_parent_at_its_moment() {
 }
 
 #[test]
+fn the_row_at_the_cursor_says_its_last_state_with_that_state_s_own_start_and_length() {
+    let now = 90 * MIN;
+    let step = [drawn(10 * MIN, Some(12 * MIN), "success")];
+    let one = format!("build · success · started {} · took 2m 00s", moment(10 * MIN));
+    assert_eq!(row_words("build", &step, now), one, "a step: its own times only");
+    let container = [drawn(0, Some(60 * MIN), "running"), drawn(60 * MIN, None, "restarting")];
+    let many = format!(
+        "api · restarting · started {} · took 30m 00s (going on) · from {}, 1h 30m in all",
+        moment(60 * MIN),
+        moment(0)
+    );
+    assert_eq!(row_words("api", &container, now), many, "not the row's whole length as the state's");
+    assert_eq!(row_words("empty", &[], now), "empty · nothing");
+}
+
+#[test]
 fn a_segment_out_of_1970_to_9999_is_not_drawn_and_none_overflows() {
     let now = 1_800_000_000_000;
     let mut shown = timeline(vec![

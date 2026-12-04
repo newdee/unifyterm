@@ -443,23 +443,21 @@ pub(crate) fn readout(look: &Look<'_>) -> String {
         return format!("{} · {}", moment(time), states.join(" · "));
     }
     let Some(at) = look.shown.get(timeline.at(look.shown)).copied() else { return String::new() };
-    let segments = &look.drawn[at];
-    let label = &timeline.rows[at].label;
-    match (segments.first(), segments.last()) {
-        (Some(first), Some(last)) => {
-            let end = last.end.unwrap_or(look.now);
-            let going = if last.end.is_none() { " (going on)" } else { "" };
-            format!(
-                "{label} · {} · started {} · took {}{going}",
-                last.state,
-                moment(first.start),
-                took(first.start, end)
-            )
-        }
-        _ => format!("{label} · nothing"),
-    }
+    row_words(&timeline.rows[at].label, &look.drawn[at], look.now)
 }
 
+/// The row at the cursor in words: its last state, when that started and how long it took; a row
+/// of more than one segment, also when its first started and how long they took in all.
+pub(crate) fn row_words(label: &str, segments: &[Drawn], now: i64) -> String {
+    let (Some(first), Some(last)) = (segments.first(), segments.last()) else { return format!("{label} · nothing") };
+    let end = last.end.unwrap_or(now);
+    let going = if last.end.is_none() { " (going on)" } else { "" };
+    let all = match segments.len() {
+        1 => String::new(),
+        _ => format!(" · from {}, {} in all", moment(first.start), took(first.start, end)),
+    };
+    format!("{label} · {} · started {} · took {}{going}{all}", last.state, moment(last.start), took(last.start, end))
+}
 /// The time axis: a few moments over the segments.
 fn axis(theme: &Theme, look: &Look<'_>) -> gpui::Div {
     let colors = Colors::of(theme);

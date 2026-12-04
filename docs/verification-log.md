@@ -94,6 +94,12 @@
     - `place_in` 不先除以 2（P1）、长度为 0 时也相除（P2）；`end_at` 不加 1 ms（P3）；"正在进行"退回比较 `now`（P4）；轴不用 `end_at`（P5）；读数不用 `end_at`（P6）；`y_bounds` 加 1 无效时轴长为 0（P8）：7 处都被测试发现。
     - P7（数字条的趋势不记 `time` 类型）没被发现：测试只查了 `text` 不记、`number` 记。补断言：`number`、`share`、`bytes`、`time` 四种各记一条。改后 P7 被发现，文件按 SHA-256 核对已还原。
     - 测试：clippy 0 条；数字条 2 个测试通过。
+17. 机制通路，实机窗口（有发现，不计数）：
+    - 截图 v026i 的 11 张里，表格、日志量（跟随中、30 秒一根）、图表、时间光标（18:01:06，7 行的状态）都和前几轮一致。
+    - 发现：p09 里父行的读数是 "restarting · started 17:21:00 · took 1h 00m (going on)"：状态取最后一段，开始和用时却取整行（第一段开始到最后结束），读起来像"restarting 已经持续了 1 小时"。CI 的一步只有一段，两种读法一样，所以单元测试和之前的截图都没暴露；容器一行有多段时就错了。读数原来没有测试。改成：最后一段的状态、这一段的开始和用时；一行有多段时再写第一段的开始和总用时。抽成纯函数 `row_words`。plan 20.5、README 跟着改。
+    - 新测试：一段的 step 只写自己的时间；两段的容器写 "restarting · started 1:00 · took 30m 00s (going on) · from 0:00, 1h 30m in all"；没有段写 "nothing"。
+    - 复查截图 v026j：父行 "restarting · started 18:22:00 · took 1m 31s (going on) · from 17:23:00, 1h 00m in all"；migrate-0412 "exited · started 17:27:00 · took 56m 33s (going on) · from 17:23:00, 1h 00m in all"。
+    - 测试：docs-check 0 项失败；clippy 0 条；窗口 332 个测试通过。
 ## 2026-12-04 · 树形表格、数字条、diff（0.25.0）
 
 用户问"还有什么组件可以设计支持的"，看过建议后说"可以都一起做"：表格写 `"tree": true`、行写 `parent` 画成树；新组件 `stats`（视图最上面一行数字，`stats/get`）；消息的 `format` 加 `"diff"`。设计见 `docs/plan-plugins.md` 第十九节，已发 ut-plugins（keepane #93）。
