@@ -69,6 +69,14 @@ pub(crate) struct Drawn {
     pub(crate) state: String,
 }
 
+impl Drawn {
+    /// Where it ends: going on, now; never before a millisecond after its start, so that a segment
+    /// that took no time (a step that failed at once) is still there at its moment.
+    pub(crate) fn end_at(&self, now: i64) -> i64 {
+        self.end.unwrap_or(now).max(self.start + 1)
+    }
+}
+
 /// The timeline shown: its rows as read, the cursor (by row), what is folded, the cursor of time.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Timeline {
@@ -284,7 +292,7 @@ impl Timeline {
 /// The segments `under` as one row: at each moment the most pressing state among those there.
 fn summed(under: &[&Drawn], states: Option<&Rule>, now: i64) -> Vec<Drawn> {
     let weight = |state: &str| states.map_or(0, |rule| rule.weight(state));
-    let end_of = |segment: &Drawn| segment.end.unwrap_or(now).max(segment.start);
+    let end_of = |segment: &Drawn| segment.end_at(now);
     let mut cuts: Vec<i64> = under.iter().flat_map(|segment| [segment.start, end_of(segment)]).collect();
     cuts.sort_unstable();
     cuts.dedup();
@@ -313,9 +321,8 @@ fn summed(under: &[&Drawn], states: Option<&Rule>, now: i64) -> Vec<Drawn> {
         }
     }
     // Going on now when one under it does and the last stretch reaches now.
-    if under.iter().any(|segment| segment.end.is_none())
-        && let Some(last) = out.last_mut().filter(|last| last.end == Some(now))
-    {
+    let going_on = under.iter().filter(|segment| segment.end.is_none()).map(|segment| end_of(segment)).max();
+    if let Some(last) = out.last_mut().filter(|last| going_on.is_some() && last.end == going_on) {
         last.end = None;
     }
     out
@@ -326,7 +333,7 @@ fn summed(under: &[&Drawn], states: Option<&Rule>, now: i64) -> Vec<Drawn> {
 pub(crate) fn span_of(drawn: &[Vec<Drawn>], now: i64) -> (i64, i64) {
     let all = || drawn.iter().flatten();
     let Some(from) = all().map(|segment| segment.start).min() else { return (now - 3_600_000, now) };
-    let to = all().map(|segment| segment.end.unwrap_or(now)).max().unwrap_or(now);
+    let to = all().map(|segment| segment.end_at(now)).max().unwrap_or(now);
     (from, to.max(from + 1000))
 }
 
@@ -334,7 +341,7 @@ pub(crate) fn span_of(drawn: &[Vec<Drawn>], now: i64) -> (i64, i64) {
 pub(crate) fn state_at(segments: &[Drawn], time: i64, now: i64) -> Option<&str> {
     segments
         .iter()
-        .find(|segment| segment.start <= time && time < segment.end.unwrap_or(now).max(segment.start + 1))
+        .find(|segment| segment.start <= time && time < segment.end_at(now))
         .map(|segment| segment.state.as_str())
 }
 

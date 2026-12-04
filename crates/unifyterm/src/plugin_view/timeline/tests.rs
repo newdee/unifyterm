@@ -151,7 +151,7 @@ fn what_comes_is_kept_within_the_most_and_in_order() {
 
 /// The parent's states found the slow way: at each cut, every segment looked at.
 fn summed_slowly(under: &[&Drawn], states: &Rule, now: i64) -> Vec<Drawn> {
-    let end_of = |segment: &Drawn| segment.end.unwrap_or(now).max(segment.start);
+    let end_of = |segment: &Drawn| segment.end_at(now);
     let mut cuts: Vec<i64> = under.iter().flat_map(|segment| [segment.start, end_of(segment)]).collect();
     cuts.sort_unstable();
     cuts.dedup();
@@ -168,9 +168,8 @@ fn summed_slowly(under: &[&Drawn], states: &Rule, now: i64) -> Vec<Drawn> {
             _ => out.push(Drawn { start: pair[0], end: Some(pair[1]), state: chosen.state.clone() }),
         }
     }
-    if under.iter().any(|segment| segment.end.is_none())
-        && let Some(last) = out.last_mut().filter(|last| last.end == Some(now))
-    {
+    let going_on = under.iter().filter(|segment| segment.end.is_none()).map(|segment| end_of(segment)).max();
+    if let Some(last) = out.last_mut().filter(|last| going_on.is_some() && last.end == going_on) {
         last.end = None;
     }
     out
@@ -204,6 +203,22 @@ fn a_parent_s_states_are_those_found_the_slow_way_whatever_the_segments() {
 }
 
 #[test]
+fn a_step_that_took_no_time_is_in_its_parent_at_its_moment() {
+    let now = 10 * MIN;
+    let shown = timeline(vec![
+        row("job", None, &[]),
+        row("build", Some("job"), &[(0, Some(MIN), "success")]),
+        row("test", Some("job"), &[(MIN, Some(MIN), "failure")]),
+    ]);
+    let rows = shown.drawn(Some(&ci()), now);
+    assert_eq!(rows[0], [drawn(0, Some(MIN), "success"), drawn(MIN, Some(MIN + 1), "failure")]);
+    assert_eq!(state_at(&rows[0], MIN, now), state_at(&rows[2], MIN, now), "the parent says what the step says");
+    // Started this very millisecond and going on: the parent's goes on too.
+    let started = timeline(vec![row("job", None, &[]), row("deploy", Some("job"), &[(now, None, "running")])]);
+    assert_eq!(started.drawn(Some(&ci()), now)[0], [drawn(now, None, "running")]);
+}
+
+#[test]
 fn a_segment_out_of_1970_to_9999_is_not_drawn_and_none_overflows() {
     let now = 1_800_000_000_000;
     let mut shown = timeline(vec![
@@ -215,7 +230,7 @@ fn a_segment_out_of_1970_to_9999_is_not_drawn_and_none_overflows() {
     assert_eq!(ends, [Some(MOMENT_LAST), None], "an end after the last moment: the last moment");
     let drawn = shown.drawn(None, now);
     let span = span_of(&drawn, now);
-    assert_eq!(span, (now, MOMENT_LAST));
+    assert_eq!(span, (now, MOMENT_LAST + 1), "the segment from the last moment takes its millisecond");
     assert!((0. ..=1.).contains(&part(now, span)));
     let rows = shown.shown("");
     shown.take(Asked::Time(-1), &rows, span);
