@@ -160,6 +160,9 @@ fn y_runs_from_nought_or_the_axis_own_bounds_and_stacked_to_the_most_of_the_sums
         (0., 1.),
         "all nought: a bound above all the same"
     );
+    let far = chart_of(vec![series("far", &[[1., -1e300]])]);
+    let (low, high) = y_bounds(&far, &[0], &[1.], &flat_spec(plain.clone(), false));
+    assert!(high > low && (high - low).is_finite(), "so far from nought that one is lost: {low} {high}");
     assert_eq!(y_bounds(&Chart::default(), &[], &[], &flat_spec(plain, false)), (0., 1.), "nothing: nought to one");
 }
 

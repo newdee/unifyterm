@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpui::{Hsla, ScrollHandle, SharedString, div, prelude::*, px, relative};
 use unifyterm_plugin::manifest::Rule;
-use unifyterm_plugin::types::{SEGMENTS_MOST, SPAN_ROWS_MOST, SpanRow, SpansList};
+use unifyterm_plugin::types::{MOMENT_LAST, SEGMENTS_MOST, SPAN_ROWS_MOST, SpanRow, SpansList};
 
 use super::table::{DEPTH_INDENT, DEPTH_MOST, Fold, Outline, forest_of};
 use crate::inbox::keys::Key;
@@ -118,9 +118,10 @@ impl Timeline {
         let mut rows = list.rows;
         rows.truncate(SPAN_ROWS_MOST);
         for row in &mut rows {
+            row.segments.retain(|segment| (0..=MOMENT_LAST).contains(&segment.start));
             row.segments.truncate(SEGMENTS_MOST);
             for segment in &mut row.segments {
-                segment.end = segment.end.map(|end| end.max(segment.start));
+                segment.end = segment.end.map(|end| end.clamp(segment.start, MOMENT_LAST));
             }
             row.segments.sort_by_key(|segment| segment.start);
         }

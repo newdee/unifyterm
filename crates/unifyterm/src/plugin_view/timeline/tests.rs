@@ -146,3 +146,23 @@ fn what_comes_is_kept_within_the_most_and_in_order() {
     assert_eq!(took(0, 7_500_000), "2h 05m");
     assert_eq!(took(10, 0), "0s");
 }
+
+#[test]
+fn a_segment_out_of_1970_to_9999_is_not_drawn_and_none_overflows() {
+    let now = 1_800_000_000_000;
+    let mut shown = timeline(vec![
+        row("a", None, &[(i64::MIN, Some(i64::MAX), "up"), (-1, Some(5), "up"), (MOMENT_LAST + 1, None, "up")]),
+        row("b", None, &[(now, Some(i64::MAX), "up"), (MOMENT_LAST, None, "up")]),
+    ]);
+    assert!(shown.rows[0].segments.is_empty(), "each starts out of them");
+    let ends: Vec<Option<i64>> = shown.rows[1].segments.iter().map(|segment| segment.end).collect();
+    assert_eq!(ends, [Some(MOMENT_LAST), None], "an end after the last moment: the last moment");
+    let drawn = shown.drawn(None, now);
+    let span = span_of(&drawn, now);
+    assert_eq!(span, (now, MOMENT_LAST));
+    assert!((0. ..=1.).contains(&part(now, span)));
+    let rows = shown.shown("");
+    shown.take(Asked::Time(-1), &rows, span);
+    shown.take(Asked::Time(-10), &rows, span);
+    assert!(shown.time.is_some_and(|time| (span.0..=span.1).contains(&time)));
+}

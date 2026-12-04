@@ -570,6 +570,10 @@ pub struct Segment {
     pub state: String,
 }
 
+/// The last moment there is to draw: 9999-12-31 23:59:59.999 UTC. A segment that starts before
+/// 1970 or after it is not drawn, so that every length between two moments is a number.
+pub const MOMENT_LAST: Millis = 253_402_300_799_999;
+
 /// The most rows of a timeline drawn, and the most segments of a row.
 pub const SPAN_ROWS_MOST: usize = 2000;
 pub const SEGMENTS_MOST: usize = 500;

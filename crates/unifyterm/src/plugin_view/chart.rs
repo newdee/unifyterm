@@ -258,7 +258,12 @@ pub(crate) fn y_bounds(
     let least = values.iter().copied().fold(f64::INFINITY, f64::min);
     let low = axis.min.unwrap_or(if least < 0. { least } else { 0. });
     let high = axis.max.unwrap_or(if most.is_finite() { most * 1.05 } else { 1. });
-    if high > low { (low, high) } else { (low, low + 1.) }
+    if high > low {
+        return (low, high);
+    }
+    // One above; past 2^53 one is lost in the sum, and the axis would have no height.
+    let above = low + 1.;
+    if above > low { (low, above) } else { (low, low + low.abs()) }
 }
 
 /// Ticks between `low` and `high`, about `count`, at a round step (1, 2 or 5 times a power of ten).
