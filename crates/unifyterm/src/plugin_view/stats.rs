@@ -210,6 +210,12 @@ mod tests {
         assert!(!stats.trends.contains_key("Plain"), "no trend asked: none kept");
         stats.read(vec![Stat { trend: true, ..stat("Words", json!("42"), ColumnKind::Text) }], Some("a".into()));
         assert!(stats.trends.is_empty(), "a text, though it reads as a number: none kept");
+        let kinds = [ColumnKind::Number, ColumnKind::Share, ColumnKind::Bytes, ColumnKind::Time];
+        stats.read(
+            kinds.iter().map(|kind| Stat { trend: true, ..stat(&format!("{kind:?}"), json!(7), *kind) }).collect(),
+            None,
+        );
+        assert_eq!(stats.trends.len(), 4, "a number, share, size and time each keep theirs: {:?}", stats.trends.keys());
         stats.read(vec![trend("CPU", json!("busy"))], Some("a".into()));
         assert!(stats.trends.is_empty(), "no longer a number: its line goes");
         stats.read(vec![trend("CPU", json!(1))], Some("a".into()));

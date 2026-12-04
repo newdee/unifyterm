@@ -86,6 +86,14 @@
     - 发现：`end` 等于 `start` 的段（CI 时间戳到秒、一步瞬间失败）在子行画成 2 像素、光标读数写 failure（`state_at` 当作 1 ms），父行的摘要里却没有（`summed` 当作 0 ms），job 行看不到这次失败。定性：结构问题，"一段在哪里结束"有两个定义。收敛到 `Drawn::end_at`（没结束到现在，至少开始后 1 ms），`summed`、`state_at`、`span_of` 共用；测试里的参照实现也用它。"正在进行"的判断原来比较 `end == now`，这一毫秒开始的段 `end_at` 是 now+1 会漏判，改成和正在进行的段的 `end_at` 比较。plan 20.5 补一句。
     - 新测试：瞬间失败的一步在父行的摘要里（success 0–1min、failure 1min–1min+1ms），父行和子行在那一刻的读数相同；这一毫秒开始的段，父行也是正在进行。把 `end_at` 换回 `max(start)`，这个测试失败。原有测试里"从最后一刻开始的段"的轴终点按新规则变成 `MOMENT_LAST + 1`（占 1 ms），断言的仍是不溢出，期望跟着改。
     - 测试：clippy 0 条；窗口 330、plugin 58/17/12/6、ut 140/4/4/3 个测试通过。
+15. 可复现性，复查（干净 1）：
+    - 第 8 轮之后的改动（6b51ce8..HEAD）里新增的 `HashMap`、`HashSet`、随机数、`SystemTime`、`Instant::now`：0 处。
+    - `ut plugin check -- fake_containers --panels` 连跑 3 次：都是 1589 字节，SHA-256 前 16 位都是 406BB3559906CDC7，和第 8 轮相同（这期间没有改清单检查的输出）。
+    - 相关测试连跑 3 次，每次都是窗口 330、plugin 58/17/12/6、ut 140/4/4/3。
+16. 机制通路：对第 3、5、10、14 轮的修复做变异，8 处（有发现，第 15 轮的计数清零）：
+    - `place_in` 不先除以 2（P1）、长度为 0 时也相除（P2）；`end_at` 不加 1 ms（P3）；"正在进行"退回比较 `now`（P4）；轴不用 `end_at`（P5）；读数不用 `end_at`（P6）；`y_bounds` 加 1 无效时轴长为 0（P8）：7 处都被测试发现。
+    - P7（数字条的趋势不记 `time` 类型）没被发现：测试只查了 `text` 不记、`number` 记。补断言：`number`、`share`、`bytes`、`time` 四种各记一条。改后 P7 被发现，文件按 SHA-256 核对已还原。
+    - 测试：clippy 0 条；数字条 2 个测试通过。
 ## 2026-12-04 · 树形表格、数字条、diff（0.25.0）
 
 用户问"还有什么组件可以设计支持的"，看过建议后说"可以都一起做"：表格写 `"tree": true`、行写 `parent` 画成树；新组件 `stats`（视图最上面一行数字，`stats/get`）；消息的 `format` 加 `"diff"`。设计见 `docs/plan-plugins.md` 第十九节，已发 ut-plugins（keepane #93）。
