@@ -206,3 +206,63 @@ fn fewer_lines_kept_takes_the_oldest_away_at_once_with_no_line_coming() {
     assert_eq!((kept, log.dropped), (vec!["l5", "l6", "l7"], true));
     assert_eq!(log.follow, Follow::On, "nothing came: nothing counted");
 }
+
+#[test]
+fn the_volume_counts_the_lines_shown_in_the_shortest_bars_that_fit_their_span_in_sixty() {
+    const T: i64 = 1_800_000_000_000;
+    let mut log = Log::default();
+    log.push(vec![
+        line(T, "a", Some(Level::Error)),
+        line(T + 500, "b", Some(Level::Warn)),
+        line(T + 1500, "c", None),
+        line(0, "no time", None),
+        line(T + 59_000, "d", Some(Level::Debug)),
+    ]);
+    let shown = log.shown("");
+    let volume = volume_of(&log, &shown);
+    assert_eq!(volume.length, 1000, "59 seconds fit in 60 bars of a second");
+    assert_eq!(volume.bars.len(), 60, "every bar from the oldest's to the newest's, empty ones too");
+    assert_eq!((volume.bars[0].errors, volume.bars[0].warnings, volume.bars[0].rest), (1, 1, 0));
+    assert_eq!(volume.bars[1].total(), 1);
+    assert_eq!(volume.bars.iter().map(Bar::total).sum::<usize>(), 4, "the line with no time is not counted");
+    // A minute's span no longer fits in 60 one-second bars: five seconds each.
+    log.push(vec![line(T + 60_000, "e", None)]);
+    let wider = volume_of(&log, &log.shown(""));
+    assert_eq!((wider.length, wider.bars.len()), (5000, 13));
+    assert_eq!(wider.place_of(T + 60_000), Some(12));
+    assert_eq!(wider.place_of(T - 1), None);
+    assert_eq!(volume_of(&Log::default(), &[]), Volume::default());
+    // A day and more: bars of a day, the longest.
+    let mut years = Log::default();
+    years.push(vec![line(T, "a", None), line(T + 400 * 86_400_000, "b", None)]);
+    assert_eq!(volume_of(&years, &years.shown("")).length, 86_400_000);
+    assert_eq!([1000, 30_000, 300_000, 3_600_000, 86_400_000].map(length_words), ["1s", "30s", "5m", "1h", "1d"]);
+}
+
+#[test]
+fn h_and_l_choose_a_bar_and_go_to_its_first_line_stopping_and_g_lets_it_go() {
+    const T: i64 = 1_800_000_000_000;
+    let mut log = Log::default();
+    log.push(vec![line(T, "a", None), line(T + 2000, "b", None), line(T + 2100, "c", None), line(T + 5000, "d", None)]);
+    let shown = log.shown("");
+    log.choose_bar(&shown, -1);
+    assert_eq!((log.bar, log.cursor), (Some(T + 5000), Some(3)), "none chosen: the newest");
+    assert!(matches!(log.follow, Follow::Paused { .. }));
+    log.choose_bar(&shown, -1);
+    assert_eq!((log.bar, log.cursor), (Some(T + 4000), Some(3)), "an empty bar: the next line after it");
+    log.choose_bar(&shown, -2);
+    assert_eq!((log.bar, log.cursor), (Some(T + 2000), Some(1)));
+    log.choose_bar(&shown, -10);
+    assert_eq!(log.bar, Some(T), "kept within the bars");
+    log.choose_bar(&shown, 100);
+    assert_eq!(log.bar, Some(T + 5000));
+    log.take(Asked::End, &shown, "");
+    assert_eq!((log.bar, log.cursor, log.follow), (None, None, Follow::On));
+    let h = Key { name: "H".into(), typed: Some('H'), ctrl: false, shift: true };
+    assert_eq!(bar_of(&h), Some(-1));
+    assert_eq!(bar_of(&Key { ctrl: true, ..h.clone() }), None);
+    assert_eq!(bar_of(&Key { typed: Some('h'), ..h }), None);
+    let mut empty = Log::default();
+    empty.choose_bar(&[], 1);
+    assert_eq!(empty.bar, None, "no lines: nothing chosen");
+}

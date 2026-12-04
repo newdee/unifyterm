@@ -20,7 +20,10 @@
 //! the cursor or of all running ones; 0.23), `FAKE_CONTAINERS_TREE` (the containers' table as a tree,
 //! the shop's containers under their Compose project; `flat`: a tree that opens flat; 0.25), `FAKE_CONTAINERS_STATS` = `view` or
 //! `row` (a line of numbers over the containers, of all or of the row at the cursor; 0.25), or
-//! `broken` (numbers of all that are asked for and never given).
+//! `broken` (numbers of all that are asked for and never given), `FAKE_CONTAINERS_PANELS` (or
+//! `--panels`; 0.26): rules color the CPU and memory, a column and the numbers show the CPU's trend,
+//! the CPU chart its steps, the logs their volume (and the last twenty minutes' lines at once), and
+//! a timeline, History, the containers' states over the last hour (`c` its row's CPU).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -124,6 +127,9 @@ fn manifest() -> Value {
         // Agents read it, numbers and parents with the rows.
         table["agents"] = json!("read");
     }
+    if panels() {
+        add_panels(&mut manifest);
+    }
     if std::env::var_os("FAKE_CONTAINERS_PLAIN").is_some() {
         let table = &mut manifest["views"][0];
         table["details"] = json!(false);
@@ -133,6 +139,89 @@ fn manifest() -> Value {
         }
     }
     manifest
+}
+
+/// Whether 0.26's panels are asked for.
+fn panels() -> bool {
+    asked("--panels", "FAKE_CONTAINERS_PANELS").is_some()
+}
+
+/// A mebibyte.
+const MIB: u64 = 1024 * 1024;
+
+/// 0.26's panels: the rules, the CPU's trend column and step colors, the numbers' trends, the
+/// chart's steps, the logs' volume, the History timeline.
+fn add_panels(manifest: &mut Value) {
+    manifest["rules"] = json!({
+        "load": {"base": "green", "steps": [{"from": 0.5, "color": "yellow"}, {"from": 0.8, "color": "red"}]},
+        "memory": {"steps": [{"from": 300 * MIB, "color": "yellow"}]},
+        "state": {"states": [
+            {"state": "exited", "color": "faint"}, {"state": "running", "color": "green"},
+            {"state": "restarting", "color": "yellow"}, {"state": "dead", "color": "red"}
+        ]}
+    });
+    let table = &mut manifest["views"][0];
+    table["columns"] = json!([
+        {"id": "name", "title": "Name", "grow": true},
+        {"id": "image", "title": "Image"},
+        {"id": "state", "title": "State", "kind": "tag"},
+        {"id": "cpu", "title": "CPU", "kind": "share", "rule": "load"},
+        {"id": "trend", "title": "CPU, last minute", "kind": "trend", "rule": "load"},
+        {"id": "memory", "title": "Memory", "kind": "bytes", "rule": "memory"},
+        {"id": "up", "title": "Up", "kind": "time"}
+    ]);
+    if table.get("components").is_none() {
+        table["components"] = json!([{"type": "stats", "follows": "view"}, {"type": "table"}, {"type": "detail"}]);
+    }
+    if let Some(chart) = table.get_mut("chart") {
+        chart["y"]["rule"] = json!("load");
+    }
+    table["agents"] = json!("read");
+
+    let views = manifest["views"].as_array_mut().expect("views");
+    for view in views.iter_mut() {
+        match view["id"].as_str() {
+            Some("logs" | "log") => view["components"] = json!([{"type": "log", "volume": true}]),
+            Some("cpu") => view["chart"]["y"]["rule"] = json!("load"),
+            _ => {}
+        }
+    }
+    views.push(json!({"id": "history", "kind": "timeline", "title": "History", "agents": "read",
+                      "refresh": 5, "components": [{"type": "timeline", "states": "state"}]}));
+    if let Some(cpu) =
+        manifest["actions"].as_array_mut().and_then(|all| all.iter_mut().find(|action| action["id"] == "cpu"))
+    {
+        cpu["views"] = json!(["containers", "history"]);
+    }
+}
+
+/// `spans/list`: the containers' states over the last hour, by the minute; the shop's under their
+/// Compose project, which has none of its own.
+fn spans() -> Value {
+    const MINUTE: i64 = 60_000;
+    let now = now_ms();
+    let hour = now - now.rem_euclid(MINUTE) - 60 * MINUTE;
+    let at = |minute: i64| hour + minute * MINUTE;
+    let segment =
+        |from: i64, to: Option<i64>, state: &str| json!({"start": at(from), "end": to.map(at), "state": state});
+    let row = |id: &str, label: &str, parent: Option<&str>, segments: Vec<Value>| json!({"id": id, "label": label, "parent": parent, "segments": segments});
+    let mut worker = Vec::new();
+    for (from, to) in [(0, 18), (21, 37), (40, 52)] {
+        worker.push(segment(from, Some(to), "running"));
+        worker.push(segment(to, Some(to + 3), if to == 37 { "dead" } else { "restarting" }));
+    }
+    worker.push(segment(55, Some(59), "running"));
+    worker.push(segment(59, None, "restarting"));
+    json!({"rows": [
+        row(SHOP, "shop (compose)", None, vec![]),
+        row("a1f3", "shop-api-1", Some(SHOP), vec![segment(0, None, "running")]),
+        row("a2c7", "shop-api-2", Some(SHOP), vec![segment(0, None, "running")]),
+        row("a3d9", "shop-api-3", Some(SHOP),
+            vec![segment(0, Some(56), "running"), segment(56, Some(58), "restarting"), segment(58, None, "running")]),
+        row("c9d0", "shop-worker-1", Some(SHOP), worker),
+        row("d4e8", "postgres", None, vec![segment(0, None, "running")]),
+        row("f0a1", "migrate-0412", None, vec![segment(0, Some(4), "running"), segment(4, None, "exited")])
+    ]})
 }
 
 /// How many times the rows were read: the CPU changes with it.
@@ -171,9 +260,15 @@ fn rows(params: &Value, removed: &Mutex<Vec<String>>) -> Value {
             };
             // As a tree, the shop's containers under their Compose project.
             let parent = if name.starts_with("shop-") { json!(SHOP) } else { Value::Null };
+            // The CPU of the last minute, a value each five seconds (0.26).
+            let trend: Vec<f64> = if running {
+                (0..12).rev().map(|back| cpu_at(at, now - back * READ_STEP_MS)).collect()
+            } else {
+                Vec::new()
+            };
             json!({"id": id, "tone": tone, "parent": parent, "cells": {
-                "name": name, "image": image, "state": state, "cpu": cpu,
-                "memory": memory * 1024 * 1024, "up": now - up * 1000
+                "name": name, "image": image, "state": state, "cpu": cpu, "trend": trend,
+                "memory": memory * MIB, "up": now - up * 1000
             }})
         })
         .collect();
@@ -215,19 +310,30 @@ fn stats(params: &Value) -> Value {
         let step = u32::try_from((read + u64::try_from(at).unwrap_or(0)) % 7).unwrap_or(0);
         let cpu = if *state == "running" { 0.06f64.mul_add(f64::from(step), 0.04) } else { 0. };
         return json!({"stats": [
-            {"label": "CPU", "value": cpu, "kind": "share", "tone": if cpu > 0.3 { "red" } else { "green" }},
+            {"label": "CPU", "value": cpu, "kind": "share", "tone": if cpu > 0.3 { "red" } else { "green" },
+             "rule": if panels() { json!("load") } else { Value::Null }, "trend": panels()},
             {"label": "Memory", "value": memory * 1024 * 1024, "kind": "bytes"},
             {"label": "Up", "value": now_ms() - up * 1000, "kind": "time"}
         ]});
     }
     let running = CONTAINERS.iter().filter(|(_, _, _, state, ..)| *state == "running").count();
     let memory: u64 = CONTAINERS.iter().map(|(.., memory, _)| memory * 1024 * 1024).sum();
-    json!({"stats": [
+    let mut stats = json!({"stats": [
         {"label": "Running", "value": running, "kind": "number", "tone": "green"},
         {"label": "Stopped", "value": CONTAINERS.len() - running, "kind": "number"},
         {"label": "Memory", "value": memory, "kind": "bytes"},
         {"label": "Read", "value": read, "kind": "number"}
-    ]})
+    ]});
+    // The running ones' CPU now, colored by its steps, with its trend (0.26).
+    if panels()
+        && let Some(all) = stats["stats"].as_array_mut()
+    {
+        let now = now_ms();
+        let cpu =
+            (0..running).map(|at| cpu_at(at, now)).sum::<f64>() / float(i64::try_from(running.max(1)).unwrap_or(1));
+        all.insert(0, json!({"label": "CPU", "value": cpu, "kind": "share", "rule": "load", "trend": true}));
+    }
+    stats
 }
 
 fn details(params: &Value) -> Result<Value, (i64, String)> {
@@ -285,6 +391,26 @@ fn stream_lines(out: &Mutex<std::io::Stdout>, open: &Mutex<Option<Open>>) {
         let n = stream.said;
         stream.said += 1;
         let (id, item) = (stream.id.clone(), stream.item.clone());
+        // With the volume: the last twenty minutes' lines first, more of them now and then.
+        if n == 0 && panels() {
+            drop(held);
+            let now = now_ms();
+            let lines: Vec<LogLine> = (0..400_i64)
+                .map(|k| {
+                    let back = (400 - k) * 3000;
+                    let mut line = log_line(u64::try_from(k).unwrap_or(0), "shop-api-1");
+                    line.time = now - back;
+                    if (back / 60_000) % 7 == 3 && k % 3 == 0 {
+                        (line.level, line.text) = (Some(Level::Error), "db: connection refused (postgres:5432)".into());
+                    }
+                    line
+                })
+                .collect();
+            if let Ok(line) = Notice::LogLines(LogLines { stream: id, lines }).line() {
+                send(out, &line);
+            }
+            continue;
+        }
         if item.as_deref() == Some("f0a1") && n >= 3 {
             *held = None;
             drop(held);
@@ -497,6 +623,7 @@ fn answer(
         "stats/get" => Ok(stats(params)),
         "row/get" => details(params),
         "series/list" => Ok(edge_series(series(params))),
+        "spans/list" => Ok(spans()),
         "log/open" => {
             let item = params.get("item").and_then(Value::as_str).map(str::to_owned);
             let id = format!("s{}", STREAMS.fetch_add(1, Ordering::Relaxed));

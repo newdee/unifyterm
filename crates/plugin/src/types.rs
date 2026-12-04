@@ -514,10 +514,67 @@ pub struct Stat {
     /// The value in one of the theme's colors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Color>,
+    /// The manifest's rule coloring the value, over `tone` (0.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The values read before drawn after it as a small line, kept by UnifyTerm (0.26).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trend: bool,
 }
 
 /// The most numbers drawn in the line over a view.
 pub const STATS_MOST: usize = 12;
+
+/// `spans/list` (0.26): a timeline's rows.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpansListParams {
+    pub view: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// What it is the timeline of (a table's row, through an action's `open`); none: the plugin's own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+/// `spans/list`'s answer.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpansList {
+    #[serde(default)]
+    pub rows: Vec<SpanRow>,
+}
+
+/// A row of a timeline: its segments of states, and the row it is under.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanRow {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub label: String,
+    /// None for a row under which others are: UnifyTerm draws theirs, the most pressing at each moment.
+    #[serde(default)]
+    pub segments: Vec<Segment>,
+}
+
+/// A stretch of time in one state; no end: it goes on now.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Segment {
+    pub start: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Millis>,
+    #[serde(default)]
+    pub state: String,
+}
+
+/// The most rows of a timeline drawn, and the most segments of a row.
+pub const SPAN_ROWS_MOST: usize = 2000;
+pub const SEGMENTS_MOST: usize = 500;
+/// The most numbers of a `trend` cell drawn: the last.
+pub const TREND_MOST: usize = 120;
 
 /// How a whole row is marked: faint (stopped, done), or its first cell in one of the theme's colors.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

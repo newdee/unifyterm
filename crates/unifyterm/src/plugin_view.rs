@@ -18,6 +18,7 @@ mod sources;
 mod stats;
 pub(crate) mod table;
 mod threads;
+mod timeline;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -48,10 +49,15 @@ use crate::{seen_through, solid};
 
 /// The longest the view waits for an answer before it says there is none: longer than the plugin
 /// is given, so that what the plugin's thread says of it (stuck, maybe done) is what is shown.
+/// No rules: a plugin's views before it says hello, or a plugin with none (0.26).
+static NO_RULES: std::collections::BTreeMap<String, unifyterm_plugin::manifest::Rule> =
+    std::collections::BTreeMap::new();
 const ANSWER_MOST: Duration = Duration::from_secs(30);
 const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runtime::ACTION_WAIT.as_secs() + 15);
 
 /// The share of a table's height its chart takes, and the least it takes (0.23).
+/// How high the log's volume is drawn (0.26).
+const VOLUME_HEIGHT: f32 = 48.;
 const CHART_SHARE: f32 = 1. / 3.;
 const CHART_LEAST: f32 = 140.;
 
@@ -200,6 +206,8 @@ pub(crate) struct PluginView {
     chart: chart::Chart,
     /// The line of numbers over the view (0.25).
     stats: stats::Stats,
+    /// The timeline, when the view shown is one (0.26).
+    timeline: timeline::Timeline,
     /// Each tree's view laid flat or as a tree with `t`, by its id: kept while the window is open.
     shapes: HashMap<String, table::Shape>,
     /// Which part of a table with a chart under it fills the view (`z`), if one does.
@@ -265,6 +273,7 @@ impl PluginView {
             log_list: Self::log_list(cx),
             chart: chart::Chart::default(),
             stats: stats::Stats::default(),
+            timeline: timeline::Timeline::default(),
             shapes: HashMap::new(),
             zoom: Zoom::Both,
             chart_scroll: ScrollHandle::new(),
@@ -405,6 +414,8 @@ impl PluginView {
             self.log_of(Some(item), cx);
         } else if self.is_chart() {
             self.chart_of(Some(item), cx);
+        } else if self.is_timeline() {
+            self.timeline_of(Some(item), cx);
         } else {
             self.read_list(cx);
             self.choose(item, cx);
@@ -476,6 +487,7 @@ impl PluginView {
                     .clone()
                     .map(|item| if self.log.title.is_empty() { item } else { self.log.title.clone() }),
                 ViewKind::Chart => self.chart.item.clone(),
+                ViewKind::Timeline => self.timeline.item.clone(),
                 ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Sources | ViewKind::Unknown => None,
             }
         };
@@ -610,6 +622,9 @@ impl PluginView {
         }
         if self.is_chart() {
             return self.read_series(cx);
+        }
+        if self.is_timeline() {
+            return self.read_spans(cx);
         }
         let Some(view) = self.current_view() else { return };
         let params = ItemsListParams {
@@ -784,6 +799,64 @@ impl PluginView {
         true
     }
 
+    /// Whether the view shown is a timeline (0.26).
+    fn is_timeline(&self) -> bool {
+        self.current_view().is_some_and(|view| view.kind == ViewKind::Timeline)
+    }
+
+    /// The rule whose states color the timeline shown; none: every state faint.
+    fn timeline_states(&self) -> Option<&unifyterm_plugin::manifest::Rule> {
+        let name = self.current_view()?.timeline_states()?;
+        self.manifest.as_ref()?.rules.get(name)
+    }
+
+    /// The timeline's rows shown now, as places among the rows read.
+    fn timeline_shown(&self) -> Vec<usize> {
+        self.timeline.shown(&self.query())
+    }
+
+    /// Asks for the timeline's rows: of its filter, and what it is of.
+    fn read_spans(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.current_view() else { return };
+        let params = unifyterm_plugin::types::SpansListParams {
+            view: view.id.clone(),
+            filter: view.filters.get(self.filter).cloned(),
+            item: self.timeline.item.clone(),
+        };
+        self.timeline.asked += 1;
+        self.timeline.asked_at = Some(std::time::Instant::now());
+        let asked = self.timeline.asked;
+        self.ask(Ask::Spans(params), cx, move |this, got, _| match got {
+            _ if asked != this.timeline.asked => {}
+            Ok(Answer::Spans(list)) => this.timeline.read(list),
+            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            Err(why) => this.note = Some((why, Tone::Wrong)),
+        });
+    }
+
+    /// The timeline of `item` shown (an action's `open`, the side column): read anew.
+    fn timeline_of(&mut self, item: Option<String>, cx: &mut Context<'_, Self>) {
+        self.timeline = self.timeline.other_rows(item);
+        self.read_spans(cx);
+    }
+
+    /// A key on the timeline: the cursor, folding, the cursor of time, Tab, or one of the plugin's
+    /// keys; whether it was one.
+    fn timeline_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        let Some(asked) = timeline::asked_of(key, self.timeline.time) else {
+            if key.name == "tab" {
+                self.nav.zone = Zone::Side;
+                return true;
+            }
+            return rows_hand_over(ViewKind::Timeline, key) && self.action_key(Zone::List, key, cx);
+        };
+        let shown = self.timeline_shown();
+        let now = unifyterm_history::now_ms();
+        let span = timeline::span_of(&self.timeline.drawn(self.timeline_states(), now), now);
+        self.timeline.take(asked, &shown, span);
+        true
+    }
+
     /// What is searched for now (nothing: "").
     fn query(&self) -> String {
         self.nav.searching.clone().unwrap_or_default()
@@ -829,6 +902,7 @@ impl PluginView {
         self.log = self.log.fresh();
         self.chart = self.chart.fresh();
         self.stats = self.stats.fresh();
+        self.timeline = self.timeline.fresh();
         self.zoom = Zoom::Both;
         self.log_rows.clear();
         self.log_list.reset(0);
@@ -839,6 +913,7 @@ impl PluginView {
     /// begins anew (no lines of the filter before), still of what it was of.
     fn set_filter(&mut self, at: usize, cx: &mut Context<'_, Self>) {
         self.filter = at;
+        self.stats.other_filter();
         if self.is_log() {
             self.close_log(cx);
             let item = self.log.item.clone();
@@ -853,6 +928,8 @@ impl PluginView {
                 self.table = self.table.other_rows();
             } else if self.is_chart() {
                 self.chart = self.chart.other_series(self.chart.item.clone());
+            } else if self.is_timeline() {
+                self.timeline = self.timeline.other_rows(self.timeline.item.clone());
             } else if self.is_agenda() {
                 self.agenda.events.clear();
             } else {
@@ -1172,6 +1249,8 @@ impl PluginView {
                     }
                 } else if self.is_chart() {
                     self.read_series(cx);
+                } else if self.is_timeline() {
+                    self.read_spans(cx);
                 }
             }
             (Seen::Yes, Seen::No) => self.close_log(cx),
@@ -1188,6 +1267,17 @@ impl PluginView {
                 }
                 if seen == Seen::Yes && self.stats.due(refresh, std::time::Instant::now()) {
                     self.read_stats(cx);
+                }
+                if seen == Seen::Yes && self.is_timeline() {
+                    if self.timeline.due(refresh, std::time::Instant::now()) {
+                        self.read_spans(cx);
+                    }
+                    // A segment going on grows each second.
+                    let second = unifyterm_history::now_ms() / 1000;
+                    if self.timeline.going_on() && second != self.timeline.second {
+                        self.timeline.second = second;
+                        cx.notify();
+                    }
                 }
             }
         }
@@ -1395,6 +1485,13 @@ impl PluginView {
     /// A key on the log: following, the cursor, a search's hits, what shows, Tab, or one of the
     /// plugin's keys; whether it was one.
     fn log_key(&mut self, key: &Key, cx: &mut Context<'_, Self>) -> bool {
+        // A log with its volume: H and L choose a bar, and go to its first line.
+        if let Some(by) = log::bar_of(key).filter(|_| self.current_view().is_some_and(View::log_volume)) {
+            let shown = self.log.shown(&self.query());
+            self.log.choose_bar(&shown, by);
+            self.sync_log();
+            return true;
+        }
         let Some(asked) = log::asked_of(key) else {
             if key.name == "tab" {
                 self.nav.zone = Zone::Side;
@@ -1447,6 +1544,9 @@ impl PluginView {
         }
         if self.is_log() {
             return self.log.item.clone();
+        }
+        if self.is_timeline() {
+            return self.timeline.current(&self.timeline_shown()).map(str::to_owned);
         }
         if let Some(spec) = self.chart_spec() {
             // The place at the cursor: a category's name, a moment in milliseconds, a number.
@@ -1685,7 +1785,8 @@ impl PluginView {
                 || (self.is_table() && !on_chart && self.table_key(&key, cx))
                 || (self.is_sources() && self.sources_key(&key, cx))
                 || (self.is_log() && self.log_key(&key, cx))
-                || (self.is_chart() && self.chart_key(&key, cx)))
+                || (self.is_chart() && self.chart_key(&key, cx))
+                || (self.is_timeline() && self.timeline_key(&key, cx)))
         {
             cx.stop_propagation();
             cx.notify();
@@ -1725,7 +1826,12 @@ impl PluginView {
         // A calendar, a table, a log and a chart have two zones: the views, and what the view shows.
         // A table with a chart under it has three: the chart is the third (none while the rows fill the view).
         let chart_zone = self.chart_below().is_some() && self.zoom != Zoom::Rows;
-        if (self.is_agenda() || self.is_table() || self.is_sources() || self.is_log() || self.is_chart())
+        if (self.is_agenda()
+            || self.is_table()
+            || self.is_sources()
+            || self.is_log()
+            || self.is_chart()
+            || self.is_timeline())
             && (self.nav.zone == Zone::Compose || (self.nav.zone == Zone::Conversation && !chart_zone))
         {
             self.nav.zone = Zone::List;
@@ -1750,6 +1856,8 @@ impl PluginView {
             Step::Searched if self.is_log() => self.sync_log(),
             // A chart's search picks among its series: nothing to read again.
             Step::Searched if self.is_chart() => {}
+            // A timeline's search picks among the rows read.
+            Step::Searched if self.is_timeline() => {}
             Step::Searched => self.read_list(cx),
             Step::Choose(id) => self.choose(id, cx),
             Step::Open(id) => {
@@ -1983,7 +2091,7 @@ impl PluginView {
         if action.on != Scope::View && self.chosen_now().is_none() {
             let why = if self.is_agenda() {
                 "no event chosen: j or k chooses one"
-            } else if self.is_table() {
+            } else if self.is_table() || self.is_timeline() {
                 "no row chosen: j or k chooses one"
             } else if self.is_sources() {
                 "no entry chosen: j or k chooses one"
@@ -2098,6 +2206,13 @@ impl PluginView {
                     match open {
                         Some((_, item)) => self.chart_of(Some(item), cx),
                         None => self.read_series(cx),
+                    }
+                    return;
+                }
+                if self.is_timeline() {
+                    match open {
+                        Some((_, item)) => self.timeline_of(Some(item), cx),
+                        None => self.read_spans(cx),
                     }
                     return;
                 }
@@ -2326,7 +2441,7 @@ const EVERYWHERE_HELP: [(&str, &str); 7] = [
 type HelpKeys = &'static [(&'static str, &'static str)];
 
 /// The keys of what a view of each kind shows, as `?` lists them where the plugin has one.
-const KIND_HELP: [(ViewKind, &str, HelpKeys); 5] = [
+const KIND_HELP: [(ViewKind, &str, HelpKeys); 6] = [
     (
         ViewKind::Agenda,
         "[2] Calendar",
@@ -2389,6 +2504,17 @@ const KIND_HELP: [(ViewKind, &str, HelpKeys); 5] = [
             ("/", "the series by name"),
         ],
     ),
+    (
+        ViewKind::Timeline,
+        "[2] Timeline",
+        &[
+            ("j k, g G", "row, first, last"),
+            ("o, O", "fold or open the row, every row"),
+            ("h l, H L", "the cursor of time: a step, ten"),
+            ("Esc", "no cursor of time"),
+            ("/", "the rows by name"),
+        ],
+    ),
 ];
 
 /// The keys of the views, a row of pills.
@@ -2431,6 +2557,7 @@ fn rows_hand_over(kind: ViewKind, key: &Key) -> bool {
         ViewKind::Chart => chart::asked_of(key).is_some(),
         ViewKind::Agenda => agenda::move_of(key).is_some() || key.typed == Some('/'),
         ViewKind::Sources => sources::asked_of(key).is_some(),
+        ViewKind::Timeline => timeline::asked_of(key, None).is_some(),
         ViewKind::Inbox | ViewKind::Unknown => return false,
     };
     !own && key.name != "tab" && !host_takes(key)
@@ -2737,6 +2864,7 @@ impl PluginView {
             focused: self.nav.zone == Zone::List,
             marked: &self.table.marked,
             note,
+            rules: self.manifest.as_ref().map_or(&NO_RULES, |manifest| &manifest.rules),
         };
         let entity = cx.entity().downgrade();
         let click = move |place: usize| -> agenda::Click {
@@ -2844,6 +2972,42 @@ impl PluginView {
     /// A chart's body: the side with the series under the views (each its color, its value at the
     /// cursor, shown or hidden), then the chart: its head (the range, following or looking back),
     /// the drawing or the values, and a line of counts.
+    fn timeline_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let side = self.side_column(cx);
+        let query = self.query();
+        let shown = self.timeline_shown();
+        let outline = self.timeline.outline(&shown, &query);
+        let now = unifyterm_history::now_ms();
+        let states = self.timeline_states();
+        let drawn = self.timeline.drawn(states, now);
+        let span = timeline::span_of(&drawn, now);
+        let title = self.current_view().map(|view| view.title.clone()).unwrap_or_default();
+        let note = self
+            .note
+            .as_ref()
+            .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
+        let look = timeline::Look {
+            timeline: &self.timeline,
+            shown: &shown,
+            outline: &outline,
+            drawn: &drawn,
+            span,
+            states,
+            now,
+            title: &title,
+            note,
+            focused: self.nav.zone == Zone::List,
+            font: &self.settings.config.font.family,
+        };
+        div().flex_1().min_w_0().min_h_0().flex().child(side).child(timeline::timeline(
+            theme,
+            &look,
+            &self.table_scroll,
+        ))
+    }
+
     fn chart_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let Some(spec) = self.chart_spec().cloned() else { return div().flex_1() };
         let side = self.chart_side(self.side_column(cx), &spec, cx);
@@ -2916,7 +3080,9 @@ impl PluginView {
             .child(div().flex_1())
             .children(live)
             .children(ranges);
-        let drawing = chart::Drawing { spec: &spec, chart: &self.chart, shown: &shown, places: &places, span, bounds };
+        let rule = spec.y.rule.as_ref().and_then(|name| self.manifest.as_ref()?.rules.get(name));
+        let drawing =
+            chart::Drawing { spec: &spec, chart: &self.chart, shown: &shown, places: &places, span, bounds, rule };
         let middle = if self.chart.series.is_empty() {
             div().flex_1().p_4().text_size(px(12.5)).text_color(colors.muted).child("No series yet.").into_any_element()
         } else if self.chart.look == chart::Look::Table {
@@ -3063,9 +3229,63 @@ impl PluginView {
             .border_1()
             .border_color(self.zone_edge(Zone::List))
             .child(head)
+            .children(self.current_view().is_some_and(View::log_volume).then(|| self.log_volume()))
             .child(lines)
             .child(foot);
         div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(stream)
+    }
+
+    /// The log's volume: a bar for each stretch of time, errors and warnings in their colors; the
+    /// bar chosen lit, and what it holds.
+    fn log_volume(&self) -> gpui::Div {
+        let colors = self.colors();
+        let shown = self.log.shown(&self.query());
+        let volume = log::volume_of(&self.log, &shown);
+        let chosen = self.log.bar.and_then(|moment| volume.place_of(moment));
+        let most = volume.bars.iter().map(log::Bar::total).max().unwrap_or(0).max(1);
+        let height = |count: usize| -> f32 {
+            let part = u16::try_from(count * 100 / most).map_or(1., |part| f32::from(part) / 100.);
+            part * VOLUME_HEIGHT
+        };
+        let bars = volume.bars.iter().enumerate().map(|(place, bar)| {
+            let lit = chosen == Some(place);
+            let piece = |count: usize, color: Hsla| {
+                (count > 0)
+                    .then(|| div().flex_none().h(px(height(count))).bg(color.opacity(if lit { 1. } else { 0.7 })))
+            };
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .when(lit, |bar| bar.bg(colors.well))
+                .children(piece(bar.errors, colors.wrong))
+                .children(piece(bar.warnings, colors.waiting))
+                .children(piece(bar.rest, colors.muted))
+        });
+        let words = match chosen.and_then(|place| volume.bars.get(place)) {
+            Some(bar) => format!(
+                "{} · {} lines · {} errors · {} warnings · G follows",
+                chart::x_text(unifyterm_plugin::manifest::XKind::Time, chart::from_millis(bar.start), &[], 1000.),
+                bar.total(),
+                bar.errors,
+                bar.warnings
+            ),
+            None if volume.bars.is_empty() => "no lines with a time".to_owned(),
+            None => format!("a bar each {} · H L choose one", log::length_words(volume.length)),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py(px(6.))
+            .border_b_1()
+            .border_color(colors.rule)
+            .child(div().flex().items_end().gap(px(1.)).h(px(VOLUME_HEIGHT)).children(bars))
+            .child(div().truncate().text_size(px(11.5)).text_color(colors.muted).child(SharedString::from(words)))
     }
 
     /// The line `at` of the log's list: its time, its source, its level, its words in their colors
@@ -3483,6 +3703,15 @@ impl PluginView {
             .child(field)
             .children(send.map(|send| div().flex().justify_end().child(send)))
     }
+
+    /// On a log's lines with its volume, its keys among the first hints.
+    fn volume_hint(&self, hints: &mut Vec<(SharedString, SharedString)>) {
+        let on_lines = self.nav.overlay.is_none() && self.nav.mode == Mode::Normal && self.nav.zone == Zone::List;
+        if on_lines && self.filling.is_none() && self.is_log() && self.current_view().is_some_and(View::log_volume) {
+            hints.insert(2.min(hints.len()), ("H/L".into(), "bars".into()));
+        }
+    }
+
     /// The keys there are where the keys are now: the inbox's and the plugin's actions.
     fn hints(&self) -> Vec<(SharedString, SharedString)> {
         let editing = self.filling.as_ref().map(|filling| filling.editing);
@@ -3554,6 +3783,9 @@ impl PluginView {
                 ("t", "table"),
                 ("/", "series by name"),
             ],
+            (None, Mode::Normal, Zone::List) if self.is_timeline() => {
+                &[("j/k", "row"), ("o O", "fold"), ("h/l H/L Esc", "time"), ("/", "rows by name")]
+            }
             (None, Mode::Normal, Zone::List) if self.is_log() => &[
                 ("Space", "stop or follow"),
                 ("G", "newest"),
@@ -3570,6 +3802,7 @@ impl PluginView {
         };
         let mut hints: Vec<(SharedString, SharedString)> =
             fixed.iter().map(|(key, what)| (SharedString::from(*key), SharedString::from(*what))).collect();
+        self.volume_hint(&mut hints);
         if self.nav.overlay.is_none() && self.nav.mode == Mode::Normal && self.filling.is_none() {
             for action in self.actions_in(self.nav.zone) {
                 if let Some(key) = &action.key {
@@ -3601,6 +3834,12 @@ impl PluginView {
             if self.views().iter().any(|view| view.kind == kind) || (below && kind == ViewKind::Chart) {
                 groups.push(group(title, keys));
             }
+        }
+        if self.views().iter().any(View::log_volume) {
+            groups.push(group(
+                "[2] A log with its volume",
+                &[("H, L", "the bar before, after: its first line (stopping)"), ("G", "following again, no bar")],
+            ));
         }
         if self.views().iter().any(View::tree) {
             groups.push(group(
@@ -3700,6 +3939,7 @@ impl PluginView {
                     Zone::List if self.is_table() => "Table",
                     Zone::List if self.is_log() => "Log",
                     Zone::List if self.is_chart() => "Chart",
+                    Zone::List if self.is_timeline() => "Timeline",
                     Zone::List => "List",
                     Zone::Conversation if self.chart_below().is_some() => "Chart",
                     Zone::Conversation => "Conversation",
@@ -3767,7 +4007,7 @@ impl gpui::EntityInputHandler for PluginView {
             self.nav.searching.get_or_insert_default().push_str(text);
             if self.is_log() {
                 self.sync_log();
-            } else if !self.is_chart() {
+            } else if !self.is_chart() && !self.is_timeline() {
                 self.read_list(cx);
             }
         } else if self.nav.mode == Mode::Insert
@@ -3833,6 +4073,8 @@ impl Render for PluginView {
             self.log_body(cx)
         } else if self.is_chart() {
             self.chart_body(cx)
+        } else if self.is_timeline() {
+            self.timeline_body(cx)
         } else {
             div().flex_1().min_w_0().min_h_0().flex().child(self.list(cx)).child(self.conversation(cx))
         };
@@ -3862,7 +4104,13 @@ impl Render for PluginView {
             })
             .text_color(colors.ink)
             .on_key_down(cx.listener(Self::key_down))
-            .children(stats::line(theme, self.stats_shown(), unifyterm_history::now_ms()))
+            .children(stats::line(
+                theme,
+                self.stats_shown(),
+                unifyterm_history::now_ms(),
+                self.manifest.as_ref().map_or(&NO_RULES, |manifest| &manifest.rules),
+                &self.stats.trends,
+            ))
             .child(body)
             .child(self.foot_line(cx))
             .children(filling)
@@ -4180,6 +4428,11 @@ mod tests {
         }))
         .expect("a view");
         assert!(with_chart.chart_below().is_some());
+        let with_volume: View = serde_json::from_value(serde_json::json!({
+            "id": "out", "title": "Out", "kind": "log", "components": [{"type": "log", "volume": true}]
+        }))
+        .expect("a view");
+        assert!(with_volume.log_volume());
         let tree = |components: serde_json::Value| -> View {
             let view: View = serde_json::from_value(serde_json::json!({
                 "id": "procs", "title": "Processes", "kind": "table", "columns": [{"id": "a", "title": "A"}],
@@ -4211,6 +4464,7 @@ mod tests {
                 (ViewKind::Table, Part::Rows, !rows_hand_over(ViewKind::Table, &key)),
                 (ViewKind::Log, Part::Rows, !rows_hand_over(ViewKind::Log, &key)),
                 (ViewKind::Chart, Part::Rows, !rows_hand_over(ViewKind::Chart, &key)),
+                (ViewKind::Timeline, Part::Rows, !rows_hand_over(ViewKind::Timeline, &key)),
                 (ViewKind::Agenda, Part::Rows, !rows_hand_over(ViewKind::Agenda, &key)),
                 (ViewKind::Inbox, Part::Rows, !handed_over(Zone::List, &key)),
                 (ViewKind::Inbox, Part::Conversation, !handed_over(Zone::Conversation, &key)),
@@ -4224,7 +4478,11 @@ mod tests {
                 let listed = unifyterm_plugin::keys::taken_at(kind, part).iter().any(|taken| taken.key == c);
                 assert_eq!(listed, takes, "{c:?} in a {kind:?} view, in {}", part.words());
             }
-            // A table with a chart under it: the rows and the chart as a table's and a chart's, with z.
+            // A log with its volume: its lines' keys, and H L.
+            let listed =
+                unifyterm_plugin::keys::taken_at_of(&with_volume, Part::Rows).iter().any(|taken| taken.key == c);
+            let takes = log::bar_of(&key).is_some() || !rows_hand_over(ViewKind::Log, &key);
+            assert_eq!(listed, takes, "{c:?} in a log with its volume, on the lines"); // A table with a chart under it: the rows and the chart as a table's and a chart's, with z.
             for (part, takes) in [
                 (Part::Rows, !below_hand_over(ViewKind::Table, &key)),
                 (Part::Chart, !below_hand_over(ViewKind::Chart, &key)),

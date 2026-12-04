@@ -3,8 +3,12 @@
 //! two views of one id) is not used; a single action or view that breaks one is left out, and
 //! the plugin is told why in UnifyTerm's log and `ut plugin check`.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+
+use crate::types::RowTone;
 
 /// The longest a plugin's name may be: it names a settings table and a part of the secrets.
 const NAME_MOST: usize = 32;
@@ -37,6 +41,60 @@ pub struct Manifest {
     pub actions: Vec<Action>,
     #[serde(default)]
     pub tools: Vec<Tool>,
+    /// Rules of colors by name (0.26): a table's columns, a chart's y, the line of numbers and a
+    /// timeline name one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, Rule>,
+}
+
+/// A rule of colors (0.26): a value's color by the step it reaches, or a state's by its word.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    /// Below the first step; none: the plain ink.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<RowTone>,
+    /// From each step's `from` up, its color: kept in the order of `from`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    /// Words of a state and their colors, from the least pressing to the most (a timeline's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<StateColor>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub from: f64,
+    pub color: RowTone,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StateColor {
+    pub state: String,
+    pub color: RowTone,
+}
+
+impl Rule {
+    /// The color of `value`: the highest step it reaches, else the base; none: the plain ink.
+    #[must_use]
+    pub fn of_value(&self, value: f64) -> Option<RowTone> {
+        self.steps.iter().rev().find(|step| value >= step.from).map(|step| step.color).or(self.base)
+    }
+
+    /// The color of a state's word; none for a word not named.
+    #[must_use]
+    pub fn of_state(&self, state: &str) -> Option<RowTone> {
+        self.states.iter().find(|named| named.state == state).map(|named| named.color)
+    }
+
+    /// How pressing a state is: its place among the states (the last the most); a word not named
+    /// is the least.
+    #[must_use]
+    pub fn weight(&self, state: &str) -> usize {
+        self.states.iter().position(|named| named.state == state).map_or(0, |at| at + 1)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -150,6 +208,21 @@ impl View {
         self.tree() && self.components.contains(&Component::Table { tree: Tree::Flat })
     }
 
+    /// Whether its log has the volume of its lines over it (0.26).
+    #[must_use]
+    pub fn log_volume(&self) -> bool {
+        self.kind == ViewKind::Log && self.components.contains(&Component::Log { volume: true })
+    }
+
+    /// The rule whose states color its timeline, when it is one that names one (0.26).
+    #[must_use]
+    pub fn timeline_states(&self) -> Option<&str> {
+        self.components.iter().find_map(|component| match component {
+            Component::Timeline { states } => states.as_deref(),
+            _ => None,
+        })
+    }
+
     /// What the line of numbers over it is of, when it has one (0.25).
     #[must_use]
     pub fn stats(&self) -> Option<Follows> {
@@ -215,7 +288,17 @@ pub enum Component {
         follows: Follows,
     },
     /// Lines that keep coming (`log/open`; 0.23).
-    Log,
+    Log {
+        /// Over the lines, how many came in each stretch of time, by level (0.26).
+        #[serde(default)]
+        volume: bool,
+    },
+    /// Rows of segments of states over time (`spans/list`; 0.26).
+    Timeline {
+        /// The rule whose states color the segments.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        states: Option<String>,
+    },
     /// The events of a day or a week (`events/list`; 0.23).
     Calendar,
     #[serde(other)]
@@ -360,6 +443,9 @@ pub struct YAxis {
     pub min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+    /// The rule drawn as lines and bands across the chart (0.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 /// What a chart's y is, and so how its values are written.
@@ -410,6 +496,9 @@ pub struct Column {
     /// It takes the width left over (none says so: the first does).
     #[serde(default)]
     pub grow: bool,
+    /// The rule coloring a number, a share, a size or a trend (0.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 /// What a column's cells are, and so how they are shown and sorted.
@@ -429,6 +518,8 @@ pub enum ColumnKind {
     Share,
     /// A tag: a word, or a word in one of the theme's colors.
     Tag,
+    /// Numbers drawn as a small line in the cell, sorted by the last (0.26).
+    Trend,
     /// One this version does not know: shown as words.
     #[serde(other)]
     Unknown,
@@ -460,6 +551,8 @@ pub enum ViewKind {
     Log,
     /// Series drawn as lines, areas, bars or points.
     Chart,
+    /// Rows of segments of states over time (0.26).
+    Timeline,
     /// The person's own entries (0.21): a table to list, add, change and remove them.
     Sources,
     /// Not given (a view of components only), or a kind this version does not know.
@@ -659,15 +752,17 @@ impl Manifest {
                 ViewKind::Table => table_refusal(&view.columns),
                 ViewKind::Chart => chart_refusal(view.chart.as_ref()),
                 ViewKind::Sources => sources_refusal(view),
-                ViewKind::Inbox | ViewKind::Agenda | ViewKind::Log => None,
+                ViewKind::Inbox | ViewKind::Agenda | ViewKind::Log | ViewKind::Timeline => None,
             };
             if let Some(why) = &why {
                 said.push(format!("view {:?}: {why}", view.id));
             }
             why.is_none()
         });
+        mend_rules(&mut self.rules, &mut said);
         for view in &mut self.views {
             mend_view(view, &mut said);
+            mend_rule_names(view, &self.rules, &mut said);
         }
         let views: Vec<String> = self.views.iter().map(|view| view.id.clone()).collect();
         let mut kept: Vec<Action> = Vec::new();
@@ -806,8 +901,14 @@ fn mend_view(view: &mut View, said: &mut Vec<String>) {
         _ => {}
     }
     // The person's entries are changed in the whole view; the narrow column has no forms.
-    if view.kind == ViewKind::Sources && view.place == Place::Side {
-        said.push(format!("view {:?}: a sources view is not shown at the side", view.id));
+    // A timeline's rows of time need the width of the whole view (0.26).
+    let narrow_no = match view.kind {
+        ViewKind::Sources => Some("a sources view"),
+        ViewKind::Timeline => Some("a timeline"),
+        _ => None,
+    };
+    if let Some(what) = narrow_no.filter(|_| view.place == Place::Side) {
+        said.push(format!("view {:?}: {what} is not shown at the side", view.id));
         view.place = Place::Main;
     }
     let mut kept: Vec<String> = Vec::new();
@@ -824,6 +925,51 @@ fn mend_view(view: &mut View, said: &mut Vec<String>) {
         }
     }
     view.keys = kept;
+}
+
+/// The rules kept in order: steps not in the order of `from` are put in it, a state named twice
+/// keeps its first color; each said.
+fn mend_rules(rules: &mut BTreeMap<String, Rule>, said: &mut Vec<String>) {
+    for (name, rule) in rules {
+        if rule.steps.windows(2).any(|pair| pair[0].from > pair[1].from) {
+            said.push(format!("rule {name:?}: its steps are not in the order of from; put in it"));
+            rule.steps.sort_by(|a, b| a.from.total_cmp(&b.from));
+        }
+        let mut kept: Vec<StateColor> = Vec::new();
+        for named in std::mem::take(&mut rule.states) {
+            if kept.iter().any(|before| before.state == named.state) {
+                said.push(format!(
+                    "rule {name:?}: the state {:?} is named twice; its first color is used",
+                    named.state
+                ));
+            } else {
+                kept.push(named);
+            }
+        }
+        rule.states = kept;
+    }
+}
+
+/// A rule a view names that the manifest has not goes, said: a column's, its chart's y's, its timeline's.
+fn mend_rule_names(view: &mut View, rules: &BTreeMap<String, Rule>, said: &mut Vec<String>) {
+    let id = view.id.clone();
+    let mut check = |name: &mut Option<String>, what: &str| {
+        if let Some(missing) = name.take_if(|name| !rules.contains_key(name)) {
+            said.push(format!("view {id:?}: {what} names the rule {missing:?}, which the plugin does not have"));
+        }
+    };
+    for column in &mut view.columns {
+        let what = format!("its column {:?}", column.id);
+        check(&mut column.rule, &what);
+    }
+    if let Some(chart) = &mut view.chart {
+        check(&mut chart.y.rule, "its chart");
+    }
+    for component in &mut view.components {
+        if let Component::Timeline { states } = component {
+            check(states, "its timeline");
+        }
+    }
 }
 
 /// Why a chart cannot be drawn, if it cannot: it says what it draws, of a type this version draws.
@@ -896,7 +1042,7 @@ fn sources_refusal(view: &View) -> Option<String> {
 /// table has details); another is said and the view is drawn as its kind; the fields named as
 /// editable that its sources have not go, said.
 fn take_components(view: &mut View, said: &mut Vec<String>) {
-    use Component::{Calendar, Composer, Detail, List, Log, Table};
+    use Component::{Calendar, Composer, Detail, List, Log, Table, Timeline};
     if view.components.is_empty() {
         return;
     }
@@ -911,7 +1057,8 @@ fn take_components(view: &mut View, said: &mut Vec<String>) {
         [Table { .. }, Detail] | [Table { .. }, Detail, Component::Chart { .. }] => Some((ViewKind::Table, true)),
         [Component::Sources { .. }] => Some((ViewKind::Sources, false)),
         [Component::Chart { .. }] => Some((ViewKind::Chart, false)),
-        [Log] => Some((ViewKind::Log, false)),
+        [Log { .. }] => Some((ViewKind::Log, false)),
+        [Timeline { .. }] => Some((ViewKind::Timeline, false)),
         [Calendar] | [Calendar, Detail] => Some((ViewKind::Agenda, false)),
         _ => None,
     };
@@ -1585,5 +1732,125 @@ mod tests {
             assert_eq!(serde_json::to_value(Component::Table { tree }).expect("written"), written);
             assert_eq!(serde_json::from_value::<Component>(written).expect("read"), Component::Table { tree });
         }
+    }
+
+    #[test]
+    fn rules_color_by_step_or_state_and_what_names_a_rule_not_had_is_left_out() {
+        use crate::types::Color;
+        let columns = serde_json::json!([
+            {"id": "cpu", "title": "CPU", "kind": "share", "rule": "cpu"},
+            {"id": "load", "title": "Load", "kind": "trend", "rule": "cpu"},
+            {"id": "odd", "title": "Odd", "kind": "number", "rule": "nowhere"}
+        ]);
+        let chart = serde_json::json!({"type": "line", "x": {"kind": "time"}, "y": {"kind": "share", "rule": "gone"}});
+        let mut json = feishu();
+        json["rules"] = serde_json::json!({
+            "cpu": {"base": "green", "steps": [{"from": 0.85, "color": "red"}, {"from": 0.6, "color": "yellow"}]},
+            "ci": {"states": [{"state": "queued", "color": "faint"}, {"state": "success", "color": "green"},
+                              {"state": "failure", "color": "red"}, {"state": "queued", "color": "blue"}]},
+            "odd": {"steps": [{"from": 1, "color": "purple"}]}
+        });
+        json["views"] = serde_json::json!([
+            {"id": "procs", "title": "Processes", "columns": columns, "chart": chart,
+             "components": [{"type": "table"}, {"type": "chart"}]},
+            {"id": "runs", "title": "Runs", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+             "components": [{"type": "stats"}, {"type": "timeline", "states": "ci"}]},
+            {"id": "jobs", "title": "Jobs", "components": [{"type": "timeline", "states": "missing"}]},
+            {"id": "bare", "title": "Bare", "place": "side", "components": [{"type": "timeline"}]},
+            {"id": "out", "title": "Out", "components": [{"type": "log", "volume": true}]},
+            {"id": "plain", "title": "Plain", "components": [{"type": "log"}]},
+            {"id": "mixed", "title": "Mixed", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+             "components": [{"type": "table"}, {"type": "timeline"}]}
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        // Steps put in the order of from; the first color of a state named twice.
+        let cpu = &manifest.rules["cpu"];
+        let froms: Vec<f64> = cpu.steps.iter().map(|step| step.from).collect();
+        assert_eq!(froms, [0.6, 0.85]);
+        assert_eq!(cpu.of_value(0.1), Some(RowTone::Color(Color::Green)), "below every step: the base");
+        assert_eq!(cpu.of_value(0.6), Some(RowTone::Color(Color::Yellow)), "a step's from is its own");
+        assert_eq!(cpu.of_value(0.84), Some(RowTone::Color(Color::Yellow)));
+        assert_eq!(cpu.of_value(2.), Some(RowTone::Color(Color::Red)), "over the last: the last");
+        assert_eq!(cpu.of_value(f64::NAN), Some(RowTone::Color(Color::Green)), "no number: the base");
+        let odd = &manifest.rules["odd"];
+        assert_eq!(odd.of_value(0.), None, "no base: the plain ink");
+        assert_eq!(odd.of_value(1.), Some(RowTone::Color(Color::Unknown)), "a color not known: drawn as none");
+        let ci = &manifest.rules["ci"];
+        assert_eq!(ci.states.len(), 3);
+        assert_eq!(ci.of_state("queued"), Some(RowTone::Faint), "the first of a state named twice");
+        assert_eq!(ci.of_state("skipped"), None);
+        assert!(ci.weight("failure") > ci.weight("success") && ci.weight("success") > ci.weight("queued"));
+        assert_eq!(ci.weight("skipped"), 0, "a state not named is the least");
+        // What names a rule the manifest has not: the name goes.
+        let procs = &manifest.views[0];
+        let rules: Vec<Option<&str>> = procs.columns.iter().map(|column| column.rule.as_deref()).collect();
+        assert_eq!(rules, [Some("cpu"), Some("cpu"), None]);
+        assert_eq!(procs.columns[1].kind, ColumnKind::Trend);
+        assert_eq!(procs.chart.as_ref().and_then(|chart| chart.y.rule.as_deref()), None);
+        // Timelines: alone or after a line of numbers; with a table, not a layout.
+        let seen: Vec<(&str, ViewKind, Option<&str>, bool)> = manifest
+            .views
+            .iter()
+            .map(|view| (view.id.as_str(), view.kind, view.timeline_states(), view.log_volume()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("procs", ViewKind::Table, None, false),
+                ("runs", ViewKind::Timeline, Some("ci"), false),
+                ("jobs", ViewKind::Timeline, None, false),
+                ("bare", ViewKind::Timeline, None, false),
+                ("out", ViewKind::Log, None, true),
+                ("plain", ViewKind::Log, None, false),
+                ("mixed", ViewKind::Table, None, false),
+            ]
+        );
+        assert_eq!(manifest.views[1].stats(), Some(Follows::View));
+        assert_eq!(manifest.views[3].place, Place::Main, "a timeline is drawn in the whole view only");
+        for words in [
+            "rule \"cpu\": its steps are not in the order of from",
+            "rule \"ci\": the state \"queued\" is named twice",
+            "its column \"odd\" names the rule \"nowhere\"",
+            "its chart names the rule \"gone\"",
+            "its timeline names the rule \"missing\"",
+            "\"mixed\": its components are not a layout",
+            "view \"bare\": a timeline is not shown at the side",
+        ] {
+            assert!(said.iter().any(|line| line.contains(words)), "{words}: {said:?}");
+        }
+        assert_eq!(said.len(), 7, "{said:?}");
+        // Written back as read.
+        let written = serde_json::to_value(&manifest).expect("written");
+        assert_eq!(serde_json::from_value::<Manifest>(written).expect("read"), manifest);
+    }
+
+    #[test]
+    fn what_0_26_adds_is_read_by_0_25_as_what_it_knows() {
+        /// How 0.25 read a component and a column's kind.
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "type", rename_all = "lowercase")]
+        enum Before {
+            Log,
+            #[serde(other)]
+            Unknown,
+        }
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(rename_all = "lowercase")]
+        enum BeforeKind {
+            Share,
+            #[serde(other)]
+            Unknown,
+        }
+        let log: Before = serde_json::from_value(serde_json::json!({"type": "log", "volume": true})).expect("read");
+        assert_eq!(log, Before::Log, "a log with its volume is still a log there");
+        let timeline: Before = serde_json::from_value(serde_json::json!({"type": "timeline"})).expect("read");
+        assert_eq!(timeline, Before::Unknown, "a timeline is not known there: the view is drawn as its kind");
+        let trend: BeforeKind = serde_json::from_value(serde_json::json!("trend")).expect("read");
+        assert_eq!(trend, BeforeKind::Unknown, "a trend is shown as words there");
+        // And a manifest of 0.25 reads here as it was.
+        let mut json = feishu();
+        json["views"] = serde_json::json!([{"id": "out", "title": "Out", "components": [{"type": "log"}]}]);
+        let (manifest, said) = checked(json).expect("used");
+        assert!(manifest.rules.is_empty() && said.is_empty() && !manifest.views[0].log_volume());
     }
 }

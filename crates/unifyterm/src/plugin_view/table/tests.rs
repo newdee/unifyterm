@@ -7,7 +7,7 @@ use super::*;
 const NOW: i64 = 1_800_000_000_000;
 
 fn column(id: &str, kind: ColumnKind) -> Column {
-    Column { id: id.into(), title: id.into(), kind, grow: false }
+    Column { id: id.into(), title: id.into(), kind, grow: false, rule: None }
 }
 
 fn columns() -> Vec<Column> {
@@ -444,4 +444,52 @@ fn a_cycle_a_row_leads_into_is_cut_at_its_row_read_first_and_a_long_chain_is_who
     assert_eq!(shown, (0..5000).collect::<Vec<usize>>());
     let outline = chain.outline(&shown, "");
     assert_eq!((outline[0].depth, outline[31].depth, outline[4999].depth), (0, 31, DEPTH_MOST));
+}
+
+#[test]
+fn a_trend_is_its_numbers_shown_as_a_line_sorted_and_read_by_its_last_and_colored_by_its_rule() {
+    let many: Vec<f64> = (0..200).map(f64::from).collect();
+    let numbers = trend_of(&json!(many)).expect("numbers");
+    assert_eq!(numbers.len(), TREND_MOST, "the last kept");
+    assert_eq!(numbers.last(), Some(&199.));
+    assert_eq!(trend_of(&json!([1])), None, "one number is no line");
+    assert_eq!(trend_of(&json!([1, "x", 3])), None, "not all numbers");
+    assert_eq!(trend_of(&json!("1,2")), None);
+    assert_eq!(cell_text(ColumnKind::Trend, &json!([3, 9.5]), NOW), "9.5", "words: the last number");
+    assert_eq!(cell_text(ColumnKind::Trend, &json!(4), NOW), "");
+    assert_eq!(sort_key(ColumnKind::Trend, &json!([90, 2])), SortKey::Number(2.), "sorted by the last");
+    assert_eq!(sort_key(ColumnKind::Trend, &json!(null)), SortKey::Empty);
+    // A column's rule colors it by its number (a trend's last); no rule, a rule not had, or no
+    // number: none.
+    let theme = crate::theme::Theme::default();
+    let rule: unifyterm_plugin::manifest::Rule =
+        serde_json::from_value(json!({"steps": [{"from": 0.5, "color": "yellow"}, {"from": 0.8, "color": "red"}]}))
+            .expect("a rule");
+    let rules = BTreeMap::from([("load".to_owned(), rule)]);
+    let marked = BTreeSet::new();
+    let look = Look {
+        columns: &[],
+        shown: &[],
+        query: "",
+        now_ms: NOW,
+        width: 800.,
+        focused: false,
+        marked: &marked,
+        note: None,
+        outline: None,
+        rules: &rules,
+    };
+    let colored = |kind: ColumnKind, rule: Option<&str>, cell: serde_json::Value| {
+        let spec = Column { rule: rule.map(str::to_owned), ..column("cpu", kind) };
+        look.ruled(&theme, &spec, &cell)
+    };
+    let red = crate::accent_of(Some(Color::Red), &theme);
+    let yellow = crate::accent_of(Some(Color::Yellow), &theme);
+    assert_eq!(colored(ColumnKind::Share, Some("load"), json!(0.9)), red);
+    assert_eq!(colored(ColumnKind::Number, Some("load"), json!(0.6)), yellow);
+    assert_eq!(colored(ColumnKind::Trend, Some("load"), json!([0.9, 0.6])), yellow, "a trend by its last");
+    assert_eq!(colored(ColumnKind::Share, Some("load"), json!(0.1)), None, "below every step, no base: plain");
+    assert_eq!(colored(ColumnKind::Share, None, json!(0.9)), None);
+    assert_eq!(colored(ColumnKind::Share, Some("gone"), json!(0.9)), None);
+    assert_eq!(colored(ColumnKind::Share, Some("load"), json!("high")), None);
 }

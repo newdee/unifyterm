@@ -554,6 +554,21 @@ fn accent_of(color: Option<unifyterm_plugin::types::Color>, theme: &theme::Theme
     Some(solid(theme.ansi[index]))
 }
 
+/// A plugin's shade (0.26): faint is the muted ink, a color the theme's; none (or a color not
+/// known): the plain ink.
+fn shade_of(tone: Option<unifyterm_plugin::types::RowTone>, theme: &theme::Theme) -> Option<Hsla> {
+    use unifyterm_plugin::types::RowTone;
+    match tone? {
+        RowTone::Faint => Some(solid(theme.muted())),
+        RowTone::Color(color) => accent_of(Some(color), theme),
+    }
+}
+
+/// The color a plugin's rule gives `value` (0.26); none: the plain ink.
+fn ruled(rule: Option<&unifyterm_plugin::manifest::Rule>, value: f64, theme: &theme::Theme) -> Option<Hsla> {
+    shade_of(rule?.of_value(value), theme)
+}
+
 /// A button's tip: a line of text in a small panel.
 struct Tip {
     text: SharedString,

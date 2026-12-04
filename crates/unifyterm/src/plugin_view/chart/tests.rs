@@ -324,3 +324,50 @@ fn places_closer_than_their_words_are_written_finer() {
     assert_eq!(least_step(&[1., 1.5, 4.]), 0.5);
     assert!(least_step(&[3.]).is_infinite());
 }
+
+#[test]
+fn y_s_rule_draws_a_line_and_a_faint_band_at_each_step_within_y_and_dots_over_the_first() {
+    let theme = Theme::default();
+    let rule: unifyterm_plugin::manifest::Rule = serde_json::from_value(serde_json::json!({
+        "base": "green",
+        "steps": [{"from": 50, "color": "yellow"}, {"from": 80, "color": "red"}, {"from": 500, "color": "magenta"}]
+    }))
+    .expect("a rule");
+    let mut scene = Scene::default();
+    steps(&theme, &rule, (0., 100.), &mut scene);
+    let yellow = crate::accent_of(Some(unifyterm_plugin::types::Color::Yellow), &theme).expect("a color");
+    let red = crate::accent_of(Some(unifyterm_plugin::types::Color::Red), &theme).expect("a color");
+    assert_eq!(scene.levels, [(0.5, yellow.opacity(0.7)), (0.2, red.opacity(0.7))], "500 is over y: not drawn");
+    let edges: Vec<(f32, f32)> = scene.bands.iter().map(|(upper, lower, _)| (upper[0].1, lower[0].1)).collect();
+    assert_eq!(edges, [(0.2, 0.5), (0., 0.2)], "yellow to red, red to the top; the base none");
+    // A step under y's least: its band from the bottom, no line.
+    let mut low = Scene::default();
+    steps(&theme, &rule, (60., 100.), &mut low);
+    assert_eq!(low.levels.len(), 1, "only red's line");
+    assert_eq!(low.bands[0].1[0].1, 1., "yellow's band from the bottom");
+    // A line's points over the first step are dots in their step's color.
+    let spec: unifyterm_plugin::manifest::Chart = serde_json::from_value(serde_json::json!({
+        "type": "line", "x": {"kind": "number"}, "y": {"kind": "number", "rule": "load"}
+    }))
+    .expect("a chart");
+    let chart = chart_of(vec![series("cpu", &[[0., 10.], [1., 60.], [2., 90.]])]);
+    let places = vec![0., 1., 2.];
+    let drawing = Drawing {
+        spec: &spec,
+        chart: &chart,
+        shown: &[0],
+        places: &places,
+        span: (0., 2.),
+        bounds: (0., 100.),
+        rule: Some(&rule),
+    };
+    let dots: Vec<Hsla> = scene_of(&theme, &drawing).dots.iter().map(|(_, color, _)| *color).collect();
+    assert_eq!(dots, [yellow, red]);
+    let plain = Drawing { rule: None, ..drawing };
+    let bare = scene_of(&theme, &plain);
+    assert!(bare.dots.is_empty() && bare.levels.is_empty() && bare.bands.is_empty(), "no rule: as before");
+}
+
+fn scene_of(theme: &Theme, drawing: &Drawing<'_>) -> Scene {
+    scene(theme, drawing, None)
+}

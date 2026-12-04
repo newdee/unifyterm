@@ -1,0 +1,148 @@
+use unifyterm_plugin::manifest::{Rule, StateColor};
+use unifyterm_plugin::types::{RowTone, Segment};
+
+use super::*;
+
+const MIN: i64 = 60_000;
+
+fn row(id: &str, parent: Option<&str>, segments: &[(i64, Option<i64>, &str)]) -> SpanRow {
+    SpanRow {
+        id: id.into(),
+        parent: parent.map(str::to_owned),
+        label: id.into(),
+        segments: segments
+            .iter()
+            .map(|(start, end, state)| Segment { start: *start, end: *end, state: (*state).into() })
+            .collect(),
+    }
+}
+
+fn ci() -> Rule {
+    let named = |state: &str| StateColor { state: state.into(), color: RowTone::Faint };
+    Rule { states: vec![named("queued"), named("success"), named("running"), named("failure")], ..Rule::default() }
+}
+
+fn timeline(rows: Vec<SpanRow>) -> Timeline {
+    let mut timeline = Timeline::default();
+    timeline.read(SpansList { rows });
+    timeline
+}
+
+fn key(typed: char) -> Key {
+    Key { name: typed.to_string(), typed: Some(typed), ctrl: false, shift: typed.is_uppercase() }
+}
+
+fn drawn(start: i64, end: Option<i64>, state: &str) -> Drawn {
+    Drawn { start, end, state: state.into() }
+}
+
+#[test]
+fn a_parent_shows_the_most_pressing_state_under_it_at_each_moment() {
+    let now = 10 * MIN;
+    let shown = timeline(vec![
+        row("job", None, &[]),
+        row("a", Some("job"), &[(0, Some(2 * MIN), "success"), (2 * MIN, Some(4 * MIN), "failure")]),
+        row("b", Some("job"), &[(MIN, Some(3 * MIN), "running"), (5 * MIN, None, "running")]),
+        row("own", None, &[(0, Some(MIN), "queued")]),
+        row("kid", Some("own"), &[(0, Some(9 * MIN), "failure")]),
+    ]);
+    let rule = ci();
+    let all = shown.drawn(Some(&rule), now);
+    assert_eq!(
+        all[0],
+        [
+            drawn(0, Some(MIN), "success"),
+            drawn(MIN, Some(2 * MIN), "running"),
+            drawn(2 * MIN, Some(4 * MIN), "failure"),
+            drawn(5 * MIN, None, "running"),
+        ],
+        "a gap where none is under it; going on now as the row under it does"
+    );
+    assert_eq!(all[3], [drawn(0, Some(MIN), "queued")], "a parent's own segments are its");
+    // With no rule, every state weighs the same: the first found at each moment.
+    let plain = shown.drawn(None, now);
+    assert_eq!(plain[0].first(), Some(&drawn(0, Some(2 * MIN), "success")));
+    assert_eq!(state_at(&all[0], 90_000, now), Some("running"));
+    assert_eq!(state_at(&all[0], 4 * MIN + 1, now), None, "between segments");
+    assert_eq!(state_at(&all[0], 9 * MIN, now), Some("running"), "a segment going on reaches now");
+    assert_eq!(span_of(&all, now), (0, now));
+    assert_eq!(span_of(&[], now), (now - 3_600_000, now), "nothing: the hour before now");
+    assert_eq!(span_of(&[vec![drawn(5, Some(5), "x")]], now), (5, 1005), "never shorter than a second");
+}
+
+#[test]
+fn rows_are_a_tree_folded_searched_and_cut_where_they_go_round() {
+    let mut shown = timeline(vec![
+        row("build", None, &[]),
+        row("checkout", Some("build"), &[(0, Some(MIN), "success")]),
+        row("test", Some("build"), &[(MIN, None, "running")]),
+        row("deploy", None, &[(0, Some(MIN), "queued")]),
+        row("x", Some("y"), &[]),
+        row("y", Some("x"), &[]),
+    ]);
+    let labels = |timeline: &Timeline, query: &str| -> Vec<String> {
+        timeline.shown(query).iter().map(|at| timeline.rows[*at].id.clone()).collect()
+    };
+    assert_eq!(labels(&shown, ""), ["build", "checkout", "test", "deploy", "x", "y"], "a cycle cut at x");
+    assert_eq!(labels(&shown, "TEST"), ["build", "test"], "found with the rows above it");
+    let span = (0, MIN);
+    // On a leaf, o folds its parent and the cursor goes to it.
+    let rows = shown.shown("");
+    shown.take(Asked::By(2), &rows, span);
+    assert_eq!(shown.current(&rows), Some("test"));
+    shown.take(Asked::Fold, &rows, span);
+    let rows = shown.shown("");
+    assert_eq!(labels(&shown, ""), ["build", "deploy", "x", "y"]);
+    assert_eq!(shown.current(&rows), Some("build"));
+    let outline = shown.outline(&rows, "");
+    assert_eq!(outline[0].fold, Fold::Folded(2));
+    assert_eq!(labels(&shown, "check"), ["build", "checkout"], "a search opens what is folded");
+    shown.take(Asked::Fold, &rows, span);
+    assert_eq!(labels(&shown, "").len(), 6, "opened again");
+    // O folds every row with rows under it, then opens them all.
+    let rows = shown.shown("");
+    shown.take(Asked::Last, &rows, span);
+    shown.take(Asked::FoldAll, &rows, span);
+    assert_eq!(labels(&shown, ""), ["build", "deploy", "x"]);
+    assert_eq!(shown.current(&shown.shown("")), Some("x"), "the cursor at the top of its tree");
+    let rows = shown.shown("");
+    shown.take(Asked::FoldAll, &rows, span);
+    assert_eq!(labels(&shown, "").len(), 6);
+}
+
+#[test]
+fn the_cursor_of_time_shows_at_the_newest_moment_and_moves_by_steps_within_the_axis() {
+    let mut shown = timeline(vec![row("a", None, &[(0, Some(60 * MIN), "up")])]);
+    let rows = shown.shown("");
+    let span = (0, 60 * MIN);
+    assert_eq!(asked_of(&key('l'), None), Some(Asked::Time(1)));
+    assert_eq!(asked_of(&key('H'), None), Some(Asked::Time(-10)));
+    let escape = Key { name: "escape".into(), typed: None, ctrl: false, shift: false };
+    assert_eq!(asked_of(&escape, None), None, "no cursor of time: Esc is UnifyTerm's");
+    assert_eq!(asked_of(&escape, Some(0)), Some(Asked::TimeOff));
+    shown.take(Asked::Time(-1), &rows, span);
+    assert_eq!(shown.time, Some(60 * MIN), "shown first at the newest moment, not moved");
+    shown.take(Asked::Time(-1), &rows, span);
+    assert_eq!(shown.time, Some(59 * MIN), "a step is a sixtieth of the axis");
+    shown.take(Asked::Time(-100), &rows, span);
+    assert_eq!(shown.time, Some(0), "kept within the axis");
+    shown.take(Asked::TimeOff, &rows, span);
+    assert_eq!(shown.time, None);
+}
+
+#[test]
+fn what_comes_is_kept_within_the_most_and_in_order() {
+    let many: Vec<(i64, Option<i64>, &str)> = (0..600).map(|at| (600 - at, Some(601 - at), "up")).collect();
+    let mut rows: Vec<SpanRow> = (0..2100).map(|at| row(&at.to_string(), None, &[])).collect();
+    rows[0] = row("busy", None, &many);
+    rows[1] = row("odd", None, &[(5 * MIN, Some(MIN), "up")]);
+    let shown = timeline(rows);
+    assert_eq!(shown.rows.len(), SPAN_ROWS_MOST);
+    assert_eq!(shown.rows[0].segments.len(), SEGMENTS_MOST);
+    assert!(shown.rows[0].segments.windows(2).all(|pair| pair[0].start <= pair[1].start), "in the order of start");
+    assert_eq!(shown.rows[1].segments[0].end, Some(5 * MIN), "an end before its start: where it starts");
+    assert_eq!(took(0, 48_000), "48s");
+    assert_eq!(took(0, 188_000), "3m 08s");
+    assert_eq!(took(0, 7_500_000), "2h 05m");
+    assert_eq!(took(10, 0), "0s");
+}

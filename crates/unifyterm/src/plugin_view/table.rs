@@ -4,13 +4,13 @@
 //! is shown and sorted, and which columns fit are here, apart from the window, and tested.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use gpui::{FontWeight, Hsla, ScrollHandle, SharedString, div, prelude::*, px};
 use serde_json::Value;
-use unifyterm_plugin::manifest::{Column, ColumnKind};
-use unifyterm_plugin::types::{Color, RowDetails, RowTone, RowsList, Tag};
+use unifyterm_plugin::manifest::{Column, ColumnKind, Rule};
+use unifyterm_plugin::types::{Color, RowDetails, RowTone, RowsList, TREND_MOST, Tag};
 
 use super::agenda::Click;
 use crate::inbox::keys::Key;
@@ -27,6 +27,9 @@ const CELL_PADDING: f32 = 20.;
 const GROW_LEAST: f32 = 160.;
 /// A share's bar.
 const BAR_WIDTH: f32 = 56.;
+/// A trend cell's small line (0.26): its width and height.
+const TREND_WIDTH: f32 = 84.;
+const TREND_HEIGHT: f32 = 16.;
 
 /// A move the keys ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +126,7 @@ pub(crate) enum Shape {
 /// The deepest a row is set in; deeper ones are set in as far.
 pub(crate) const DEPTH_MOST: usize = 32;
 /// How far a row is set in for each row above it.
-const DEPTH_INDENT: f32 = 14.;
+pub(crate) const DEPTH_INDENT: f32 = 14.;
 
 /// The rows read as a tree, as places among them: each row's parent, its children and the roots,
 /// in the plugin's order. A row whose parent is not among the rows is a root (no row is lost); a
@@ -138,14 +141,21 @@ pub(crate) struct Forest {
 }
 
 pub(crate) fn forest(rows: &[unifyterm_plugin::types::Row]) -> Forest {
+    let links: Vec<(&str, Option<&str>)> = rows.iter().map(|row| (row.id.as_str(), row.parent.as_deref())).collect();
+    forest_of(&links)
+}
+
+/// The rows read as a tree from each row's id and its parent's (a table's, a timeline's).
+pub(crate) fn forest_of(links: &[(&str, Option<&str>)]) -> Forest {
+    let rows = links;
     let mut place: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (at, row) in rows.iter().enumerate() {
-        place.entry(row.id.as_str()).or_insert(at);
+    for (at, (id, _)) in rows.iter().enumerate() {
+        place.entry(id).or_insert(at);
     }
     let mut parent: Vec<Option<usize>> = rows
         .iter()
         .enumerate()
-        .map(|(at, row)| row.parent.as_deref().and_then(|id| place.get(id).copied()).filter(|above| *above != at))
+        .map(|(at, (_, above))| above.and_then(|id| place.get(id).copied()).filter(|above| *above != at))
         .collect();
     // Each cycle cut at its row read first; every row walked up once (a chain of 5000 rows is
     // drawn each frame).
@@ -197,7 +207,7 @@ enum Walk {
 
 impl Forest {
     /// How many rows are above the row `at`.
-    fn depth(&self, at: usize) -> usize {
+    pub(crate) fn depth(&self, at: usize) -> usize {
         self.depths[at]
     }
 
@@ -207,7 +217,7 @@ impl Forest {
     }
 
     /// How many rows are under the row `at`, at any depth.
-    fn under(&self, at: usize) -> usize {
+    pub(crate) fn under(&self, at: usize) -> usize {
         let mut count = 0;
         let mut left: Vec<usize> = self.children[at].clone();
         while let Some(next) = left.pop() {
@@ -595,7 +605,7 @@ impl Ord for SortKey {
 }
 
 /// A cell's number: a number, or words that are one.
-fn number_of(cell: &Value) -> Option<f64> {
+pub(crate) fn number_of(cell: &Value) -> Option<f64> {
     match cell {
         Value::Number(number) => number.as_f64(),
         Value::String(text) => text.trim().parse().ok(),
@@ -618,6 +628,22 @@ fn share_part(share: f64) -> f32 {
     share.clamp(0., 1.) as f32
 }
 
+/// A trend cell (0.26): its numbers, the last [`TREND_MOST`]; none for what is not numbers, or
+/// fewer than two.
+pub(crate) fn trend_of(cell: &Value) -> Option<Vec<f64>> {
+    let Value::Array(all) = cell else { return None };
+    let numbers: Option<Vec<f64>> = all.iter().skip(all.len().saturating_sub(TREND_MOST)).map(Value::as_f64).collect();
+    numbers.filter(|numbers| numbers.len() >= 2 && numbers.iter().all(|number| number.is_finite()))
+}
+
+/// The number a cell's color is ruled by: a trend's last, else the cell as a number.
+fn ruled_number(kind: ColumnKind, cell: &Value) -> Option<f64> {
+    match kind {
+        ColumnKind::Trend => trend_of(cell).and_then(|numbers| numbers.last().copied()),
+        _ => number_of(cell),
+    }
+}
+
 /// A tag cell: a word, or `{text, color}`.
 pub(crate) fn tag_of(cell: &Value) -> Option<Tag> {
     match cell {
@@ -633,6 +659,7 @@ pub(crate) fn sort_key(kind: ColumnKind, cell: &Value) -> SortKey {
             number_of(cell).map_or(SortKey::Empty, SortKey::Number)
         }
         ColumnKind::Tag => tag_of(cell).map_or(SortKey::Empty, |tag| SortKey::Text(tag.text.to_lowercase())),
+        ColumnKind::Trend => ruled_number(kind, cell).map_or(SortKey::Empty, SortKey::Number),
         ColumnKind::Text | ColumnKind::Unknown => match cell {
             Value::String(text) if !text.is_empty() => SortKey::Text(text.to_lowercase()),
             Value::Number(number) => number.as_f64().map_or(SortKey::Empty, SortKey::Number),
@@ -684,6 +711,7 @@ pub(crate) fn cell_text(kind: ColumnKind, cell: &Value, now_ms: i64) -> String {
             number_of(cell).map(|share| format!("{:.0}%", share.clamp(0., 1.) * 100.)).unwrap_or_default()
         }
         ColumnKind::Tag => tag_of(cell).map(|tag| tag.text).unwrap_or_default(),
+        ColumnKind::Trend => ruled_number(kind, cell).map(number_text).unwrap_or_default(),
         ColumnKind::Text | ColumnKind::Unknown => match cell {
             Value::String(text) => text.clone(),
             Value::Number(number) => number.as_f64().map(number_text).unwrap_or_default(),
@@ -711,6 +739,7 @@ fn width_of(column: &Column, fit: Fit) -> f32 {
         ColumnKind::Bytes => 80.,
         ColumnKind::Share => BAR_WIDTH + 52.,
         ColumnKind::Tag => 110.,
+        ColumnKind::Trend => TREND_WIDTH + CELL_PADDING,
         ColumnKind::Text | ColumnKind::Unknown => 120.,
     };
     let width = title.max(content);
@@ -790,6 +819,16 @@ pub(crate) struct Look<'a> {
     pub(crate) note: Option<(String, Hsla)>,
     /// As a tree: how each row shown is drawn (by its place among `shown`).
     pub(crate) outline: Option<&'a [Outline]>,
+    /// The manifest's rules, which columns name (0.26).
+    pub(crate) rules: &'a BTreeMap<String, Rule>,
+}
+
+impl Look<'_> {
+    /// The color the rule of `column` gives `cell`; none: no rule, or no number.
+    fn ruled(&self, theme: &Theme, column: &Column, cell: &Value) -> Option<Hsla> {
+        let rule = column.rule.as_ref().and_then(|name| self.rules.get(name))?;
+        crate::ruled(Some(rule), ruled_number(column.kind, cell)?, theme)
+    }
 }
 
 /// A tag's color: the theme's of its name; none, the muted one.
@@ -889,22 +928,35 @@ fn cell(
             }
             None => shown,
         },
+        ColumnKind::Trend => match trend_of(value) {
+            Some(numbers) => {
+                let ink = look.ruled(theme, spec, value).unwrap_or(colors.ink);
+                shown.flex().items_center().child(super::chart::spark_line(&numbers, ink, TREND_WIDTH, TREND_HEIGHT))
+            }
+            None => shown,
+        },
         ColumnKind::Share => {
             let share = share_part(number_of(value).unwrap_or(0.));
-            let fill = if share > 0.8 {
+            let ruled = look.ruled(theme, spec, value);
+            let fill = ruled.unwrap_or(if share > 0.8 {
                 colors.wrong
             } else if share > 0.5 {
                 colors.waiting
             } else {
                 colors.fine
-            };
+            });
             let bar = div()
                 .w(px(BAR_WIDTH))
                 .h(px(6.))
                 .rounded(px(3.))
                 .bg(colors.well)
                 .child(div().h_full().w(px(BAR_WIDTH * share)).rounded(px(3.)).bg(fill));
-            shown.gap_2().items_center().child(bar).child(SharedString::from(cell_text(spec.kind, value, look.now_ms)))
+            let words = div().when_some(ruled, gpui::Styled::text_color);
+            shown.gap_2().items_center().child(bar).child(words.child(SharedString::from(cell_text(
+                spec.kind,
+                value,
+                look.now_ms,
+            ))))
         }
         _ => {
             let mut words = cell_text(spec.kind, value, look.now_ms);
@@ -915,6 +967,9 @@ fn cell(
             let ink = match row.tone {
                 _ if spec.kind == ColumnKind::Time => colors.muted,
                 Some(RowTone::Color(color)) if first => crate::accent_of(Some(color), theme).unwrap_or(colors.ink),
+                _ if matches!(spec.kind, ColumnKind::Number | ColumnKind::Bytes) => {
+                    look.ruled(theme, spec, value).unwrap_or(colors.ink)
+                }
                 _ => colors.ink,
             };
             shown.text_color(ink).child(SharedString::from(words))

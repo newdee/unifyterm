@@ -214,3 +214,23 @@ fn agents_read_a_tree_s_parents_and_its_numbers_of_the_view_or_of_the_row() {
     assert!(read.contains("containers (table):\nstats: not given: the numbers are not to be had\n- "), "{read}");
     assert!(read.contains("- a1f3 · Name: shop-api-1"), "{read}");
 }
+
+#[test]
+fn agents_read_a_timeline_s_rows_and_states_and_a_trend_as_its_last_number() {
+    let data = tempfile::tempdir().expect("a folder");
+    let mut tools = toolbox(data.path(), "containers", common::example("fake_containers", &["--panels"]));
+    let read = text_of(&tools.call("containers_read", &json!({"view": "history"})).expect("made"));
+    assert!(read.starts_with(unifyterm_plugin::made::NOTE), "{read}");
+    assert!(read.contains("history (timeline):\n"), "{read}");
+    assert!(read.contains("- project-shop · shop (compose) · (as the rows under it)"), "{read}");
+    assert!(read.contains("- a3d9 · shop-api-3 · parent: project-shop · "), "{read}");
+    assert!(read.contains("restarting "), "{read}");
+    assert!(read.contains("- f0a1 · migrate-0412 · ") && read.contains("exited since "), "{read}");
+    let table = text_of(&tools.call("containers_read", &json!({"view": "containers"})).expect("made"));
+    let api = table.lines().find(|line| line.contains("shop-api-1")).expect("its row");
+    let last = api.split(" · ").find_map(|cell| cell.strip_prefix("CPU, last minute: ")).expect("its trend");
+    assert!(last.parse::<f64>().is_ok_and(|cpu| (0.0..=1.0).contains(&cpu)), "the last number, not a list: {api}");
+    let exited = table.lines().find(|line| line.contains("migrate-0412")).expect("its row");
+    assert!(exited.contains(" · CPU, last minute:  · "), "no trend: empty, as any empty cell: {exited}");
+    tools.shutdown();
+}

@@ -265,6 +265,14 @@ pub(crate) fn asked_of(key: &Key) -> Option<Asked> {
     })
 }
 
+/// What `H` and `L` ask of a log with its volume: the bar before, or after, the one chosen.
+pub(crate) fn bar_of(key: &Key) -> Option<isize> {
+    match key.typed.filter(|_| !key.ctrl) {
+        Some('H') => Some(-1),
+        Some('L') => Some(1),
+        _ => None,
+    }
+}
 /// The log shown: its stream, its lines, and how they are shown.
 #[derive(Debug, Clone)]
 pub(crate) struct Log {
@@ -293,6 +301,8 @@ pub(crate) struct Log {
     /// Lines that came for a stream before the answer naming it (the plugin may send them first):
     /// kept till the answer comes, then taken if it names their stream.
     pub(crate) early: Vec<unifyterm_plugin::types::LogLines>,
+    /// The bar of the volume chosen (`H`, `L`), by a moment in it; none: none chosen (0.26).
+    pub(crate) bar: Option<Millis>,
 }
 
 /// The most messages of lines kept for a stream not yet named.
@@ -317,6 +327,7 @@ impl Default for Log {
             asked: 0,
             next_seq: 0,
             early: Vec::new(),
+            bar: None,
         }
     }
 }
@@ -430,9 +441,26 @@ impl Log {
         }
     }
 
-    /// The view follows the newest line again.
+    /// The view follows the newest line again; no bar of the volume is chosen.
     pub(crate) fn go_on(&mut self) {
-        (self.follow, self.cursor) = (Follow::On, None);
+        (self.follow, self.cursor, self.bar) = (Follow::On, None, None);
+    }
+
+    /// The bar `by` bars from the one chosen (none chosen: the newest) chosen; the cursor goes to
+    /// its first line among `shown` (an empty bar: the next line after it), and the view stops.
+    pub(crate) fn choose_bar(&mut self, shown: &[usize], by: isize) {
+        let volume = volume_of(self, shown);
+        let Some(last) = volume.bars.len().checked_sub(1) else { return };
+        let place = match self.bar.and_then(|moment| volume.place_of(moment)) {
+            Some(place) => place.saturating_add_signed(by).min(last),
+            None => last,
+        };
+        let start = volume.bars[place].start;
+        self.bar = Some(start);
+        if let Some(at) = shown.iter().copied().find(|at| self.lines[*at].time >= start) {
+            self.cursor = Some(at);
+        }
+        self.stop();
     }
 
     /// Moves the cursor a line among `shown` (from the newest when there is none); the view stops.
@@ -481,6 +509,86 @@ impl Log {
         }
         Taken::Done
     }
+}
+
+/// How long the volume's bars may be, shortest first: the shortest that fits the lines' span in
+/// [`BARS_MOST`] bars.
+pub(crate) const BAR_LENGTHS: [Millis; 10] =
+    [1000, 5000, 10_000, 30_000, 60_000, 300_000, 900_000, 3_600_000, 21_600_000, 86_400_000];
+/// The most bars of the volume.
+pub(crate) const BARS_MOST: usize = 60;
+
+/// A bar of the volume: when it starts, and how many lines in it are errors, warnings, the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Bar {
+    pub(crate) start: Millis,
+    pub(crate) errors: usize,
+    pub(crate) warnings: usize,
+    pub(crate) rest: usize,
+}
+
+impl Bar {
+    pub(crate) fn total(&self) -> usize {
+        self.errors + self.warnings + self.rest
+    }
+}
+
+/// A bar's length as words: "1s", "30s", "5m", "1h", "1d".
+pub(crate) fn length_words(length: Millis) -> String {
+    match length {
+        86_400_000.. => format!("{}d", length / 86_400_000),
+        3_600_000.. => format!("{}h", length / 3_600_000),
+        60_000.. => format!("{}m", length / 60_000),
+        _ => format!("{}s", length / 1000),
+    }
+}
+/// The lines shown counted in bars of one length, from the oldest line's bar to the newest's
+/// (empty ones too); lines with no time are not counted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Volume {
+    /// How long each bar is.
+    pub(crate) length: Millis,
+    pub(crate) bars: Vec<Bar>,
+}
+
+impl Volume {
+    /// The place of the bar `moment` is in; none: before or after them all.
+    pub(crate) fn place_of(&self, moment: Millis) -> Option<usize> {
+        let first = self.bars.first()?.start;
+        // Before the first bar is none (a division would round it into the first).
+        let since = moment.checked_sub(first).filter(|since| *since >= 0)?;
+        let place = usize::try_from(since.checked_div(self.length)?).ok()?;
+        (place < self.bars.len()).then_some(place)
+    }
+}
+
+/// The volume of the lines `shown` of `log`.
+pub(crate) fn volume_of(log: &Log, shown: &[usize]) -> Volume {
+    let times = || shown.iter().map(|at| log.lines[*at].time).filter(|time| *time > 0);
+    let (Some(oldest), Some(newest)) = (times().min(), times().max()) else { return Volume::default() };
+    let span = newest - oldest;
+    let fits = |length: &&Millis| span / **length < Millis::try_from(BARS_MOST).unwrap_or(Millis::MAX);
+    let length = BAR_LENGTHS.iter().find(fits).copied().unwrap_or(BAR_LENGTHS[BAR_LENGTHS.len() - 1]);
+    let first = oldest - oldest.rem_euclid(length);
+    let count = usize::try_from((newest - first) / length).map_or(1, |last| last + 1);
+    let mut bars: Vec<Bar> = (0..count)
+        .map(|place| Bar { start: first + length * Millis::try_from(place).unwrap_or(0), ..Bar::default() })
+        .collect();
+    for at in shown {
+        let line = &log.lines[*at];
+        let Some(bar) = usize::try_from((line.time - first) / length).ok().and_then(|place| bars.get_mut(place)) else {
+            continue;
+        };
+        if line.time <= 0 {
+            continue;
+        }
+        match line.level {
+            Some(Level::Error) => bar.errors += 1,
+            Some(Level::Warn) => bar.warnings += 1,
+            _ => bar.rest += 1,
+        }
+    }
+    Volume { length, bars }
 }
 
 /// What came of a key the log took.

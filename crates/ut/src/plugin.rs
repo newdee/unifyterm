@@ -13,7 +13,7 @@ use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
 use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::{
-    Agents, Component, FieldKind, Follows, Input, Manifest, Place, Scope, Tree, ViewAgents, ViewKind,
+    Agents, ColumnKind, Component, FieldKind, Follows, Input, Manifest, Place, Scope, Tree, ViewAgents, ViewKind,
 };
 use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
@@ -80,8 +80,12 @@ fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
 }
 
 /// A component's type, as the manifest writes it.
-fn component_name(component: &Component) -> &'static str {
-    match component {
+fn component_name(component: &Component) -> String {
+    let name = match component {
+        Component::Log { volume: true } => "log (with its volume)",
+        Component::Log { .. } => "log",
+        Component::Timeline { states: Some(rule) } => return format!("timeline (states: {rule})"),
+        Component::Timeline { states: None } => "timeline",
         Component::List => "list",
         Component::Detail => "detail",
         Component::Composer => "composer",
@@ -93,17 +97,17 @@ fn component_name(component: &Component) -> &'static str {
         Component::Sources { .. } => "sources",
         Component::Chart { follows: Follows::Row } => "chart (of the row at the cursor)",
         Component::Chart { .. } => "chart",
-        Component::Log => "log",
         Component::Calendar => "calendar",
         Component::Unknown => "?",
-    }
+    };
+    name.to_owned()
 }
 
 /// What a view says past its line: a chart's kind, axes, stacking and ranges; a table's columns.
 fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
     let mut text = String::new();
     if !view.components.is_empty() {
-        let names: Vec<&str> = view.components.iter().map(component_name).collect();
+        let names: Vec<String> = view.components.iter().map(component_name).collect();
         let _ = writeln!(text, "  {:<12} components: {}", "", names.join(", "));
     }
     if let Some((fields, editable)) = view.sources() {
@@ -122,14 +126,23 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
         let ranges =
             if chart.ranges.is_empty() { String::new() } else { format!("  ranges: {}", chart.ranges.join(", ")) };
         let stacked = if chart.stacked { "  stacked" } else { "" };
+        let rule = chart.y.rule.as_deref().map(|rule| format!("  rule: {rule}")).unwrap_or_default();
         let _ = writeln!(
             text,
-            "  {:<12} {:?} of {:?} by {:?}{stacked}{ranges}",
+            "  {:<12} {:?} of {:?} by {:?}{stacked}{ranges}{rule}",
             "", chart.kind, chart.y.kind, chart.x.kind
         );
     }
     if view.kind == ViewKind::Table {
-        let columns: Vec<&str> = view.columns.iter().map(|column| column.title.as_str()).collect();
+        let columns: Vec<String> = view
+            .columns
+            .iter()
+            .map(|column| {
+                let trend = if column.kind == ColumnKind::Trend { " (trend)" } else { "" };
+                let rule = column.rule.as_deref().map(|rule| format!(" (rule: {rule})")).unwrap_or_default();
+                format!("{}{trend}{rule}", column.title)
+            })
+            .collect();
         let details = if view.details { "  details" } else { "" };
         let refresh = view.refresh.map(|every| format!("  read each {every} s")).unwrap_or_default();
         let _ = writeln!(text, "  {:<12} columns: {}{details}{refresh}", "", columns.join(", "));
@@ -195,6 +208,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             ViewKind::Table => "table",
             ViewKind::Log => "log",
             ViewKind::Chart => "chart",
+            ViewKind::Timeline => "timeline",
             ViewKind::Sources => "sources",
             ViewKind::Unknown => "?",
         };
@@ -205,6 +219,23 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let propose = if view.proposals() { "  agents may propose" } else { "" };
         let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}{read}{propose}", view.id, view.title);
         text.push_str(&view_more(view));
+    }
+    if !m.rules.is_empty() {
+        let rules: Vec<String> = m
+            .rules
+            .iter()
+            .map(|(name, rule)| {
+                let mut parts = Vec::new();
+                if !rule.steps.is_empty() {
+                    parts.push(format!("{} steps", rule.steps.len()));
+                }
+                if !rule.states.is_empty() {
+                    parts.push(format!("{} states", rule.states.len()));
+                }
+                if parts.is_empty() { name.clone() } else { format!("{name} ({})", parts.join(", ")) }
+            })
+            .collect();
+        let _ = writeln!(text, "\nrules    {}", rules.join(", "));
     }
     text.push_str("\nactions\n");
     if m.actions.is_empty() {

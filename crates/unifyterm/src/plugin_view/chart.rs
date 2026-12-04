@@ -561,6 +561,8 @@ pub(crate) struct Scene {
     pub(crate) dots: Vec<((f32, f32), Hsla, Dot)>,
     /// A line from the top to the bottom at an x (a mark, the cursor), in a color.
     pub(crate) rules: Vec<(f32, Hsla)>,
+    /// A line from the left to the right at a y (a step of y's rule), in a color.
+    pub(crate) levels: Vec<(f32, Hsla)>,
 }
 
 /// How a point is drawn.
@@ -580,6 +582,8 @@ pub(crate) struct Drawing<'a> {
     pub(crate) span: (f64, f64),
     /// The y from and to.
     pub(crate) bounds: (f64, f64),
+    /// The rule y names, when the manifest has it (0.26).
+    pub(crate) rule: Option<&'a unifyterm_plugin::manifest::Rule>,
 }
 
 /// The color of the series `at` (a place among all the chart's series): its own, else the theme's in turn.
@@ -625,7 +629,7 @@ pub(crate) fn mark_color(mark: &ChartMark, theme: &Theme) -> Hsla {
 
 /// The scene of a chart, the cursor at `at` (a place among the places).
 pub(crate) fn scene(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>) -> Scene {
-    let Drawing { spec, chart, shown, places, span, bounds } = drawing;
+    let Drawing { spec, chart, shown, places, span, bounds, rule } = drawing;
     let category = spec.x.kind == XKind::Category;
     let count = float(places.len().max(1));
     let x_of =
@@ -633,6 +637,9 @@ pub(crate) fn scene(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>) -> 
     let y_of = |y: f64| -> f32 { part(1. - (y - bounds.0) / (bounds.1 - bounds.0)) };
     let grid = value_ticks(spec.y.kind, bounds.0, bounds.1, 5).into_iter().map(|(tick, _)| y_of(tick)).collect();
     let mut scene = Scene { grid, ..Scene::default() };
+    if let Some(rule) = rule {
+        steps(theme, rule, *bounds, &mut scene);
+    }
     for mark in &chart.marks {
         scene.rules.push((x_of(mark.x), mark_color(mark, theme).opacity(0.7)));
     }
@@ -694,6 +701,9 @@ pub(crate) fn scene(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>) -> 
                     scene.bands.push((drawn.clone(), floor, color.opacity(0.2)));
                 }
                 scene.lines.push((drawn, color));
+                if let Some(rule) = rule {
+                    over_steps(theme, rule, &series.points, &|point| (x_of(point[0]), y_of(point[1])), &mut scene);
+                }
             }
         }
         ChartKind::Scatter | ChartKind::Unknown => {
@@ -721,6 +731,39 @@ pub(crate) fn scene(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>) -> 
         }
     }
     scene
+}
+
+/// The steps of y's rule within `bounds`: a faint band from each step to the next (or the top), and
+/// a line at each, in its color; the base has no band.
+fn steps(theme: &Theme, rule: &unifyterm_plugin::manifest::Rule, bounds: (f64, f64), scene: &mut Scene) {
+    let y_of = |y: f64| -> f32 { part(1. - (y.clamp(bounds.0, bounds.1) - bounds.0) / (bounds.1 - bounds.0)) };
+    for (at, step) in rule.steps.iter().enumerate() {
+        let top = rule.steps.get(at + 1).map_or(bounds.1, |next| next.from);
+        if step.from >= bounds.1 || top <= bounds.0 {
+            continue;
+        }
+        let Some(color) = crate::shade_of(Some(step.color), theme) else { continue };
+        let (upper, lower) = (y_of(top), y_of(step.from));
+        scene.bands.push((vec![(0., upper), (1., upper)], vec![(0., lower), (1., lower)], color.opacity(0.08)));
+        if step.from > bounds.0 {
+            scene.levels.push((lower, color.opacity(0.7)));
+        }
+    }
+}
+
+/// Each of `points` over the rule's first step, a dot (at `at`) in its step's color.
+fn over_steps(
+    theme: &Theme,
+    rule: &unifyterm_plugin::manifest::Rule,
+    points: &[[f64; 2]],
+    at: &dyn Fn([f64; 2]) -> (f32, f32),
+    scene: &mut Scene,
+) {
+    let Some(first) = rule.steps.first() else { return };
+    for point in sample(points, DRAWN_MOST).into_iter().filter(|point| point[1] >= first.from) {
+        let Some(shade) = crate::shade_of(rule.of_value(point[1]), theme) else { continue };
+        scene.dots.push((at(point), shade, Dot::Plain));
+    }
 }
 
 /// Paints `scene` in `bounds`: its grid, bands, lines, bars, rules and points.
@@ -761,6 +804,10 @@ fn paint(scene: &Scene, bounds: Bounds<Pixels>, grid: Hsla, window: &mut Window)
     }
     // On a whole pixel of the screen: a line between two would be drawn half in each, its color faded.
     let scale = window.scale_factor();
+    for (y, color) in &scene.levels {
+        let at = ((top + y * height) * scale).round() / scale;
+        window.paint_quad(fill(Bounds::new(point(px(left), px(at)), size(px(width), px(1.))), *color));
+    }
     for (x, color) in &scene.rules {
         let at = ((left + x * width) * scale).round() / scale;
         window.paint_quad(fill(Bounds::new(point(px(at), px(top)), size(px(1.), px(height))), *color));

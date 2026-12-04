@@ -82,8 +82,13 @@ pub(crate) fn asked_of(key: &Key) -> Option<Asked> {
 
 /// The table's columns: each field (the first grows), then From, State, Read, Count.
 pub(crate) fn columns(fields: &[Field]) -> Vec<Column> {
-    let column =
-        |id: String, title: &str, kind: ColumnKind, grow: bool| Column { id, title: title.to_owned(), kind, grow };
+    let column = |id: String, title: &str, kind: ColumnKind, grow: bool| Column {
+        id,
+        title: title.to_owned(),
+        kind,
+        grow,
+        rule: None,
+    };
     let mut columns: Vec<Column> = fields
         .iter()
         .enumerate()

@@ -15,11 +15,11 @@ use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
     ItemsListParams, LogCloseParams, LogOpenParams, LogOpened, PeopleSuggestParams, PeopleSuggested, RowDetails,
     RowGetParams, RowsList, SeriesList, SeriesListParams, SourceDeclineParams, SourceDone, SourcesList,
-    SourcesListParams, StatsGetParams, StatsList, Thread, ThreadGetParams,
+    SourcesListParams, SpansList, SpansListParams, StatsGetParams, StatsList, Thread, ThreadGetParams,
 };
 use crate::wire::{
     CloseLog, DeclineSource, GetFile, GetRow, GetStats, GetThread, ListEvents, ListItems, ListRows, ListSeries,
-    ListSources, Notice, OpenLog, RunAction, SuggestPeople,
+    ListSources, ListSpans, Notice, OpenLog, RunAction, SuggestPeople,
 };
 
 /// The first wait after a plugin ends, and the longest.
@@ -95,7 +95,8 @@ impl Backoff {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Started and greeted: what it offers, and what of it was left out (and why).
-    Up { manifest: Manifest, left_out: Vec<String> },
+    /// The manifest boxed: it is large, and the other events are small.
+    Up { manifest: Box<Manifest>, left_out: Vec<String> },
     /// What it said unasked: a count, a new thing, a changed view, how it is.
     Notice(Notice),
     /// A line for UnifyTerm's log: what it wrote on standard error, a line that was no message,
@@ -123,6 +124,8 @@ pub enum Ask {
     Series(SeriesListParams),
     /// The line of numbers over a view (0.25).
     Stats(StatsGetParams),
+    /// A timeline's rows (0.26).
+    Spans(SpansListParams),
     /// A sources view's entries (0.21).
     Sources(SourcesListParams),
     /// An entry added or changed: its secret fields kept first (`entries`).
@@ -152,6 +155,7 @@ pub enum Answer {
     LogClosed,
     Series(SeriesList),
     Stats(StatsList),
+    Spans(SpansList),
     Sources(SourcesList),
     SourceSaved(crate::entries::Saved),
     SourceRemoved(SourceDone),
@@ -201,7 +205,7 @@ pub fn run(spec: &Spec, stop: &Stop, asks: &Receiver<Request>, tell: &mut dyn Fn
     while !stop.stopped() {
         let why = match Client::start(&spec.command, &spec.params, spec.host.clone()) {
             Ok((client, left_out)) => {
-                tell(Event::Up { manifest: client.manifest.clone(), left_out });
+                tell(Event::Up { manifest: Box::new(client.manifest.clone()), left_out });
                 // How long it was up, from its hello on: a slow start is no good run.
                 let up = Instant::now();
                 let ran = listen(client, spec, stop, asks, tell);
@@ -258,6 +262,7 @@ fn ask(client: &mut Client, host: &Host, ask: Ask, within: Duration) -> anyhow::
         Ask::LogOpen(params) => Answer::LogOpened(client.call_waiting::<OpenLog>(&params, within)?),
         Ask::Series(params) => Answer::Series(client.call_waiting::<ListSeries>(&params, within)?),
         Ask::Stats(params) => Answer::Stats(client.call_waiting::<GetStats>(&params, within)?),
+        Ask::Spans(params) => Answer::Spans(client.call_waiting::<ListSpans>(&params, within)?),
         Ask::LogClose(params) => {
             client.call_waiting::<CloseLog>(&params, within)?;
             Answer::LogClosed

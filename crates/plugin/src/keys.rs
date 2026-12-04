@@ -87,6 +87,23 @@ const TABLE_ROWS: [Taken; 7] = [
 const TREE: [Taken; 3] =
     [key('o', "fold or open the row"), key('O', "fold or open every row"), key('t', "a tree or flat rows")];
 
+/// A timeline's rows (0.26): moving, folding, and the cursor of time.
+const TIMELINE: [Taken; 10] = [
+    key('j', "move down"),
+    key('k', "move up"),
+    key('g', "first row"),
+    key('G', "last row"),
+    key('o', "fold or open the row"),
+    key('O', "fold or open every row"),
+    key('h', "time cursor left"),
+    key('l', "time cursor right"),
+    key('H', "time cursor 10 left"),
+    key('L', "time cursor 10 right"),
+];
+
+/// A log with its volume over it (0.26): a stretch of time before or after.
+const VOLUME: [Taken; 2] = [key('H', "stretch of time before"), key('L', "next stretch of time")];
+
 const LOG_LINES: [Taken; 13] = [
     key(' ', "pause"),
     key('G', "follow the end"),
@@ -188,7 +205,12 @@ pub fn parts(kind: ViewKind, on: Scope) -> &'static [Part] {
     match (kind, on) {
         (ViewKind::Unknown, _)
         | (
-            ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart | ViewKind::Sources,
+            ViewKind::Agenda
+            | ViewKind::Table
+            | ViewKind::Log
+            | ViewKind::Chart
+            | ViewKind::Timeline
+            | ViewKind::Sources,
             Scope::Thread | Scope::Message,
         ) => &[],
         (ViewKind::Sources, Scope::Item) => &[Part::Sources],
@@ -196,7 +218,7 @@ pub fn parts(kind: ViewKind, on: Scope) -> &'static [Part] {
         (_, Scope::Item) => &[Part::Rows],
         (ViewKind::Inbox, Scope::Thread | Scope::Message) => &[Part::Conversation],
         (ViewKind::Inbox, Scope::View) => &[Part::Views, Part::Rows, Part::Conversation],
-        (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Scope::View) => {
+        (ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart | ViewKind::Timeline, Scope::View) => {
             &[Part::Views, Part::Rows]
         }
     }
@@ -209,11 +231,19 @@ pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
     let lists: &[&[Taken]] = match (kind, part) {
         (ViewKind::Unknown, _)
         | (
-            ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart | ViewKind::Sources,
+            ViewKind::Agenda
+            | ViewKind::Table
+            | ViewKind::Log
+            | ViewKind::Chart
+            | ViewKind::Timeline
+            | ViewKind::Sources,
             Part::Conversation,
         )
         | (ViewKind::Sources, Part::Rows)
-        | (ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart, Part::Sources)
+        | (
+            ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Log | ViewKind::Chart | ViewKind::Timeline,
+            Part::Sources,
+        )
         | (_, Part::Chart) => &[],
         (_, Part::Views) => &[&VIEWS, &INBOX, &EVERYWHERE],
         (ViewKind::Sources, Part::Sources) => &[&SOURCES, &EVERYWHERE],
@@ -223,6 +253,7 @@ pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
         (ViewKind::Table, Part::Rows) => &[&TABLE_ROWS, &EVERYWHERE],
         (ViewKind::Log, Part::Rows) => &[&LOG_LINES, &EVERYWHERE],
         (ViewKind::Chart, Part::Rows) => &[&CHART, &EVERYWHERE],
+        (ViewKind::Timeline, Part::Rows) => &[&TIMELINE, &EVERYWHERE],
     };
     each_once(lists)
 }
@@ -254,9 +285,12 @@ pub fn parts_of(view: &View, on: Scope) -> &'static [Part] {
 
 /// The keys UnifyTerm takes first in `part` of `view`: as [`taken_at`] for its kind; in a table with
 /// a chart under it, the table's on the rows and the chart's on the chart, each with `z`; on the
-/// rows of a table drawn as a tree, folding (0.25).
+/// rows of a table drawn as a tree, folding (0.25); on a log with its volume, its stretches (0.26).
 #[must_use]
 pub fn taken_at_of(view: &View, part: Part) -> Vec<Taken> {
+    if view.log_volume() && part == Part::Rows {
+        return each_once(&[&LOG_LINES, &VOLUME, &EVERYWHERE]);
+    }
     let tree: &[Taken] = if view.tree() && part == Part::Rows { &TREE } else { &[] };
     if view.chart_below().is_none() {
         if tree.is_empty() {
@@ -320,6 +354,7 @@ impl fmt::Display for Clash {
             ViewKind::Table => "table",
             ViewKind::Log => "log",
             ViewKind::Chart => "chart",
+            ViewKind::Timeline => "timeline",
             ViewKind::Sources => "sources",
             ViewKind::Unknown => "?",
         };
@@ -445,6 +480,27 @@ mod tests {
     }
 
     #[test]
+    fn a_log_with_its_volume_takes_its_stretches_and_a_timeline_its_cursor_of_time() {
+        // Kinds written, as a checked manifest has them.
+        let volume = serde_json::json!([
+            {"id": "out", "kind": "log", "title": "Out", "components": [{"type": "log", "volume": true}]},
+            {"id": "plain", "kind": "log", "title": "Plain", "components": [{"type": "log"}]},
+            {"id": "runs", "kind": "timeline", "title": "Runs", "components": [{"type": "timeline"}]}]);
+        let keys = serde_json::json!([{"id": "late", "title": "Later", "key": "L", "on": "item"},
+            {"id": "logs", "title": "Logs", "key": "l", "on": "item"}]);
+        let said: Vec<String> = taken_in(&manifest(&volume, &keys)).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            [
+                "action late: L is taken in view out (log): next stretch of time",
+                "action late: L is taken in view runs (timeline): time cursor 10 right",
+                "action logs: l is taken in view runs (timeline): time cursor right",
+            ],
+            "a log without its volume leaves L to the plugin"
+        );
+    }
+
+    #[test]
     fn the_edges_say_only_what_is_so() {
         let table =
             serde_json::json!({"id": "t", "kind": "table", "title": "T", "columns": [{"id": "a", "title": "A"}]});
@@ -474,6 +530,7 @@ mod tests {
         assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fFh1234[]");
         assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/Fh1234[]");
         assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF[]");
+        assert_eq!(shown(ViewKind::Timeline, Scope::Item), "jkgGoOhlHLq?/fF1234[]");
         assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklh][twgG/q?fF1234");
         assert_eq!(shown(ViewKind::Agenda, Scope::View), "hlgGjkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fFh1234[]");

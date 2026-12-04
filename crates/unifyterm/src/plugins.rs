@@ -344,7 +344,7 @@ impl Plugins {
                     }
                     (one.icon, one.title, one.accent) =
                         (manifest.icon.clone(), manifest.title.clone(), manifest.accent);
-                    one.manifest = Some(manifest);
+                    one.manifest = Some(*manifest);
                     self.hellos += 1;
                     one.run = self.hellos;
                     one.counts.clear();
@@ -536,7 +536,7 @@ mod tests {
         }))
         .expect("a manifest");
         let tell = |told: Told| send.send(("feishu".to_owned(), told)).expect("sent");
-        tell(Told::Event(Event::Up { manifest, left_out: vec![] }));
+        tell(Told::Event(Event::Up { manifest: Box::new(manifest), left_out: vec![] }));
         for (view, count) in [("chats", 2), ("mentions", 1)] {
             tell(Told::Event(Event::Notice(Notice::Badge(unifyterm_plugin::types::Badge {
                 view: view.into(),
@@ -597,8 +597,11 @@ mod tests {
         }))
         .expect("a manifest");
         let hello = |manifest: &Manifest| {
-            send.send(("docker".to_owned(), Told::Event(Event::Up { manifest: manifest.clone(), left_out: vec![] })))
-                .expect("sent");
+            send.send((
+                "docker".to_owned(),
+                Told::Event(Event::Up { manifest: Box::new(manifest.clone()), left_out: vec![] }),
+            ))
+            .expect("sent");
         };
         hello(&manifest);
         plugins.take(Instant::now());
