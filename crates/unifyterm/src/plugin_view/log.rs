@@ -347,15 +347,14 @@ impl Log {
         }
     }
 
-    /// The stream of `item` begins anew: no lines yet, following.
+    /// The stream of `item` begins anew: no lines yet (another item), following, no bar chosen.
     pub(crate) fn begin(&mut self, item: Option<String>) {
         if self.item != item {
             self.lines.clear();
             self.dropped = false;
         }
         self.item = item;
-        self.follow = Follow::On;
-        self.cursor = None;
+        self.go_on();
     }
 
     /// The line numbered `seq`, while it is kept.

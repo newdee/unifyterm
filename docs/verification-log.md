@@ -100,6 +100,11 @@
     - 新测试：一段的 step 只写自己的时间；两段的容器写 "restarting · started 1:00 · took 30m 00s (going on) · from 0:00, 1h 30m in all"；没有段写 "nothing"。
     - 复查截图 v026j：父行 "restarting · started 18:22:00 · took 1m 31s (going on) · from 17:23:00, 1h 00m in all"；migrate-0412 "exited · started 17:27:00 · took 56m 33s (going on) · from 17:23:00, 1h 00m in all"。
     - 测试：docs-check 0 项失败；clippy 0 条；窗口 331 个测试通过。
+18. 逻辑与不变量：键的归属、换视图时的清空、"跟随时没有选中的柱"（有发现，不计数）：
+    - 对得上的：时间线 `asked_of` 处理的 10 个字母正好是 `keys::TIMELINE` 的 10 个，日志量 `bar_of` 的 H、L 正好是 `keys::VOLUME`，帮助卡片的两组相同；所有换视图的入口（`open_view`、`open_at`、清单变了、点视图）都经过 `reset_view`，它清掉数字条、时间线、日志（含选中的柱）；同一视图换 item 时数字条按 `item` 清空趋势。
+    - 发现：`go_on` 约定"跟随时没有选中的柱"，但 `begin`（流重新开始：视图再次显示、重连）自己写了一遍"跟随、清光标"，漏了 `bar`。选中一根柱后切到终端再回来：日志在跟随，柱还亮着，标题还写 "G follows"。定性：结构问题，"回到跟随"写了两处。改成 `begin` 调用 `go_on`，"跟随"只在一个地方定义（全仓搜 `Follow::On` 的赋值，现在只剩 `go_on` 这一处）。
+    - 新断言：选中柱后 `begin` 同一个 item，柱和光标清掉、跟随、4 行留着。把 `begin` 换回原来的写法，这个测试失败。    - 测试：clippy 0 条；窗口 331 个测试通过。
+
 ## 2026-12-04 · 树形表格、数字条、diff（0.25.0）
 
 用户问"还有什么组件可以设计支持的"，看过建议后说"可以都一起做"：表格写 `"tree": true`、行写 `parent` 画成树；新组件 `stats`（视图最上面一行数字，`stats/get`）；消息的 `format` 加 `"diff"`。设计见 `docs/plan-plugins.md` 第十九节，已发 ut-plugins（keepane #93）。

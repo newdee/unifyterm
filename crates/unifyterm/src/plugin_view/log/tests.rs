@@ -276,6 +276,10 @@ fn h_and_l_choose_a_bar_and_go_to_its_first_line_stopping_and_g_lets_it_go() {
     assert_eq!(log.bar, Some(T + 5000));
     log.take(Asked::End, &shown, "");
     assert_eq!((log.bar, log.cursor, log.follow), (None, None, Follow::On));
+    // The stream begun again (the view shown again): following, so no bar chosen either.
+    log.choose_bar(&shown, -1);
+    log.begin(log.item.clone());
+    assert_eq!((log.bar, log.cursor, log.follow, log.lines.len()), (None, None, Follow::On, 4), "the lines stay");
     let h = Key { name: "H".into(), typed: Some('H'), ctrl: false, shift: true };
     assert_eq!(bar_of(&h), Some(-1));
     assert_eq!(bar_of(&Key { ctrl: true, ..h.clone() }), None);
