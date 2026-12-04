@@ -177,6 +177,31 @@ fn tools_lines(name: &str, m: &Manifest) -> String {
     text
 }
 
+/// The manifest's rules on one line, each with how many steps and states it has; none, nothing.
+fn rules_line(rules: &std::collections::BTreeMap<String, unifyterm_plugin::manifest::Rule>) -> String {
+    if rules.is_empty() {
+        return String::new();
+    }
+    let counted = |count: usize, one: &str| match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    };
+    let each: Vec<String> = rules
+        .iter()
+        .map(|(name, rule)| {
+            let mut parts = Vec::new();
+            if !rule.steps.is_empty() {
+                parts.push(counted(rule.steps.len(), "step"));
+            }
+            if !rule.states.is_empty() {
+                parts.push(counted(rule.states.len(), "state"));
+            }
+            if parts.is_empty() { name.clone() } else { format!("{name} ({})", parts.join(", ")) }
+        })
+        .collect();
+    format!("\nrules    {}\n", each.join(", "))
+}
+
 /// What a look says, as `ut plugin check` prints it.
 pub(crate) fn describe(name: &str, looked: &Looked) -> String {
     let m = &looked.manifest;
@@ -220,23 +245,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}{read}{propose}", view.id, view.title);
         text.push_str(&view_more(view));
     }
-    if !m.rules.is_empty() {
-        let rules: Vec<String> = m
-            .rules
-            .iter()
-            .map(|(name, rule)| {
-                let mut parts = Vec::new();
-                if !rule.steps.is_empty() {
-                    parts.push(format!("{} steps", rule.steps.len()));
-                }
-                if !rule.states.is_empty() {
-                    parts.push(format!("{} states", rule.states.len()));
-                }
-                if parts.is_empty() { name.clone() } else { format!("{name} ({})", parts.join(", ")) }
-            })
-            .collect();
-        let _ = writeln!(text, "\nrules    {}", rules.join(", "));
-    }
+    text.push_str(&rules_line(&m.rules));
     text.push_str("\nactions\n");
     if m.actions.is_empty() {
         text.push_str("  (none)\n");
@@ -1046,6 +1055,35 @@ mod tests {
         for line in [
             "  articles     inbox  \"Feeds\"\n               components: list, detail\n",
             "  feeds        sources \"Sources\"\n               components: sources\n               fields: url, token (secret) (may be changed)\n",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+    }
+
+    #[test]
+    fn check_shows_the_rules_and_what_names_them_a_timeline_and_a_log_s_volume() {
+        let mut m = manifest();
+        m.rules = serde_json::from_value(serde_json::json!({
+            "cpu": {"base": "green", "steps": [{"from": 0.6, "color": "yellow"}, {"from": 0.85, "color": "red"}]},
+            "memory": {"steps": [{"from": 4_294_967_296_u64, "color": "yellow"}]},
+            "ci": {"states": [{"state": "queued", "color": "faint"}]},
+            "plain": {"base": "blue"}
+        }))
+        .expect("rules");
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "procs", "kind": "table", "title": "Processes", "columns": [
+                {"id": "cpu", "title": "CPU", "kind": "share", "rule": "cpu"},
+                {"id": "load", "title": "Load", "kind": "trend"}]},
+            {"id": "runs", "kind": "timeline", "title": "Runs", "components": [{"type": "timeline", "states": "ci"}]},
+            {"id": "out", "kind": "log", "title": "Out", "components": [{"type": "log", "volume": true}]},
+        ]))
+        .expect("views");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        for line in [
+            "columns: CPU (rule: cpu), Load (trend)",
+            "  runs         timeline \"Runs\"\n               components: timeline (states: ci)\n",
+            "components: log (with its volume)",
+            "\nrules    ci (1 state), cpu (2 steps), memory (1 step), plain\n",
         ] {
             assert!(text.contains(line), "{line:?} in {text}");
         }

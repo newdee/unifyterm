@@ -39,6 +39,21 @@
    - plan 写错两处（不是代码问题）：20.5 写"搜索时读"，但 `spans/list` 没有 `query`，代码只在已读的行里筛，这是对的，改 plan；20.1 写"回答引用了没有的规则：没有颜色"，代码退回到 `tone`，和旧版忽略 `rule` 时一样，改 plan。README 的日志量补"数全部行"。
    - 对得上的：表格只对 number、bytes、share、trend 列用规则，行的 `tone` 照旧管第一列；`[stats(row), timeline]` 改成整个视图；`read_list` 对时间线读 spans（`view/changed`、换筛选都走它）；`base` 不画底色；第一次按 `H`/`L` 选最后一根；选中的柱底色加深，标题行写时间、行数、错误、警告。
    - 测试：docs-check 0 项失败；clippy 0 条；窗口 328、plugin 58/17/12/6、ut 139/4/4/3 个测试通过。
+6. 机制通路，实机窗口（临时配置、临时数据目录，假插件 `--panels`）（干净 1）：
+   - 12 张截图（v026f p01–p10，v026g w01–w03）逐张看过：
+     - 表格：CPU 列按规则着色，"CPU, last minute"列画小折线，postgres 的 388 MiB 按内存规则是黄色；数字条的 CPU 37% 后面有小折线。
+     - 日志量：30 秒一根，错误、警告分层；`H` 两次选中 17:50:00 那根，标题写"10 lines · 1 errors · 0 warnings"，光标落在这段第一行 17:50:02；底栏有 `H/L bars`。按 `v` 到只看错误（43/413 行），柱形和全部显示时相同。
+     - 图表：50% 黄线、80% 红线和两段淡底色；没有超过 50% 的点，没有圆点。
+     - 时间线：父行"shop (compose)"的黄、红段和子行的并集一致；时间光标从最新退 20 步到 17:30:34，那一行字写出 7 行的状态，行和刻度不再被挤；`O` 折起后 3 行、"+4"。
+     - 帮助：有"[2] A log with its volume"和"[2] Timeline"两组。
+   - p10 没出帮助：脚本写的是 `{KEY:SHIFT+/}`，没有产生 `?`。不是代码的问题，依据：同一个视图上用字面 `?` 的 w03（以及上一轮的 u02）都打开了帮助。脚本改成字面 `?`，只重跑了这一项。
+   - 小问题，不改：标题写"1 errors"。底栏原来就一律用复数（"43 errors"），两处一致。
+7. 静态一致性：声明了却没人读的、`ut plugin check` 的输出（有发现，第 6 轮的计数清零）：
+   - plugin crate 新加的公开项 40 个，逐个搜了使用者：`of_value` 10 处、`of_state` 4、`log_volume` 7、`timeline_states` 6、`MOMENT_LAST` 4、`SPAN_ROWS_MOST` 4、`SEGMENTS_MOST` 5、`TREND_MOST` 4、`ListSpans` 6、`trend` 14，都有定义以外的使用者。binary crate 里没用到的项由 clippy 报出，0 条。
+   - 给 agent 读的时间线（`made.rs`）原样写插件给的段，不按 1970–9999 筛：它只写文字，不做减法。探测 `i64::MIN`、`i64::MAX`、−1、0、`MOMENT_LAST` 五个值都给出正确的日期，不溢出。和表格一样写插件原话，不改。
+   - `ut plugin check -- fake_containers --panels` 实跑：规则行、趋势列、列的规则、日志量、时间线和它的状态规则都写出来了。
+   - 发现：规则行写"memory (1 steps)"。新代码，没有单复数；`ut` 的测试里也没有一条断言覆盖 0.26 的这几行。改成 1 用单数，把规则行拆成 `rules_line`（`describe` 超过 100 行）。新测试：列的规则和趋势、时间线组件和它的规则、日志量、规则行（"ci (1 state), cpu (2 steps), memory (1 step), plain"）。
+   - 测试：clippy 0 条；ut 140/4/4/3 个测试通过。
 ## 2026-12-04 · 树形表格、数字条、diff（0.25.0）
 
 用户问"还有什么组件可以设计支持的"，看过建议后说"可以都一起做"：表格写 `"tree": true`、行写 `parent` 画成树；新组件 `stats`（视图最上面一行数字，`stats/get`）；消息的 `format` 加 `"diff"`。设计见 `docs/plan-plugins.md` 第十九节，已发 ut-plugins（keepane #93）。
