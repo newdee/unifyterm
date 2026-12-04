@@ -371,7 +371,7 @@ fn y_s_rule_draws_a_line_and_a_faint_band_at_each_step_within_y_and_dots_over_th
     steps(&theme, &rule, (60., 100.), &mut low);
     assert_eq!(low.levels.len(), 1, "only red's line");
     assert_eq!(low.bands[0].1[0].1, 1., "yellow's band from the bottom");
-    // A line's points over the first step are dots in their step's color.
+    // A line's points at or over the first step are dots in their step's color.
     let spec: unifyterm_plugin::manifest::Chart = serde_json::from_value(serde_json::json!({
         "type": "line", "x": {"kind": "number"}, "y": {"kind": "number", "rule": "load"}
     }))

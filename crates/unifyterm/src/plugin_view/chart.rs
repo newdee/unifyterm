@@ -763,7 +763,7 @@ fn steps(theme: &Theme, rule: &unifyterm_plugin::manifest::Rule, bounds: (f64, f
     }
 }
 
-/// Each of `points` over the rule's first step, a dot (at `at`) in its step's color.
+/// Each of `points` at or over the rule's first step, a dot (at `at`) in its step's color.
 fn over_steps(
     theme: &Theme,
     rule: &unifyterm_plugin::manifest::Rule,
