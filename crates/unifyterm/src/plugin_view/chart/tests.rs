@@ -167,6 +167,29 @@ fn y_runs_from_nought_or_the_axis_own_bounds_and_stacked_to_the_most_of_the_sums
 }
 
 #[test]
+fn a_place_between_numbers_far_apart_is_a_number_and_the_drawing_of_them_too() {
+    assert_eq!(place_in(5., (0., 10.)), 0.5);
+    assert_eq!(place_in(-3., (-3., 1.)), 0.);
+    assert_eq!(place_in(1e308, (-1e308, 1e308)), 1., "the length between them is past f64");
+    assert_eq!(place_in(0., (-1e308, 1e308)), 0.5);
+    assert_eq!(place_in(7., (7., 7.)), 0., "no length: at the start");
+    let theme = Theme::default();
+    let spec: unifyterm_plugin::manifest::Chart = serde_json::from_value(serde_json::json!({
+        "type": "line", "x": {"kind": "number"}, "y": {"kind": "number"}
+    }))
+    .expect("a chart");
+    let chart = chart_of(vec![series("far", &[[-1e308, -1e308], [1e308, 1e308]])]);
+    let places = vec![-1e308, 1e308];
+    let bounds = y_bounds(&chart, &[0], &places, &spec);
+    let drawing =
+        Drawing { spec: &spec, chart: &chart, shown: &[0], places: &places, span: (-1e308, 1e308), bounds, rule: None };
+    let scene = scene_of(&theme, &drawing);
+    let points: Vec<(f32, f32)> = scene.lines.iter().flat_map(|(line, _)| line.iter().copied()).collect();
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|(x, y)| x.is_finite() && y.is_finite()), "{points:?}");
+}
+
+#[test]
 fn ticks_fall_on_round_steps_and_a_time_axis_on_round_times() {
     let fifths = ticks(0., 1., 5);
     assert_eq!(fifths.len(), 6);

@@ -550,6 +550,14 @@ fn part(value: f64) -> f32 {
     value as f32
 }
 
+/// Where `value` is from `low` (0) to `high` (1). Halved first, so that the length between two
+/// numbers far apart (-1e308 and 1e308) is a number too; halving is exact, so it is the same as
+/// `(value - low) / (high - low)` wherever that has no overflow. No length: 0.
+pub(crate) fn place_in(value: f64, (low, high): (f64, f64)) -> f64 {
+    let length = high / 2. - low / 2.;
+    if length > 0. { (value / 2. - low / 2.) / length } else { 0. }
+}
+
 /// What a chart draws, in parts of its plot (0 to 1, from the top left): so the drawing does not
 /// depend on the plot's size, and is tested apart from it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -637,9 +645,8 @@ pub(crate) fn scene(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>) -> 
     let Drawing { spec, chart, shown, places, span, bounds, rule } = drawing;
     let category = spec.x.kind == XKind::Category;
     let count = float(places.len().max(1));
-    let x_of =
-        |x: f64| -> f32 { if category { part((x + 0.5) / count) } else { part((x - span.0) / (span.1 - span.0)) } };
-    let y_of = |y: f64| -> f32 { part(1. - (y - bounds.0) / (bounds.1 - bounds.0)) };
+    let x_of = |x: f64| -> f32 { if category { part((x + 0.5) / count) } else { part(place_in(x, *span)) } };
+    let y_of = |y: f64| -> f32 { part(1. - place_in(y, *bounds)) };
     let grid = value_ticks(spec.y.kind, bounds.0, bounds.1, 5).into_iter().map(|(tick, _)| y_of(tick)).collect();
     let mut scene = Scene { grid, ..Scene::default() };
     if let Some(rule) = rule {
@@ -741,7 +748,7 @@ pub(crate) fn scene(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>) -> 
 /// The steps of y's rule within `bounds`: a faint band from each step to the next (or the top), and
 /// a line at each, in its color; the base has no band.
 fn steps(theme: &Theme, rule: &unifyterm_plugin::manifest::Rule, bounds: (f64, f64), scene: &mut Scene) {
-    let y_of = |y: f64| -> f32 { part(1. - (y.clamp(bounds.0, bounds.1) - bounds.0) / (bounds.1 - bounds.0)) };
+    let y_of = |y: f64| -> f32 { part(1. - place_in(y.clamp(bounds.0, bounds.1), bounds)) };
     for (at, step) in rule.steps.iter().enumerate() {
         let top = rule.steps.get(at + 1).map_or(bounds.1, |next| next.from);
         if step.from >= bounds.1 || top <= bounds.0 {
@@ -831,12 +838,12 @@ fn paint(scene: &Scene, bounds: Bounds<Pixels>, grid: Hsla, window: &mut Window)
 pub(crate) fn spark_line(values: &[f64], color: Hsla, width: f32, height: f32) -> gpui::Div {
     let most = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let least = values.iter().copied().fold(f64::INFINITY, f64::min);
-    let span = if most > least { most - least } else { 1. };
     let count = float(values.len().saturating_sub(1).max(1));
+    // All the same: along the bottom.
     let line: Vec<(f32, f32)> = values
         .iter()
         .enumerate()
-        .map(|(at, value)| (part(float(at) / count), part(0.9 - (value - least) / span * 0.8)))
+        .map(|(at, value)| (part(float(at) / count), part(0.9 - place_in(*value, (least, most)) * 0.8)))
         .collect();
     let scene = Scene { lines: vec![(line, color)], ..Scene::default() };
     let canvas =
@@ -856,7 +863,7 @@ pub(crate) fn plot(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>, font
     let canvas =
         gpui::canvas(|_, _, _| {}, move |bounds, (), window, _| paint(&scene, bounds, grid, window)).size_full();
     let Drawing { spec, chart, places, span, bounds, .. } = drawing;
-    let y_of = |y: f64| part(1. - (y - bounds.0) / (bounds.1 - bounds.0));
+    let y_of = |y: f64| part(1. - place_in(y, *bounds));
     let y_words = value_ticks(spec.y.kind, bounds.0, bounds.1, 5).into_iter().map(|(tick, words)| {
         div()
             .absolute()
@@ -871,7 +878,7 @@ pub(crate) fn plot(theme: &Theme, drawing: &Drawing<'_>, at: Option<usize>, font
             .text_color(colors.muted)
             .child(SharedString::from(words))
     });
-    let x_part = |x: f64| part((x - span.0) / (span.1 - span.0));
+    let x_part = |x: f64| part(place_in(x, *span));
     let x_ticks: Vec<(f32, String)> = match spec.x.kind {
         XKind::Time => time_ticks(millis(span.0), millis(span.1), 6)
             .into_iter()
