@@ -65,6 +65,10 @@ fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
         return String::new();
     }
     let mut text = String::from("\nkeys (with your settings)\n");
+    let (views, keys) = (
+        width_of(ID_LEAST, mine.iter().map(|one| one.view.as_str())),
+        width_of(KEY_LEAST, mine.iter().map(|one| one.key.as_str())),
+    );
     for one in mine {
         let whose = match one.from {
             unifyterm_config::KeyFrom::Plugin => "the plugin's",
@@ -74,9 +78,38 @@ fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
             None => format!("opens it ({whose})"),
             Some(owner) => format!("not given: {owner} has it"),
         };
-        let _ = writeln!(text, "  {:<12} {:<14} {state}", one.view, one.key);
+        let _ = writeln!(text, "  {:<views$} {:<keys$} {state}", one.view, one.key);
     }
     text
+}
+
+/// The least width of the first column of `ut plugin check`'s lines (a view's, an action's id).
+const ID_LEAST: usize = 12;
+/// The least width of a view's kind, after its id.
+const KIND_LEAST: usize = 6;
+/// The least width of a view's key in the keys in use.
+const KEY_LEAST: usize = 14;
+/// The least width of a tool's name for agents.
+const TOOL_LEAST: usize = 24;
+
+/// The width of a column of `names`: the longest of them, never under `least`, so a long name never
+/// runs into what follows it and short ones line up as they always did.
+fn width_of<'a>(least: usize, names: impl Iterator<Item = &'a str>) -> usize {
+    names.map(|name| name.chars().count()).fold(least, usize::max)
+}
+
+/// A view's kind, as the manifest writes it.
+const fn kind_name(kind: ViewKind) -> &'static str {
+    match kind {
+        ViewKind::Inbox => "inbox",
+        ViewKind::Agenda => "agenda",
+        ViewKind::Table => "table",
+        ViewKind::Log => "log",
+        ViewKind::Chart => "chart",
+        ViewKind::Timeline => "timeline",
+        ViewKind::Sources => "sources",
+        ViewKind::Unknown => "?",
+    }
 }
 
 /// A component's type, as the manifest writes it.
@@ -103,12 +136,13 @@ fn component_name(component: &Component) -> String {
     name.to_owned()
 }
 
-/// What a view says past its line: a chart's kind, axes, stacking and ranges; a table's columns.
-fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
+/// What a view says past its line, set in by `ids` (the width of the views' ids): a chart's kind,
+/// axes, stacking and ranges; a table's columns.
+fn view_more(view: &unifyterm_plugin::manifest::View, ids: usize) -> String {
     let mut text = String::new();
     if !view.components.is_empty() {
         let names: Vec<String> = view.components.iter().map(component_name).collect();
-        let _ = writeln!(text, "  {:<12} components: {}", "", names.join(", "));
+        let _ = writeln!(text, "  {:<ids$} components: {}", "", names.join(", "));
     }
     if let Some((fields, editable)) = view.sources() {
         let fields: Vec<String> = fields
@@ -119,7 +153,7 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
                 format!("{}{secret}{changed}", field.id)
             })
             .collect();
-        let _ = writeln!(text, "  {:<12} fields: {}", "", fields.join(", "));
+        let _ = writeln!(text, "  {:<ids$} fields: {}", "", fields.join(", "));
     }
     let drawn = view.kind == ViewKind::Chart || view.chart_below().is_some();
     if let (true, Some(chart)) = (drawn, &view.chart) {
@@ -129,7 +163,7 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
         let rule = chart.y.rule.as_deref().map(|rule| format!("  rule: {rule}")).unwrap_or_default();
         let _ = writeln!(
             text,
-            "  {:<12} {:?} of {:?} by {:?}{stacked}{ranges}{rule}",
+            "  {:<ids$} {:?} of {:?} by {:?}{stacked}{ranges}{rule}",
             "", chart.kind, chart.y.kind, chart.x.kind
         );
     }
@@ -145,7 +179,7 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
             .collect();
         let details = if view.details { "  details" } else { "" };
         let refresh = view.refresh.map(|every| format!("  read each {every} s")).unwrap_or_default();
-        let _ = writeln!(text, "  {:<12} columns: {}{details}{refresh}", "", columns.join(", "));
+        let _ = writeln!(text, "  {:<ids$} columns: {}{details}{refresh}", "", columns.join(", "));
     }
     text
 }
@@ -155,20 +189,25 @@ fn view_more(view: &unifyterm_plugin::manifest::View) -> String {
 fn tools_lines(name: &str, m: &Manifest) -> String {
     let mut text = String::from("\ntools for agents (ut mcp)\n");
     let made = unifyterm_plugin::made::list(name, m);
+    let own: Vec<String> = m.tools.iter().map(|tool| format!("{name}_{}", tool.name)).collect();
+    let shown_names =
+        made.iter().map(|made| made["name"].as_str().unwrap_or_default()).chain(own.iter().map(String::as_str));
+    let tools = width_of(TOOL_LEAST, shown_names);
     for made in &made {
         let shown = made["name"].as_str().unwrap_or_default();
-        let _ = writeln!(text, "  {shown:<24} made by UnifyTerm from the views");
+        let _ = writeln!(text, "  {shown:<tools$} made by UnifyTerm from the views");
     }
     let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
     for tool in &m.tools {
         let shown = format!("{name}_{}", tool.name);
         if given.iter().any(|kept| kept.name == tool.name) {
             let kind = if tool.read_only { "read only" } else { "draft" };
-            let _ = writeln!(text, "  {shown:<24} {}  {kind}", tool.title);
+            let _ = writeln!(text, "  {shown:<tools$} {}  {kind}", tool.title);
         } else if tool.sends {
-            let _ = writeln!(text, "  {shown:<24} {}  sends: given to agents only with agents = \"send\"", tool.title);
+            let _ =
+                writeln!(text, "  {shown:<tools$} {}  sends: given to agents only with agents = \"send\"", tool.title);
         } else {
-            let _ = writeln!(text, "  {shown:<24} not given to agents: it neither only reads nor only drafts");
+            let _ = writeln!(text, "  {shown:<tools$} not given to agents: it neither only reads nor only drafts");
         }
     }
     if m.tools.is_empty() && made.is_empty() {
@@ -224,32 +263,28 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
     if m.views.is_empty() {
         text.push_str("  (none)\n");
     }
+    let ids = width_of(ID_LEAST, m.views.iter().map(|view| view.id.as_str()));
+    let kinds = width_of(KIND_LEAST, m.views.iter().map(|view| kind_name(view.kind)));
     for view in &m.views {
         let filters =
             if view.filters.is_empty() { String::new() } else { format!("  filters: {}", view.filters.join(", ")) };
-        let kind = match view.kind {
-            ViewKind::Inbox => "inbox",
-            ViewKind::Agenda => "agenda",
-            ViewKind::Table => "table",
-            ViewKind::Log => "log",
-            ViewKind::Chart => "chart",
-            ViewKind::Timeline => "timeline",
-            ViewKind::Sources => "sources",
-            ViewKind::Unknown => "?",
-        };
+        let kind = kind_name(view.kind);
+
         let side = if view.place == Place::Side { "  also at the side" } else { "" };
         let side = if view.listed() { side } else { "  opened from a row" };
         let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
         let read = if view.agents == ViewAgents::Read { "  agents may read" } else { "" };
         let propose = if view.proposals() { "  agents may propose" } else { "" };
-        let _ = writeln!(text, "  {:<12} {kind:<6} \"{}\"{filters}{side}{keys}{read}{propose}", view.id, view.title);
-        text.push_str(&view_more(view));
+        let _ =
+            writeln!(text, "  {:<ids$} {kind:<kinds$} \"{}\"{filters}{side}{keys}{read}{propose}", view.id, view.title);
+        text.push_str(&view_more(view, ids));
     }
     text.push_str(&rules_line(&m.rules));
     text.push_str("\nactions\n");
     if m.actions.is_empty() {
         text.push_str("  (none)\n");
     }
+    let actions = width_of(ID_LEAST, m.actions.iter().map(|action| action.id.as_str()));
     for action in &m.actions {
         let on = match action.on {
             Scope::View => "view",
@@ -266,7 +301,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             Some(Input::Form(form)) => format!("  input: a form of {} fields", form.fields.len()),
             Some(Input::Unknown(_)) | None => String::new(),
         };
-        let _ = writeln!(text, "  {:<12} {key}  on {on}{sends}{many}{asks}{input}", action.id);
+        let _ = writeln!(text, "  {:<actions$} {key}  on {on}{sends}{many}{asks}{input}", action.id);
     }
     // A warning, not a refusal: the action still runs in the views where its key is free.
     let clashes = unifyterm_plugin::keys::taken_in(m);
@@ -941,6 +976,33 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_widens_its_column_and_never_runs_into_what_follows() {
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "logs", "kind": "log", "title": "Logs"},
+            {"id": "a_long_timeline", "kind": "timeline", "title": "Hour", "components": [{"type": "timeline"}]},
+        ]))
+        .expect("views");
+        m.actions = serde_json::from_value(serde_json::json!([
+            {"id": "logs", "title": "Logs", "key": "l", "on": "item"},
+            {"id": "timeline_logs", "title": "Logs", "key": "v", "on": "item"},
+        ]))
+        .expect("actions");
+        m.tools = serde_json::from_value(
+            serde_json::json!([{"name": "a_tool_with_a_long_name", "title": "Long", "readOnly": true}]),
+        )
+        .expect("tools");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        // The ids 15 wide, the kinds 8: a space at least after each, the rest lined up.
+        assert!(text.contains("  logs            log      \"Logs\""), "{text}");
+        assert!(text.contains("  a_long_timeline timeline \"Hour\""), "{text}");
+        assert!(text.contains("\n                  components: timeline\n"), "under the kind: {text}");
+        assert!(text.contains("  logs          l  on item"), "{text}");
+        assert!(text.contains("  timeline_logs v  on item"), "{text}");
+        assert!(text.contains("  fake_a_tool_with_a_long_name Long  read only"), "{text}");
+    }
+
+    #[test]
     fn check_lists_a_table_s_columns_and_the_actions_on_every_row_marked() {
         let mut m = manifest();
         m.views = serde_json::from_value(serde_json::json!([
@@ -1017,7 +1079,7 @@ mod tests {
         m.tools.clear();
         let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
         for line in [
-            "  chats        inbox  \"Chats\"  agents may read\n",
+            "  chats        inbox   \"Chats\"  agents may read\n",
             "  feeds        sources \"Feeds\"  agents may propose\n",
             "\ntools for agents (ut mcp)\n  fake_read                made by UnifyTerm from the views\n  fake_propose             made by UnifyTerm from the views\n",
         ] {
@@ -1053,7 +1115,7 @@ mod tests {
         .expect("views");
         let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
         for line in [
-            "  articles     inbox  \"Feeds\"\n               components: list, detail\n",
+            "  articles     inbox   \"Feeds\"\n               components: list, detail\n",
             "  feeds        sources \"Sources\"\n               components: sources\n               fields: url, token (secret) (may be changed)\n",
         ] {
             assert!(text.contains(line), "{line:?} in {text}");
