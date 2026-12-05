@@ -49,7 +49,7 @@ const LOCK_AGAIN: Duration = Duration::from_secs(30);
 /// What the view tells the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MailEvent {
-    /// Esc: the terminal again.
+    /// q: the terminal again.
     Leave,
     /// A mailbox signed in again: its sync starts again with what lets it in now.
     SignedIn,

@@ -67,7 +67,7 @@ pub(crate) const LOG_KEEP_DEFAULT: usize = log::KEEP_DEFAULT;
 /// What the view tells the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PluginEvent {
-    /// Esc or q: the terminal again.
+    /// q: the terminal again.
     Leave,
     /// A command to run in a new tab: an action's answer asked for it, and the person said yes.
     OpenTab { title: String, command: Vec<String> },
@@ -2516,7 +2516,7 @@ const EVERYWHERE_HELP: [(&str, &str); 7] = [
     ("f F", "filter"),
     ("[ ]", "view before, next view"),
     ("/", "search"),
-    ("q, Esc", "the terminal"),
+    ("q", "the terminal"),
     ("?", "these keys"),
 ];
 

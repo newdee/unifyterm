@@ -210,7 +210,7 @@ fn the_keys_ask_for_what_the_table_does_and_leave_the_rest() {
     assert_eq!(asked_of(&key("space", Some(' ')), 0), Some(Asked::Mark));
     assert_eq!(asked_of(&key("enter", None), 0), Some(Asked::Details));
     assert_eq!(asked_of(&key("escape", None), 2), Some(Asked::Unmark), "Esc clears the marks first");
-    assert_eq!(asked_of(&key("escape", None), 0), None, "and with none, leaves (the inbox's)");
+    assert_eq!(asked_of(&key("escape", None), 0), None, "and with none, the inbox's (which does not leave)");
     for (name, typed) in [("slash", Some('/')), ("f", Some('f')), ("r", Some('r')), ("q", Some('q')), ("tab", None)] {
         assert_eq!(asked_of(&key(name, typed), 0), None, "{name}: another's");
     }

@@ -64,7 +64,7 @@ const HELP: [(&str, &[(&str, &str)]); 7] = [
             ("[ ]", "mailbox before, next mailbox"),
             ("/", "search"),
             ("c", "new mail"),
-            ("q, Esc", "the terminal"),
+            ("q", "the terminal"),
             ("?", "these keys"),
         ],
     ),

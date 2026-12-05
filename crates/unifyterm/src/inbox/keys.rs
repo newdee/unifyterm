@@ -372,12 +372,14 @@ fn normal_key<Id: Clone + PartialEq, P: Clone>(nav: &mut Nav<P>, key: &Key, fact
             return Outcome::Do(Step::SideEnter(at));
         }
         ("tab", _) => nav.zone = nav.zone.turned(if key.shift { -1 } else { 1 }, facts.zones),
-        // Esc takes the search away first; with none, as q, back to the terminal.
+        // Esc takes the search away; else nothing: the keys are in NORMAL already, and Esc never
+        // leaves (pressed out of habit, after writing or selecting, it would). `q` is the terminal.
         ("escape", _) if nav.searching.is_some() => {
             nav.searching = None;
             return Outcome::Do(Step::Searched);
         }
-        ("escape", _) | (_, Some('q')) => return Outcome::Do(Step::Leave),
+        ("escape", _) => return Outcome::Done,
+        (_, Some('q')) => return Outcome::Do(Step::Leave),
         // A zone by its number; 4 where there is no [4] goes nowhere.
         (_, Some(digit @ '1'..='4')) => {
             let zone = Zone::ALL[usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1')];

@@ -1,7 +1,8 @@
 //! The plugins' column at the terminal's right (`docs/plan-plugins.md`, `side`): each running
 //! plugin's views that say `place: "side"` (new messages, a build's state), their items in short
 //! rows, while the terminal is used. `keys.side` shows it and goes to it; `j`/`k` choose, Enter
-//! opens the plugin's whole view at the item, Esc goes back. Nothing here sends anything.
+//! opens the plugin's whole view at the item, `q` goes back (Esc does not, as in a view). Nothing
+//! here sends anything.
 
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -382,7 +383,9 @@ impl PluginSide {
                     cx.emit(open);
                 }
             }
-            ("escape", _) | (_, Some('q')) => cx.emit(SideEvent::Leave),
+            // Esc never leaves, as in a plugin's view: taken, so that the terminal does not get it.
+            ("escape", _) => {}
+            (_, Some('q')) => cx.emit(SideEvent::Leave),
             _ => return,
         }
         cx.stop_propagation();

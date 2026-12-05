@@ -72,7 +72,9 @@ fn everywhere_keys_say_what_is_to_be_done() {
     for zone in Zone::ALL {
         let mut keys = nav(zone);
         assert_eq!(take(&mut keys, &key("q"), &facts), Outcome::Do(Step::Leave), "{zone:?}");
-        assert_eq!(take(&mut keys, &key("escape"), &facts), Outcome::Do(Step::Leave));
+        // Esc never leaves: in NORMAL with nothing to take away, it does nothing, in every zone.
+        assert_eq!(take(&mut keys, &key("escape"), &facts), Outcome::Done, "{zone:?}");
+        assert_eq!((keys.zone, keys.mode), (zone, Mode::Normal), "Esc moves nothing: {zone:?}");
         assert_eq!(take(&mut keys, &key("c"), &facts), Outcome::Do(Step::New));
         assert_eq!(take(&mut keys, &key("f"), &facts), Outcome::Do(Step::Filter(1)));
         assert_eq!(take(&mut keys, &key("F"), &facts), Outcome::Do(Step::Filter(-1)));
@@ -231,7 +233,7 @@ fn slash_searches_until_enter_or_esc_and_esc_in_normal_clears_it_first() {
     assert!(!keys.typing_search() && keys.searching.is_some(), "Enter: the search stays, keys are commands again");
     assert_eq!(take(&mut keys, &key("escape"), &facts), Outcome::Do(Step::Searched), "Esc clears the search first");
     assert_eq!(keys.searching, None);
-    assert_eq!(take(&mut keys, &key("escape"), &facts), Outcome::Do(Step::Leave), "then leaves");
+    assert_eq!(take(&mut keys, &key("escape"), &facts), Outcome::Done, "then nothing: Esc never leaves");
     take(&mut keys, &key("/"), &facts);
     take(&mut keys, &key("escape"), &facts);
     assert_eq!((keys.mode, keys.searching.clone()), (Mode::Normal, None), "Esc while typing: no search");
