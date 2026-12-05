@@ -23,16 +23,24 @@
 //! `broken` (numbers of all that are asked for and never given), `FAKE_CONTAINERS_PANELS` (or
 //! `--panels`; 0.26): rules color the CPU and memory, a column and the numbers show the CPU's trend,
 //! the CPU chart its steps, the logs their volume (and the last twenty minutes' lines at once), and
-//! a timeline, History, the containers' states over the last hour (`c` its row's CPU).
+//! a timeline, History, the containers' states over the last hour (`c` its row's CPU);
+//! `FAKE_CONTAINERS_LATE` (0.26.2): History's first read refused while it is being read, and the view
+//! said changed 2 seconds later, as a plugin does that reads slowly.
 
 use std::io::{BufRead as _, Write as _};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use unifyterm_plugin::types::{Level, LogEnded, LogLine, LogLines};
 use unifyterm_plugin::wire::{self, Incoming, Notice};
+
+/// Whether History was refused once already (`FAKE_CONTAINERS_LATE`).
+static REFUSED_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// How long History takes to be read, with `FAKE_CONTAINERS_LATE`.
+const READ_LATE: Duration = Duration::from_secs(2);
 
 /// How often an open stream says a line.
 const LINE_EVERY: Duration = Duration::from_millis(400);
@@ -608,6 +616,22 @@ fn run(params: &Value, removed: &Mutex<Vec<String>>) -> Result<Value, (i64, Stri
     }
 }
 
+/// With `FAKE_CONTAINERS_LATE`, whether this read of History is refused: the first only, the view
+/// said changed when it has been read.
+fn refused_while_reading(out: &Arc<Mutex<std::io::Stdout>>) -> bool {
+    if std::env::var_os("FAKE_CONTAINERS_LATE").is_none() || REFUSED_ONCE.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let out = Arc::clone(out);
+    std::thread::spawn(move || {
+        std::thread::sleep(READ_LATE);
+        if let Ok(line) = wire::notification("view/changed", &json!({"view": "history"})) {
+            send(&out, &line);
+        }
+    });
+    true
+}
+
 fn answer(
     method: &str,
     params: &Value,
@@ -697,7 +721,12 @@ fn main() {
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let Ok(Incoming::Request { id, method, params }) = wire::decode(&line) else { continue };
-        let reply = match answer(&method, &params, &open, &removed) {
+        let answered = if method == "spans/list" && refused_while_reading(&out) {
+            Err((wire::INVALID_PARAMS, "reading the containers' history…".to_owned()))
+        } else {
+            answer(&method, &params, &open, &removed)
+        };
+        let reply = match answered {
             Ok(result) => wire::response(&id, &result),
             Err((code, message)) => wire::error_response(&id, code, &message),
         };

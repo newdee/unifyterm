@@ -138,6 +138,68 @@ enum Tone {
     Wrong,
 }
 
+/// What the view reads of the plugin: each answers with its own kind of answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Items,
+    Thread,
+    Rows,
+    Details,
+    Stats,
+    Series,
+    Spans,
+    Sources,
+    Week,
+    Log,
+}
+
+impl Read {
+    /// Whether `answer` is the kind this read asks for.
+    const fn answered_by(self, answer: &Answer) -> bool {
+        matches!(
+            (self, answer),
+            (Self::Items, Answer::List(_))
+                | (Self::Thread, Answer::Thread(_))
+                | (Self::Rows, Answer::Rows(_))
+                | (Self::Details, Answer::Row(_))
+                | (Self::Stats, Answer::Stats(_))
+                | (Self::Series, Answer::Series(_))
+                | (Self::Spans, Answer::Spans(_))
+                | (Self::Sources, Answer::Sources(_))
+                | (Self::Week, Answer::Events(_))
+                | (Self::Log, Answer::LogOpened(_))
+        )
+    }
+}
+
+/// What `read` got: the answer, when it is of the kind asked; else what the note says of it.
+fn answer_of(read: Read, got: Result<Answer, String>) -> Result<Answer, String> {
+    let said = match got {
+        Ok(answer) if read.answered_by(&answer) => return Ok(answer),
+        Ok(_) => "the plugin answered something else".to_owned(),
+        Err(why) => why,
+    };
+    // The line of numbers is read beside the view's own list: its failure says whose it is.
+    Err(if read == Read::Stats { format!("stats: {said}") } else { said })
+}
+
+/// What the view says under it, and whether it is good news.
+type Note = (String, Tone);
+/// A read that failed, and what the note said of it.
+type Failed = (Read, String);
+
+/// The note, and the failed read it says, after `read` went well: that read's failure taken back
+/// while the note still says it; a note said since (an action's) kept.
+fn note_after_read(note: Option<Note>, failed: Option<Failed>, read: Read) -> (Option<Note>, Option<Failed>) {
+    match failed {
+        Some((of, said)) if of == read => {
+            let note = note.filter(|(text, _)| *text != said);
+            (note, None)
+        }
+        failed => (note, failed),
+    }
+}
+
 /// A plugin's view.
 pub(crate) struct PluginView {
     pub(crate) focus: FocusHandle,
@@ -174,7 +236,9 @@ pub(crate) struct PluginView {
     input_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     /// What was written is on its way: it is not sent again till the plugin answers.
     sending: bool,
-    note: Option<(String, Tone)>,
+    note: Option<Note>,
+    /// The read that failed last and what the note said of it: that read going well takes it back.
+    failed_read: Option<Failed>,
     /// How many lists, and conversations, have been asked for: an answer to one asked before the
     /// last is of what no longer shows (another view, another item), and is let go.
     lists_asked: u64,
@@ -254,6 +318,7 @@ impl PluginView {
             input_bounds: None,
             sending: false,
             note: None,
+            failed_read: None,
             lists_asked: 0,
             threads_asked: 0,
             threads_answered: 0,
@@ -570,15 +635,32 @@ impl PluginView {
         // Asked for this row: moving on it does not ask again while the answer comes.
         self.stats.item.clone_from(&item);
         let asked = self.stats.asked;
-        self.ask(Ask::Stats(params), cx, move |this, got, _| match got {
-            _ if asked != this.stats.asked => {}
-            Ok(Answer::Stats(list)) => this.stats.read(list.stats, item),
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => {
-                this.stats.read(Vec::new(), item);
-                this.note = Some((format!("stats: {why}"), Tone::Wrong));
+        self.ask(Ask::Stats(params), cx, move |this, got, _| {
+            if asked != this.stats.asked {
+                return;
             }
+            // Numbers that could not be read are not drawn: none rather than those of before.
+            let stats = match this.read_said(Read::Stats, got) {
+                Ok(Answer::Stats(list)) => list.stats,
+                _ => Vec::new(),
+            };
+            this.stats.read(stats, item);
         });
+    }
+
+    /// What `read` got, when it is of the kind asked; its failure said in the note otherwise. Gone
+    /// well, a failure of the same read said before is taken back (a list read again every few
+    /// seconds that failed once does not say so for ever).
+    fn read_said(&mut self, read: Read, got: Result<Answer, String>) -> Result<Answer, String> {
+        let answer = answer_of(read, got);
+        match &answer {
+            Ok(_) => (self.note, self.failed_read) = note_after_read(self.note.take(), self.failed_read.take(), read),
+            Err(said) => {
+                self.failed_read = Some((read, said.clone()));
+                self.note = Some((said.clone(), Tone::Wrong));
+            }
+        }
+        answer
     }
 
     /// The numbers drawn: those of the row at the cursor only, when they follow the row.
@@ -635,12 +717,13 @@ impl PluginView {
         };
         self.lists_asked += 1;
         let asked = self.lists_asked;
-        self.ask(Ask::List(params), cx, move |this, got, _| match got {
-            _ if asked != this.lists_asked => {}
+        self.ask(Ask::List(params), cx, move |this, got, _| {
             // A conversation chosen that the list no longer has stays shown; no key acts on it.
-            Ok(Answer::List(page)) => this.items = page.items,
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+            if asked == this.lists_asked
+                && let Ok(Answer::List(page)) = this.read_said(Read::Items, got)
+            {
+                this.items = page.items;
+            }
         });
     }
 
@@ -740,11 +823,12 @@ impl PluginView {
         self.chart.asked += 1;
         self.chart.asked_at = Some(std::time::Instant::now());
         let asked = self.chart.asked;
-        self.ask(Ask::Series(params), cx, move |this, got, _| match got {
-            _ if asked != this.chart.asked => {}
-            Ok(Answer::Series(list)) => this.chart.read(list),
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+        self.ask(Ask::Series(params), cx, move |this, got, _| {
+            if asked == this.chart.asked
+                && let Ok(Answer::Series(list)) = this.read_said(Read::Series, got)
+            {
+                this.chart.read(list);
+            }
         });
     }
 
@@ -826,11 +910,12 @@ impl PluginView {
         self.timeline.asked += 1;
         self.timeline.asked_at = Some(std::time::Instant::now());
         let asked = self.timeline.asked;
-        self.ask(Ask::Spans(params), cx, move |this, got, _| match got {
-            _ if asked != this.timeline.asked => {}
-            Ok(Answer::Spans(list)) => this.timeline.read(list),
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+        self.ask(Ask::Spans(params), cx, move |this, got, _| {
+            if asked == this.timeline.asked
+                && let Ok(Answer::Spans(list)) = this.read_said(Read::Spans, got)
+            {
+                this.timeline.read(list);
+            }
         });
     }
 
@@ -890,7 +975,7 @@ impl PluginView {
         self.close_log(cx);
         (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
         // What was said of the view before is not of this one.
-        self.note = None;
+        (self.note, self.failed_read) = (None, None);
         // Nothing of the view before stays; what was asked of it is still counted, so its answers
         // are let go.
         self.table = self.table.fresh();
@@ -967,9 +1052,11 @@ impl PluginView {
         self.table.asked += 1;
         self.table.asked_at = Some(std::time::Instant::now());
         let asked = self.table.asked;
-        self.ask(Ask::Rows(params), cx, move |this, got, cx| match got {
-            _ if asked != this.table.asked => {}
-            Ok(Answer::Rows(rows)) => {
+        self.ask(Ask::Rows(params), cx, move |this, got, cx| {
+            if asked != this.table.asked {
+                return;
+            }
+            if let Ok(Answer::Rows(rows)) = this.read_said(Read::Rows, got) {
                 // The cursor stays on its row; that row gone, at the place it was at.
                 let before = this.table.at(&this.table_shown());
                 this.table.read(rows, page);
@@ -983,8 +1070,6 @@ impl PluginView {
                 }
                 this.read_stats_of_row(cx);
             }
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
         });
     }
 
@@ -994,9 +1079,11 @@ impl PluginView {
         self.table.asked += 1;
         let asked = self.table.asked;
         let params = unifyterm_plugin::types::SourcesListParams { view };
-        self.ask(Ask::Sources(params), cx, move |this, got, _| match got {
-            _ if asked != this.table.asked => {}
-            Ok(Answer::Sources(list)) => {
+        self.ask(Ask::Sources(params), cx, move |this, got, _| {
+            if asked != this.table.asked {
+                return;
+            }
+            if let Ok(Answer::Sources(list)) = this.read_said(Read::Sources, got) {
                 let before = this.table.at(&this.table_shown());
                 let rows = sources::rows(&list.sources, &list.proposals, &this.source_fields().0);
                 this.table.read(rows, table::Page::First);
@@ -1006,8 +1093,6 @@ impl PluginView {
                 this.table.put(&shown, at);
                 this.table_scroll.scroll_to_item(at);
             }
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
         });
     }
 
@@ -1216,11 +1301,12 @@ impl PluginView {
         }
         self.table.details_asked += 1;
         let asked = self.table.details_asked;
-        self.ask(Ask::Row(RowGetParams { view, id: id.clone() }), cx, move |this, got, _| match got {
-            _ if asked != this.table.details_asked => {}
-            Ok(Answer::Row(details)) => this.table.details = Some((id, details)),
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+        self.ask(Ask::Row(RowGetParams { view, id: id.clone() }), cx, move |this, got, _| {
+            if asked == this.table.details_asked
+                && let Ok(Answer::Row(details)) = this.read_said(Read::Details, got)
+            {
+                this.table.details = Some((id, details));
+            }
         });
     }
 
@@ -1303,7 +1389,7 @@ impl PluginView {
         self.log.stream = log::Stream::Opening(asked);
         // Lines kept for an open that was let go are of no stream this one may be.
         self.log.early.clear();
-        self.ask(Ask::LogOpen(params), cx, move |this, got, cx| match got {
+        self.ask(Ask::LogOpen(params), cx, move |this, got, cx| match this.read_said(Read::Log, got) {
             Ok(Answer::LogOpened(opened)) if this.log.stream == log::Stream::Opening(asked) => {
                 // Lines the plugin sent before its answer came are its stream's first.
                 let early = std::mem::take(&mut this.log.early);
@@ -1316,13 +1402,13 @@ impl PluginView {
             }
             // Opened after it was no longer wanted (hidden, another item): closed again at once.
             Ok(Answer::LogOpened(opened)) => this.send_close(opened.stream, cx),
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
+            // Another kind of answer cannot be: `read_said` lets only this one through.
+            Ok(_) => {}
             Err(why) => {
                 if this.log.stream == log::Stream::Opening(asked) {
-                    this.log.stream = log::Stream::Ended(why.clone());
+                    this.log.stream = log::Stream::Ended(why);
                     this.log.early.clear();
                 }
-                this.note = Some((why, Tone::Wrong));
             }
         });
     }
@@ -1666,11 +1752,12 @@ impl PluginView {
         };
         self.agenda.asked += 1;
         let asked = self.agenda.asked;
-        self.ask(Ask::Events(params), cx, move |this, got, _| match got {
-            _ if asked != this.agenda.asked => {}
-            Ok(Answer::Events(list)) => this.agenda.read(monday, list.events),
-            Ok(_) => this.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => this.note = Some((why, Tone::Wrong)),
+        self.ask(Ask::Events(params), cx, move |this, got, _| {
+            if asked == this.agenda.asked
+                && let Ok(Answer::Events(list)) = this.read_said(Read::Week, got)
+            {
+                this.agenda.read(monday, list.events);
+            }
         });
     }
 
@@ -1740,13 +1827,9 @@ impl PluginView {
             return;
         }
         self.threads_answered = asked;
-        match got {
-            Ok(Answer::Thread(thread)) => {
-                self.nav.message_at = threads::cursor_after(self.thread.as_ref(), self.nav.message_at, &thread, cursor);
-                self.thread = Some(thread);
-            }
-            Ok(_) => self.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
-            Err(why) => self.note = Some((why, Tone::Wrong)),
+        if let Ok(Answer::Thread(thread)) = self.read_said(Read::Thread, got) {
+            self.nav.message_at = threads::cursor_after(self.thread.as_ref(), self.nav.message_at, &thread, cursor);
+            self.thread = Some(thread);
         }
     }
 
@@ -4126,6 +4209,42 @@ fn listed_at(views: &[View], shown: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_takes_only_its_own_kind_of_answer_and_says_why_not() {
+        let spans = || Ok(Answer::Spans(unifyterm_plugin::types::SpansList::default()));
+        assert!(matches!(answer_of(Read::Spans, spans()), Ok(Answer::Spans(_))));
+        assert_eq!(answer_of(Read::Rows, spans()).err().as_deref(), Some("the plugin answered something else"));
+        assert_eq!(answer_of(Read::Spans, Err("no answer came".into())).err().as_deref(), Some("no answer came"));
+        // The line of numbers says whose its failure is: it is read beside the view's own list.
+        let stats = Ok(Answer::Stats(unifyterm_plugin::types::StatsList::default()));
+        assert!(matches!(answer_of(Read::Stats, stats), Ok(Answer::Stats(_))));
+        assert_eq!(answer_of(Read::Stats, Err("down".into())).err().as_deref(), Some("stats: down"));
+        assert_eq!(answer_of(Read::Stats, spans()).err().as_deref(), Some("stats: the plugin answered something else"));
+    }
+
+    #[test]
+    fn a_read_gone_well_takes_back_its_own_failure_and_nothing_else() {
+        let wrong = |text: &str| Some((text.to_owned(), Tone::Wrong));
+        let failed = |read: Read, text: &str| Some((read, text.to_owned()));
+        // The timeline refused while the plugin was reading, then read: the note goes.
+        let reading = "Reading this pull request's Actions…";
+        assert_eq!(note_after_read(wrong(reading), failed(Read::Spans, reading), Read::Spans), (None, None));
+        // Another read going well: the failure stays, and is still remembered.
+        assert_eq!(
+            note_after_read(wrong("rows: down"), failed(Read::Rows, "rows: down"), Read::Stats),
+            (wrong("rows: down"), failed(Read::Rows, "rows: down"))
+        );
+        // An action said something since: kept; the failure, gone well, is forgotten.
+        let restarted = Some(("restarted 3".to_owned(), Tone::Fine));
+        assert_eq!(
+            note_after_read(restarted.clone(), failed(Read::Rows, "down"), Read::Rows),
+            (restarted.clone(), None)
+        );
+        // Nothing failed: whatever the note says stays.
+        assert_eq!(note_after_read(restarted.clone(), None, Read::Rows), (restarted, None));
+        assert_eq!(note_after_read(None, None, Read::Rows), (None, None));
+    }
 
     #[test]
     fn a_view_of_one_item_is_listed_only_while_it_shows() {
