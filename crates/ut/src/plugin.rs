@@ -8,6 +8,7 @@ use std::io::{self, BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use unicode_width::UnicodeWidthStr;
 use unifyterm_config::{Config, File, Plugin};
 use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::folder;
@@ -78,7 +79,7 @@ fn keys_in_use(config: &Config, name: &str, manifest: &Manifest) -> String {
             None => format!("opens it ({whose})"),
             Some(owner) => format!("not given: {owner} has it"),
         };
-        let _ = writeln!(text, "  {:<views$} {:<keys$} {state}", one.view, one.key);
+        let _ = writeln!(text, "  {} {} {state}", padded(&one.view, views), padded(&one.key, keys));
     }
     text
 }
@@ -92,10 +93,16 @@ const KEY_LEAST: usize = 14;
 /// The least width of a tool's name for agents.
 const TOOL_LEAST: usize = 24;
 
-/// The width of a column of `names`: the longest of them, never under `least`, so a long name never
-/// runs into what follows it and short ones line up as they always did.
+/// The width of a column of `names` on a terminal: the widest of them, never under `least`, so a
+/// long name never runs into what follows it and short ones line up as they always did.
 fn width_of<'a>(least: usize, names: impl Iterator<Item = &'a str>) -> usize {
-    names.map(|name| name.chars().count()).fold(least, usize::max)
+    names.map(UnicodeWidthStr::width).fold(least, usize::max)
+}
+
+/// `name` and the spaces after it that make it `width` wide on a terminal: a character as wide as
+/// two (Chinese, say) counted so, which `format!`'s width does not.
+fn padded(name: &str, width: usize) -> String {
+    format!("{name}{}", " ".repeat(width.saturating_sub(name.width())))
 }
 
 /// A view's kind, as the manifest writes it.
@@ -194,20 +201,19 @@ fn tools_lines(name: &str, m: &Manifest) -> String {
         made.iter().map(|made| made["name"].as_str().unwrap_or_default()).chain(own.iter().map(String::as_str));
     let tools = width_of(TOOL_LEAST, shown_names);
     for made in &made {
-        let shown = made["name"].as_str().unwrap_or_default();
-        let _ = writeln!(text, "  {shown:<tools$} made by UnifyTerm from the views");
+        let shown = padded(made["name"].as_str().unwrap_or_default(), tools);
+        let _ = writeln!(text, "  {shown} made by UnifyTerm from the views");
     }
     let given: Vec<_> = m.agents_tools(Agents::Draft).collect();
     for tool in &m.tools {
-        let shown = format!("{name}_{}", tool.name);
+        let shown = padded(&format!("{name}_{}", tool.name), tools);
         if given.iter().any(|kept| kept.name == tool.name) {
             let kind = if tool.read_only { "read only" } else { "draft" };
-            let _ = writeln!(text, "  {shown:<tools$} {}  {kind}", tool.title);
+            let _ = writeln!(text, "  {shown} {}  {kind}", tool.title);
         } else if tool.sends {
-            let _ =
-                writeln!(text, "  {shown:<tools$} {}  sends: given to agents only with agents = \"send\"", tool.title);
+            let _ = writeln!(text, "  {shown} {}  sends: given to agents only with agents = \"send\"", tool.title);
         } else {
-            let _ = writeln!(text, "  {shown:<tools$} not given to agents: it neither only reads nor only drafts");
+            let _ = writeln!(text, "  {shown} not given to agents: it neither only reads nor only drafts");
         }
     }
     if m.tools.is_empty() && made.is_empty() {
@@ -275,8 +281,12 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         let keys = if view.keys.is_empty() { String::new() } else { format!("  keys: {}", view.keys.join(", ")) };
         let read = if view.agents == ViewAgents::Read { "  agents may read" } else { "" };
         let propose = if view.proposals() { "  agents may propose" } else { "" };
-        let _ =
-            writeln!(text, "  {:<ids$} {kind:<kinds$} \"{}\"{filters}{side}{keys}{read}{propose}", view.id, view.title);
+        let _ = writeln!(
+            text,
+            "  {} {kind:<kinds$} \"{}\"{filters}{side}{keys}{read}{propose}",
+            padded(&view.id, ids),
+            view.title
+        );
         text.push_str(&view_more(view, ids));
     }
     text.push_str(&rules_line(&m.rules));
@@ -301,7 +311,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             Some(Input::Form(form)) => format!("  input: a form of {} fields", form.fields.len()),
             Some(Input::Unknown(_)) | None => String::new(),
         };
-        let _ = writeln!(text, "  {:<actions$} {key}  on {on}{sends}{many}{asks}{input}", action.id);
+        let _ = writeln!(text, "  {} {key}  on {on}{sends}{many}{asks}{input}", padded(&action.id, actions));
     }
     // A warning, not a refusal: the action still runs in the views where its key is free.
     let clashes = unifyterm_plugin::keys::taken_in(m);
@@ -1000,6 +1010,17 @@ mod tests {
         assert!(text.contains("  logs          l  on item"), "{text}");
         assert!(text.contains("  timeline_logs v  on item"), "{text}");
         assert!(text.contains("  fake_a_tool_with_a_long_name Long  read only"), "{text}");
+        // A name of characters as wide as two (Chinese): counted so, the columns after it still line up.
+        let mut m = manifest();
+        m.views = serde_json::from_value(serde_json::json!([
+            {"id": "容器一览表的视图", "kind": "table", "title": "Wide", "columns": [{"id": "a", "title": "A"}]},
+            {"id": "logs", "kind": "log", "title": "Logs"},
+        ]))
+        .expect("views");
+        let text = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        assert!(text.contains("  容器一览表的视图 table  \"Wide\""), "16 wide: {text}");
+        assert!(text.contains("  logs             log    \"Logs\""), "{text}");
+        assert!(text.contains("\n                   columns: A\n"), "under the kind: {text}");
     }
 
     #[test]
