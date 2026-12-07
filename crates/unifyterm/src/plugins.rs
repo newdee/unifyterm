@@ -843,6 +843,12 @@ mod tests {
         assert!(free.is_some(), "stop returned before the plugin had ended");
     }
 
+    /// The run of `name` as its stop: held, it cannot be freed and its place given to a new run's,
+    /// so that being the same one is told by `Arc::ptr_eq`.
+    fn stop_of(plugins: &Plugins, name: &str) -> Option<Arc<Stop>> {
+        plugins.running.iter().find(|one| one.name == name).map(|one| Arc::clone(&one.stop))
+    }
+
     #[test]
     fn new_settings_start_and_end_only_the_plugins_that_changed() {
         let data = tempfile::tempdir().expect("a folder");
@@ -862,15 +868,11 @@ mod tests {
             names.iter().all(|name| plugins.one(name).is_some_and(|one| one.state == State::Up))
         };
         assert!(up(&mut plugins, &["a", "b"]), "both said hello");
-        let a_thread = plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop));
+        let a_run = stop_of(&plugins, "a").expect("a runs");
         // b changes (a key), c is new, a stays as it is.
         let changed = format!("{both}\nkeys = [\"f9\"]\n[plugins.c]\ncommand = [\"{tiny}\"]");
         plugins.update(&settings(&changed), &Given::default());
-        assert_eq!(
-            plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop)),
-            a_thread,
-            "a runs on"
-        );
+        assert!(stop_of(&plugins, "a").is_some_and(|now| Arc::ptr_eq(&now, &a_run)) && !a_run.stopped(), "a runs on");
         assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Up), "and is shown as it was");
         assert_eq!(plugins.one("b").map(|one| one.state.clone()), Some(State::Starting), "b starts again");
         assert_eq!(plugins.one("c").map(|one| one.state.clone()), Some(State::WithItsView), "c is shown");
@@ -897,15 +899,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Up));
-        let thread =
-            |plugins: &Plugins| plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop));
-        let first = thread(&plugins);
+        let first = stop_of(&plugins, "a").expect("a runs");
         plugins.update(&settings(&text), &english);
-        assert_eq!(thread(&plugins), first, "the same: runs on");
+        assert!(stop_of(&plugins, "a").is_some_and(|now| Arc::ptr_eq(&now, &first)), "the same: runs on");
+        assert!(!first.stopped());
         plugins.update(&settings(&text), &Given { locale: "zh-CN".into(), ..english });
-        assert_ne!(thread(&plugins), first, "another language: started again");
+        assert!(first.stopped(), "another language: the run is ended");
+        assert!(stop_of(&plugins, "a").is_some_and(|now| !Arc::ptr_eq(&now, &first)), "and started again");
         assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Starting));
         assert_eq!(plugins.given.locale, "zh-CN");
+        plugins.stop();
     }
 
     #[test]
