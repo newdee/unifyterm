@@ -1,5 +1,26 @@
 # 验收记录
 
+## 2026-12-07 · 插件跟着用户选的语言；源列表按语言显示（0.31.0）
+
+用户要插件的文字也能按语言显示，"读不到的时候就不显示也行"。先查现状：插件清单是插件对 `initialize` 的回答，插件已经按 `locale` 选语言，所以清单不需要新格式。缺两处：
+
+- `locale` 只取系统语言，不看 `language.shown`。系统中文、选了 en，插件仍是中文。
+- 源列表 `plugins.json` 在插件运行前显示（插件页的可安装列表、`ut plugin search`），插件没有机会选语言。
+
+改了什么：
+
+- `Language::tag()`：没选时用系统的；选了时，系统是同一种语言就保留系统的地区（`zh-TW`），否则用 `en`、`zh-CN`。系统语言的解析从 plugin 移到 config（`system_tag`），plugin 不再依赖 sys-locale。`InitializeParams::from_host` 多一个 `locale` 参数，四个调用方（窗口、插件页、`ut mcp`、`ut plugin`）都传设置里的语言。
+- 窗口把每个插件共用的启动参数收成 `plugins::Given`（`key_command` 和 `locale`），任何一个变了就重启所有插件。顺带修了一个旧问题：原来 `main.rs` 只在 `config.plugins` 变了时才调用 `update`，只改 `secrets.key_command` 时插件不会重启（邮箱会）。定性：结构问题，条件只看了两个输入中的一个。全仓查了其他用 `key_command` 的地方：邮箱在 `config.secrets` 变化时就重启，没有同样的问题。
+- 源列表每个插件可以写 `translations: {"zh": {"title", "description"}}`。标题和说明分开找：完全相同的标签，再不带地区的，再同一语言的其他地区；都没有就用原文。`format` 不变，旧版宿主跳过这个字段。改语言后，已经读过的源列表重新读一次。
+- `language.shown` 的说明（英文、中文）、README、plan 第 3 节和源列表一节。
+
+0. 第一次检查（不计）：`ut setting` 的测试失败，新的英文说明在 120 列底栏被截断。这是代码的问题（说明太长），缩短后通过。Review 又发现三处：`crates/plugin/Cargo.toml` 被我写成 CRLF；`zh-TW` 只有标题时，说明退回英文而不用 `zh` 的中文；改语言后插件页缓存的源列表仍是旧语言。都改了，重新计。
+1. 机制通路（干净 1）：真进程端到端（`scratchpad/language-check.ps1`，临时设置和数据目录，跑完删除），本机系统语言 zh-CN。`ut mcp` 下假插件收到的语言：选 en 时 `en`，选 zh 时 `zh-CN`，不选时 `zh-CN`。`ut plugin search`：选 en 显示 "Feishu / Chats"，选 zh 显示 "飞书 / 聊天"。变异：语言变化不触发重启，`another_language_starts_every_plugin_again_and_the_same_one_none` 失败。逐项回退的旧写法在新期望下失败（`zh-TW` 得到 "Chats"）。
+2. 代码正确性（干净 2）：读最终 diff（14 个文件）。同一级有多个候选时按标签字母序取，结果确定；读到一半时语言变了，后开始的读取胜出；`Offered`、`Catalog` 都没有 `deny_unknown_fields`（rg 0 处），旧宿主读得了带 `translations` 的列表。`ut plugin check -- PROGRAM` 读不了设置时用系统语言，注释写明原因。config 63、plugin 63/17/12/9、ut 145/4/4/3、窗口 345 个测试通过，整个 workspace clippy 0 条，docs-check 0 项失败。
+3. 可复现、边界（干净 3）：端到端连跑 2 次逐字节相同；config、plugin、ut 的测试连跑 2 次数字相同。边界由测试覆盖：列表里没有这种语言、空白的标题、大小写不同的标签（`ZH-hk`）、只有说明的翻译、没有翻译的插件（写回时也没有这个字段）。
+
+第 1、2、3 轮连续三轮干净，验收通过。窗口里改语言后插件页重新读源列表，这一处只有代码阅读，没有在窗口里实测。
+
 ## 2026-12-07 · 插件工具的等待时间、问用户、发送锁（0.30.0）
 
 ut-plugins 为 mcp 0.2.0（`mcp_call`）提出三项要求，它那边的用户已定。我回复同意，并改了几处细节（一次调用只能问一次、按插件分开、超时记成"可能已发"、位置用文件不写进日志）。
