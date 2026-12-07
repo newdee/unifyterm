@@ -16,9 +16,10 @@ function Compare-Sets([string]$what, [string[]]$code, [string[]]$documented) {
         $(if ($missing) { "; not in the README: $($missing -join ', ')" }), $(if ($extra) { "; not in the code: $($extra -join ', ')" })
 }
 
-# Settings: each `pub key:` of each `...Config` section in the settings library (lib.rs, and
-# prompt.rs for [prompt]).
-$config = (& $read 'crates/config/src/lib.rs') + "`n" + (& $read 'crates/config/src/prompt.rs')
+# Settings: each `pub key:` of each `...Config` section in the settings library, in whichever of
+# its files the section is (lib.rs, prompt.rs for [prompt], language.rs for [language]).
+$config = (Get-ChildItem -LiteralPath (Join-Path $root 'crates/config/src') -Filter *.rs |
+    Sort-Object Name | ForEach-Object { & $read "crates/config/src/$($_.Name)" }) -join "`n"
 $settings = foreach ($section in [regex]::Matches($config, '(?s)pub struct (\w+)Config \{(.*?)\n\}')) {
     if ($section.Groups[1].Value -eq '') { continue }
     foreach ($key in [regex]::Matches($section.Groups[2].Value, 'pub (\w+):')) { "$($section.Groups[1].Value.ToLower()).$($key.Groups[1].Value)" }

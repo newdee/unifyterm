@@ -1039,6 +1039,24 @@ mod tests {
     }
 
     #[test]
+    fn a_language_written_by_hand_that_is_not_one_is_refused_and_chinese_fits_a_narrow_screen() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[language]\nshown = \"fr\"\n").unwrap();
+        let refused = File::open(&path).err().map(|error| format!("{error:#}"));
+        assert!(
+            refused.as_deref().is_some_and(|why| why.contains("zh")),
+            "said, as any value out of its choices: {refused:?}"
+        );
+        let (_directory, mut screen) = opened("[language]\nshown = \"zh\"\n");
+        assert_eq!(screen.words(), Words::Chinese);
+        for width in [1, 7, 19, 40] {
+            let lines = text(&mut screen, width, 12);
+            assert!(lines.iter().all(|line| line.width() <= width), "{width}: {lines:#?}");
+        }
+    }
+
+    #[test]
     fn the_chosen_setting_stays_on_a_small_screen_and_lines_fit_its_width() {
         let (_directory, mut screen) = opened("");
         press(&mut screen, &[KeyCode::End]);
