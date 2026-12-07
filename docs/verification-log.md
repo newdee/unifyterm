@@ -1,5 +1,22 @@
 # 验收记录
 
+## 2026-12-07 · 插件工具的等待时间、问用户、发送锁（0.30.0）
+
+ut-plugins 为 mcp 0.2.0（`mcp_call`）提出三项要求，它那边的用户已定。我回复同意，并改了几处细节（一次调用只能问一次、按插件分开、超时记成"可能已发"、位置用文件不写进日志）。
+
+改了什么：
+
+- 工具的 `waitSeconds`（1 到 300，不写是 10 秒，超出范围的工具不收并说明原因）。到时没有回答，agent 收到"no answer in N s; it may have been done: look before calling again"。
+- `person/confirm` `{message}` → `{answer}`：新模块 `unifyterm_plugin::confirm`。只在 `ut mcp` 里、agent 调这个插件的工具期间，每次调用一次；每个插件各自一份（`Confirm::fresh`），别的插件在这次调用里问得到 cannot。`ut mcp` 改成另开线程读标准输入：agent 的请求进主循环，agent 对 elicitation 的回答交给正在问的那一方。宿主回答插件请求所用的时间加回到等待时间里。窗口里的宿主总是 cannot。
+- 发送锁：锁里只做计数和占位置（`agents-sending/` 里一个文件），发送在锁外，发完在锁里写一行、放掉位置。定性：结构问题。原来"计数、发送、记下是一步"的前提是发送很快；工具可以花 5 分钟后，这个前提不成立，别的 agent 等锁 30 秒就会失败。
+- 假插件多一个 `delete` 工具（`waitSeconds: 30`，先问用户，按 `ms` 睡一会儿）。文档：plan 第八、九节，README 一句。
+
+1. 机制通路（干净 1）：真进程端到端（`scratchpad/mcp-ask-check.ps1`，临时设置和数据目录，跑完删除）。agent 程序声明 elicitation 并接受：收到"Fake chats (chat) asks: Delete the chat with Lin?"，返回 DELETED，日志 1 行，剩下的位置 0 个。拒绝：not deleted、"no"。没声明：没有发 elicitation，"cannot"。工具测试：用户想 20 秒、删除 12 秒，共 32 秒，超过声明的 30 秒仍然成功；31 秒的删除得到"no answer in 30 s"，日志记成"(no answer in time: it may have been sent)"。变异：去掉"问的时间加回去"，32 秒那个测试在 30.39 秒失败，测试能发现。这一轮有两处失败，都不是代码的问题：一处是我自己测试里先取了列表再追加（期望写错）；另一处是 `cargo test --test tools` 不会重新编译 examples，跑的是旧的假插件（`cargo build --examples` 后通过）。
+2. 代码正确性（干净 2）：读 `tools.rs`、`sent.rs`、`mcp.rs`。数锁在发送前释放（同进程里嵌套发送 5 秒内完成的测试）；不管走哪条路，`confirm.close()` 都会执行；标准输入关闭后两个通道都断开，正在问的那一方得到"no"；made 工具不打开询问。窗口 344、plugin 62/17/12/8、ut 145/4/4/3 个测试通过，整个 workspace clippy 0 条，docs-check 0 项失败。
+3. 可复现、边界（干净 3）：端到端连跑 2 次，输出（去掉时间戳）逐字节相同；plugin 测试连跑 2 次，都是 62、8 个通过。边界由测试覆盖：`waitSeconds` 为 0、301 时不收，为 1、300 时收下；消息截到 500 字；格式坏的位置文件跳过并删掉；满一小时的位置删掉；别的主人的位置不算。
+
+第 1、2、3 轮连续三轮干净，验收通过。没有测"一直拿着锁"的变异（要等 30 秒）；这一项靠嵌套发送的测试推断。
+
 ## 2026-12-07 · 程序用用户的 PATH；ut setting 显示中文（0.29.0）
 
 用户报告：macOS 上终端里能直接用 `gh`，插件却说 "gh is not on PATH"。从 Dock 打开的 UnifyTerm 只有系统的短 `PATH`（`/usr/bin:/bin:/usr/sbin:/sbin`），标签页是 login shell，读了 `.zprofile` 才有 Homebrew。用户随后要求先支持中英两种语言，在 `ut setting` 里设置，主要翻译设置项；"都按推荐来"。
