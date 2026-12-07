@@ -47,25 +47,27 @@ impl Place {
     }
 }
 
-/// Where `program` is: as named when the name is a path, else in this process's `PATH`, else in
-/// the `PATH` of the person's login shell. `None` when it is in none of them. However it was
-/// found, it runs with the person's `PATH` ([`person_path`]).
+/// Where `program` is: as named when the name is a path, else in the person's `PATH`
+/// ([`person_path`]: the login shell's, then this process's own), the one it then runs with: the
+/// program found is the one their shell finds (`python3` is Homebrew's, not the system's). `None`
+/// when it is in none of them.
 #[must_use]
 pub fn place(program: &str) -> Option<Place> {
-    found(program).map(|program| Place { program, path: person_path() })
+    let path = person_path();
+    found(program, path.as_deref()).map(|program| Place { program, path })
 }
 
-/// Where `program` is, as [`place`] looks.
-fn found(program: &str) -> Option<PathBuf> {
+/// Where `program` is, as [`place`] looks, with `person` the person's `PATH` when it is not this
+/// process's own.
+fn found(program: &str, person: Option<&OsStr>) -> Option<PathBuf> {
     if program.trim().is_empty() {
         return None;
     }
     if program.contains(['/', '\\']) {
         return with_extensions(Path::new(program));
     }
-    find_in(program, &std::env::var_os("PATH").unwrap_or_default())
-        .or_else(|| login_path().and_then(|path| find_in(program, &path)))
-        .or_else(|| beside_this_program(program))
+    let own = std::env::var_os("PATH").unwrap_or_default();
+    find_in(program, person.unwrap_or(&own)).or_else(|| beside_this_program(program))
 }
 
 /// The `PATH` a program started from the window runs with, asked once: the login shell's, then
@@ -478,6 +480,20 @@ mod tests {
         // Not this process's own when it is the same: nothing is set on what starts.
         let own = std::env::var_os("PATH").unwrap_or_default();
         assert_ne!(person_path(), Some(own));
+    }
+
+    #[test]
+    fn a_program_in_two_places_is_the_one_the_person_s_path_names_first() {
+        let (system, brew) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
+        let name = if cfg!(windows) { "tool.cmd" } else { "tool" };
+        for directory in [&system, &brew] {
+            std::fs::write(directory.path().join(name), "").expect("a program");
+        }
+        let person = std::env::join_paths([brew.path(), system.path()]).expect("a path");
+        let found = found("tool", Some(&person)).map(|found| found.to_string_lossy().to_lowercase());
+        assert_eq!(found, Some(brew.path().join(name).to_string_lossy().to_lowercase()), "as their shell finds it");
+        assert_eq!(super::found("other", Some(&person)), None);
+        assert_eq!(super::found("  ", Some(&person)), None);
     }
 
     #[cfg(unix)]
