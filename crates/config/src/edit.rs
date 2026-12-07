@@ -216,6 +216,18 @@ impl File {
         Ok(now)
     }
 
+    /// What agents may do through the plugin `name` (`agents`): drafting, the default, is left out
+    /// of the file. The plugin must be in the file.
+    pub fn set_plugin_agents(&mut self, name: &str, agents: crate::Agents) -> Result<()> {
+        let before = self.document.clone();
+        let Some(table) = self.plugin_table(name) else { bail!("there is no plugin {name}") };
+        match agents {
+            crate::Agents::Send => drop(table.insert("agents", toml_edit::value("send"))),
+            crate::Agents::Draft => drop(table.remove("agents")),
+        }
+        self.parsed_or(before)
+    }
+
     /// The keys of the view `view` of the plugin `name` (`[plugins.NAME.view_keys]`): `Some` the
     /// keys (none: the view has no key), `None` the plugin's own again. Nothing is changed when the
     /// settings would be refused with it (a key another command has).
@@ -848,6 +860,21 @@ mod tests {
         assert!(!file.text().contains("view_keys"), "none left: no table left: {}", file.text());
         assert!(file.text().contains("# mine"), "the owner's lines stay");
         assert!(file.toggle_plugin("c", PluginFlag::Pinned).is_err(), "no plugin c");
+    }
+
+    #[test]
+    fn agents_are_let_send_through_a_plugin_and_drafting_again_is_the_default_left_out() {
+        let (_directory, mut file) = opened("[plugins.a]\ncommand = [\"a\"]\nagents_most = 5 # mine\n");
+        file.set_plugin_agents("a", crate::Agents::Send).expect("send");
+        let config = Config::parse(&file.text()).expect("settings");
+        assert_eq!((config.plugins["a"].agents, config.plugins["a"].agents_most()), (crate::Agents::Send, 5));
+        file.set_plugin_agents("a", crate::Agents::Send).expect("again: the same");
+        assert_eq!(file.text().matches("agents = ").count(), 1, "written once: {}", file.text());
+        file.set_plugin_agents("a", crate::Agents::Draft).expect("draft");
+        assert_eq!(Config::parse(&file.text()).expect("settings").plugins["a"].agents, crate::Agents::Draft);
+        assert!(!file.text().contains("agents = "), "the default: not written: {}", file.text());
+        assert!(file.text().contains("agents_most = 5 # mine"), "the rest stays: {}", file.text());
+        assert!(file.set_plugin_agents("b", crate::Agents::Send).is_err(), "no plugin b");
     }
 
     #[test]

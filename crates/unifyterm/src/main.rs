@@ -348,8 +348,10 @@ struct Workspace {
     /// Whether the system's three buttons show (macOS; see [`lights`]).
     lights: Lights,
     mail: Mail,
+    /// What shows in place of the active tab's terminal.
+    in_place: InPlace,
     plugins: plugins::Plugins,
-    /// A plugin's view, in place of the terminal while it shows.
+    /// The plugin's view opened last, kept while another thing shows.
     plugin_view: Option<PluginShown>,
     /// The view of a plugin taken out of the settings was closed: the terminal takes the keys
     /// when the window is next drawn (nothing else that closes it has the window at hand).
@@ -362,9 +364,8 @@ struct Workspace {
     side: Entity<plugin_side::PluginSide>,
     side_shown: bool,
     _side_events: Subscription,
-    /// The plugins' panel (`keys.plugins`), whether it shows, and what the sources offer as last read.
+    /// The plugins' page (`keys.plugins`), and what the sources offer as last read.
     panel: Entity<plugin_panel::PluginPanel>,
-    panel_shown: bool,
     _panel_events: Subscription,
     sources: workspace_panel::Sources,
     /// What the panel has going in the background (downloads, greetings, sources read), and the
@@ -406,11 +407,22 @@ impl AgentsSent {
     }
 }
 
-/// A plugin's view, and whether it shows.
+/// A plugin's view: it shows while [`InPlace::Plugin`] is what shows.
 struct PluginShown {
     view: Entity<plugin_view::PluginView>,
-    shown: bool,
     _events: Subscription,
+}
+
+/// What shows in place of the active tab's terminal: one thing at a time. Choosing a tab shows
+/// its terminal again; the tab's name says what shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InPlace {
+    Terminal,
+    Mail,
+    /// The plugin's view kept in [`Workspace::plugin_view`].
+    Plugin,
+    /// The plugins' page.
+    Plugins,
 }
 
 /// What the note at the window's foot tells of.
@@ -424,11 +436,10 @@ enum Note {
     Agent(unifyterm_plugin::sent::Sent),
 }
 
-/// The mail: the view, whether it shows in place of the terminal, the sync, and what the
+/// The mail: the view (it shows while [`InPlace::Mail`] is what shows), the sync, and what the
 /// row of tabs says of it.
 struct Mail {
     view: Entity<mailbox::MailView>,
-    shown: bool,
     /// The syncs running for this window: one for each mailbox.
     sync: Vec<Arc<unifyterm_mail::Stopper>>,
     unread: usize,
@@ -440,7 +451,7 @@ struct Mail {
 impl Mail {
     /// The mail's view, hidden, with its syncs: nothing counted yet.
     fn new(view: Entity<mailbox::MailView>, sync: Vec<Arc<unifyterm_mail::Stopper>>, events: Subscription) -> Self {
-        Self { view, shown: false, sync, unread: 0, newest: None, _events: events }
+        Self { view, sync, unread: 0, newest: None, _events: events }
     }
 }
 
@@ -693,6 +704,7 @@ impl Workspace {
             corners_told: CornersTold::NotYet,
             lights: Lights::Shown,
             mail: Mail::new(mail_view, mail_sync, mail_events),
+            in_place: InPlace::Terminal,
             plugins,
             plugin_view: None,
             keys_to_terminal: false,
@@ -702,7 +714,6 @@ impl Workspace {
             side_shown: false,
             _side_events: side_events,
             panel,
-            panel_shown: false,
             _panel_events: panel_events,
             sources: workspace_panel::Sources::default(),
             jobs: workspace_panel::Jobs::default(),
@@ -802,7 +813,7 @@ impl Workspace {
         };
         let newer = self.mail.newest.is_some_and(|seen| newest > seen);
         if newer
-            && !self.mail.shown
+            && self.in_place != InPlace::Mail
             && self.settings.config.mail.notify
             && let Some(summary) = self.mail.view.read(cx).newest()
         {
@@ -818,25 +829,33 @@ impl Workspace {
 
     /// Shows the mail in place of the terminal, or the terminal again.
     fn toggle_mail(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.mail.shown = !self.mail.shown;
-        if self.mail.shown
-            && let Some(one) = &mut self.plugin_view
-        {
-            one.shown = false;
+        if self.in_place == InPlace::Mail {
+            self.show_in_place(InPlace::Terminal, window, cx);
+            return;
         }
-        if self.mail.shown {
-            self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Mail { .. }));
-            self.mail.view.update(cx, |view, cx| view.shown(window, cx));
-            window.focus(&self.mail.view.read(cx).focus);
-        } else if let Some(tab) = self.tabs.get(self.active) {
-            window.focus(&tab.view.read(cx).focus);
+        self.show_in_place(InPlace::Mail, window, cx);
+        self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Mail { .. }));
+        self.mail.view.update(cx, |view, cx| view.shown(window, cx));
+        window.focus(&self.mail.view.read(cx).focus);
+    }
+
+    /// `shown` in place of the terminal (the terminal itself: the active tab's), and the keys to
+    /// it; a plugin's view no longer shown is told so at once (a log it shows stops being read).
+    fn show_in_place(&mut self, shown: InPlace, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let was = std::mem::replace(&mut self.in_place, shown);
+        if was == InPlace::Plugin && shown != InPlace::Plugin {
+            self.tell_plugin_view(&[], &[], cx);
         }
+        if shown == InPlace::Plugins {
+            self.panel_opened(cx);
+        }
+        self.keys_to_shown(window, cx);
         cx.notify();
     }
 
     /// The mail, with the form that adds a mailbox.
     fn add_mail(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.mail.shown {
+        if self.in_place != InPlace::Mail {
             self.toggle_mail(window, cx);
         }
         self.mail.view.update(cx, |view, cx| view.open_form(mailbox::Purpose::Add, window, cx));
@@ -852,7 +871,7 @@ impl Workspace {
 
     /// The note of new mail was clicked: the mail, at that conversation.
     fn open_mail_at(&mut self, thread: i64, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.mail.shown {
+        if self.in_place != InPlace::Mail {
             self.toggle_mail(window, cx);
         }
         self.note = None;
@@ -895,7 +914,11 @@ impl Workspace {
                     if came.changed {
                         // A plugin that said hello gives its views keys: bound now.
                         this.bind_view_keys_if_changed(cx);
+                    }
+                    if came.changed {
                         this.refresh_panel(cx);
+                    } else if came.logged {
+                        this.refresh_panel_logs(cx);
                     }
                     if came.changed || came.note.is_some() {
                         cx.notify();
@@ -912,7 +935,7 @@ impl Workspace {
     /// A plugin's key, or its button: its view in place of the terminal (started, when it is not
     /// yet), or the terminal again when it shows already.
     fn show_plugin(&mut self, name: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.plugin_view.as_ref().is_some_and(|one| one.shown && one.view.read(cx).name() == name) {
+        if self.plugin_shown(name, cx) {
             self.hide_plugin(window, cx);
             return;
         }
@@ -920,9 +943,6 @@ impl Workspace {
             return;
         }
         self.plugins.open(name);
-        if self.mail.shown {
-            self.mail.shown = false;
-        }
         let same = self.plugin_view.as_ref().is_some_and(|one| one.view.read(cx).name() == name);
         if !same {
             // The view it takes the place of lets go of what it reads (a log's stream).
@@ -938,11 +958,9 @@ impl Workspace {
                         this.open_plugin_tab(title, command, window, cx);
                     }
                 });
-            self.plugin_view = Some(PluginShown { view, shown: true, _events: events });
+            self.plugin_view = Some(PluginShown { view, _events: events });
         }
-        if let Some(one) = &mut self.plugin_view {
-            one.shown = true;
-        }
+        self.in_place = InPlace::Plugin;
         self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Plugin(told) if told.name == name));
         self.tell_plugin_view(&[], &[], cx);
         if let Some(one) = &self.plugin_view {
@@ -968,15 +986,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The keys to what the window shows: a plugin's view, the mail, or the terminal.
+    /// The keys to what the window shows: a plugin's view, the mail, the plugins' page, or the
+    /// terminal.
     fn keys_to_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(one) = self.plugin_view.as_ref().filter(|one| one.shown) {
-            window.focus(&one.view.read(cx).focus);
-        } else if self.mail.shown {
-            window.focus(&self.mail.view.read(cx).focus);
-        } else if let Some(tab) = self.tabs.get(self.active) {
-            window.focus(&tab.view.read(cx).focus);
-        }
+        let focus = match (self.in_place, &self.plugin_view) {
+            (InPlace::Plugin, Some(one)) => one.view.read(cx).focus.clone(),
+            (InPlace::Mail, _) => self.mail.view.read(cx).focus.clone(),
+            (InPlace::Plugins, _) => self.panel.read(cx).focus.clone(),
+            (InPlace::Terminal | InPlace::Plugin, _) => {
+                let Some(tab) = self.tabs.get(self.active) else { return };
+                tab.view.read(cx).focus.clone()
+            }
+        };
+        window.focus(&focus);
+    }
+
+    /// Whether the view of the plugin `name` shows.
+    fn plugin_shown(&self, name: &str, cx: &App) -> bool {
+        self.in_place == InPlace::Plugin
+            && self.plugin_view.as_ref().is_some_and(|one| one.view.read(cx).name() == name)
     }
 
     /// What the plugins' column asked.
@@ -990,9 +1018,7 @@ impl Workspace {
         match event {
             plugin_side::SideEvent::Leave => self.keys_to_shown(window, cx),
             plugin_side::SideEvent::Open { plugin, view, item } => {
-                let shown_now =
-                    self.plugin_view.as_ref().is_some_and(|one| one.shown && one.view.read(cx).name() == plugin);
-                if !shown_now {
+                if !self.plugin_shown(plugin, cx) {
                     self.show_plugin(plugin, window, cx);
                 }
                 if let Some(one) = &self.plugin_view {
@@ -1039,17 +1065,11 @@ impl Workspace {
         }
     }
 
-    /// The terminal again in place of the plugin's view.
+    /// The terminal again in place of the plugin's view, when it shows.
     fn hide_plugin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(one) = &mut self.plugin_view {
-            one.shown = false;
+        if self.in_place == InPlace::Plugin {
+            self.show_in_place(InPlace::Terminal, window, cx);
         }
-        // Not seen now: a log it shows stops being read at once, not at the next look.
-        self.tell_plugin_view(&[], &[], cx);
-        if let Some(tab) = self.tabs.get(self.active) {
-            window.focus(&tab.view.read(cx).focus);
-        }
-        cx.notify();
     }
 
     /// Tells the plugin's view how its plugin is now, whether it is seen, which views changed,
@@ -1061,17 +1081,22 @@ impl Workspace {
         cx: &mut Context<'_, Self>,
     ) {
         let Some(one) = &self.plugin_view else { return };
-        let (view, in_place) = (one.view.clone(), one.shown);
+        let view = one.view.clone();
         let name = view.read(cx).name().to_owned();
         let Some(shown) = self.plugins.one(&name).cloned() else {
             // Taken out of the settings: its view goes, the terminal again.
-            self.keys_to_terminal = self.plugin_view.take().is_some_and(|one| one.shown);
+            self.plugin_view = None;
+            if self.in_place == InPlace::Plugin {
+                self.in_place = InPlace::Terminal;
+                self.keys_to_terminal = true;
+            }
             cx.notify();
             return;
         };
         let (asks, folder) = (self.plugins.asker(&name), self.plugins.folder(&name));
-        // Seen while it is in place of the terminal: the mail, or another tab, hides it.
-        let seen = if in_place && !self.mail.shown { plugin_view::Seen::Yes } else { plugin_view::Seen::No };
+        // Seen while it is in place of the terminal: the mail, the plugins' page or another tab
+        // hides it.
+        let seen = if self.in_place == InPlace::Plugin { plugin_view::Seen::Yes } else { plugin_view::Seen::No };
         let keep = self
             .settings
             .config
@@ -1100,7 +1125,7 @@ impl Workspace {
         cx: &mut Context<'_, Self>,
     ) {
         match event {
-            mailbox::MailEvent::Leave if self.mail.shown => self.toggle_mail(window, cx),
+            mailbox::MailEvent::Leave if self.in_place == InPlace::Mail => self.toggle_mail(window, cx),
             mailbox::MailEvent::Leave => {}
             mailbox::MailEvent::SignedIn => {
                 let config = self.settings.config.clone();
@@ -1344,10 +1369,14 @@ impl Workspace {
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
+        let focus = tab.view.read(cx).focus.clone();
         self.active = index;
-        // A tab chosen: the terminal shows again, if the mail did.
-        self.mail.shown = false;
-        window.focus(&tab.view.read(cx).focus);
+        // A tab chosen: its terminal shows again, if the mail, a plugin's view or the plugins'
+        // page did.
+        if self.in_place != InPlace::Terminal {
+            self.show_in_place(InPlace::Terminal, window, cx);
+        }
+        window.focus(&focus);
         window.set_window_title(&self.title(index, cx));
         self.show_bar_a_moment(window, cx);
         cx.notify();
@@ -1675,12 +1704,30 @@ impl Workspace {
         )
     }
 
+    /// The sign and the name of what shows in place of the terminal, for the tab in use; none
+    /// while the terminal shows (the tab keeps its own).
+    fn in_place_name(&self, cx: &App) -> Option<(String, String)> {
+        match self.in_place {
+            InPlace::Terminal => None,
+            InPlace::Mail => Some(("✉".to_owned(), "Mail".to_owned())),
+            InPlace::Plugins => Some(("⊞".to_owned(), "Plugins".to_owned())),
+            InPlace::Plugin => {
+                let name = self.plugin_view.as_ref()?.view.read(cx).name().to_owned();
+                let one = self.plugins.one(&name)?;
+                Some((one.icon.clone(), one.title.clone()))
+            }
+        }
+    }
+
     /// One tab of the row: its sign, its name, its close button; the one in
     /// use has the well's color behind it and a short line under it.
     fn tab(&self, index: usize, cx: &mut Context<'_, Self>) -> impl IntoElement + use<> {
         let theme = &self.settings.theme;
         let (ink, muted, well) = (solid(theme.foreground), solid(theme.muted()), solid(theme.well()));
         let active = index == self.active;
+        // The tab in use is named after what shows in it.
+        let (sign, name) = if active { self.in_place_name(cx) } else { None }
+            .unwrap_or_else(|| (TAB_SIGN.to_owned(), self.title(index, cx)));
         let close =
             sign_button(("close", index), TAB_CLOSE, "×", theme).on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1716,8 +1763,8 @@ impl Workspace {
             .when(!active, |tab| tab.hover(move |tab| tab.bg(well)))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(index, window, cx)))
-            .child(div().text_color(if active { solid(theme.symbol()) } else { muted }).child(TAB_SIGN))
-            .child(div().flex_1().child(SharedString::from(tab_title(&self.title(index, cx)))))
+            .child(div().text_color(if active { solid(theme.symbol()) } else { muted }).child(SharedString::from(sign)))
+            .child(div().flex_1().child(SharedString::from(tab_title(&name))))
             .child(close)
             .when(active, |tab| tab.child(mark))
     }
@@ -1758,8 +1805,8 @@ impl Workspace {
                 .mr_1()
                 .rounded(px(theme.button_rounding()))
                 .text_size(px(14.))
-                .text_color(if self.mail.shown { solid(theme.accent()) } else { muted })
-                .when(self.mail.shown, |button| button.bg(well))
+                .text_color(if self.in_place == InPlace::Mail { solid(theme.accent()) } else { muted })
+                .when(self.in_place == InPlace::Mail, |button| button.bg(well))
                 .hover(move |button| button.bg(well))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_mail(window, cx)))
                 .child("✉")
@@ -1904,7 +1951,7 @@ impl Workspace {
             let each: Vec<String> = later.iter().map(|(name, version)| format!("{name} {version}")).collect();
             format!(" · out: {}", each.join(", "))
         };
-        let tip: SharedString = format!("Plugins: open a view, manage them, install more{key}{out}").into();
+        let tip: SharedString = format!("Plugins: open them, manage them, install more{key}{out}").into();
         div()
             .id("plugins-panel")
             .relative()
@@ -1917,8 +1964,8 @@ impl Workspace {
             .mr_1()
             .rounded(px(theme.button_rounding()))
             .text_size(px(13.))
-            .text_color(if self.panel_shown { solid(theme.accent()) } else { muted })
-            .when(self.panel_shown, |button| button.bg(well))
+            .text_color(if self.in_place == InPlace::Plugins { solid(theme.accent()) } else { muted })
+            .when(self.in_place == InPlace::Plugins, |button| button.bg(well))
             .hover(move |button| button.bg(well))
             .tooltip(move |_, cx| cx.new(|_| Tip { text: tip.clone(), panel, edge, ink }).into())
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)))
@@ -2197,7 +2244,12 @@ impl Render for Workspace {
         {
             window.focus(&tab.view.read(cx).focus);
         }
-        let plugin_shown = self.plugin_view.as_ref().filter(|one| one.shown).map(|one| one.view.clone());
+        let shown: Option<gpui::AnyView> = match (self.in_place, &self.plugin_view) {
+            (InPlace::Plugin, Some(one)) => Some(one.view.clone().into()),
+            (InPlace::Mail, _) => Some(self.mail.view.clone().into()),
+            (InPlace::Plugins, _) => Some(self.panel.clone().into()),
+            (InPlace::Terminal | InPlace::Plugin, _) => self.tabs.get(self.active).map(|tab| tab.view.clone().into()),
+        };
         div()
             .size_full()
             .relative()
@@ -2228,21 +2280,9 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .children(plugin_shown.clone().map(|view| div().flex_1().min_w_0().h_full().child(view)))
-                    .when(self.mail.shown && plugin_shown.is_none(), |area| {
-                        area.child(div().flex_1().min_w_0().h_full().child(self.mail.view.clone()))
-                    })
-                    .when(!self.mail.shown && plugin_shown.is_none(), |area| {
-                        area.children(
-                            self.tabs
-                                .get(self.active)
-                                .map(|tab| div().flex_1().min_w_0().h_full().child(tab.view.clone())),
-                        )
-                    })
+                    .children(shown.map(|view| div().flex_1().min_w_0().h_full().child(view)))
                     .when(self.side_shown, |area| area.child(self.side.clone()))
-                    .when(self.sidebar.shown, |area| area.child(self.sidebar(window, cx)))
-                    .relative()
-                    .when(self.panel_shown, |area| area.child(self.panel.clone())),
+                    .when(self.sidebar.shown, |area| area.child(self.sidebar(window, cx))),
             )
             .children(self.note_at_foot(cx))
             .children(over_the_text)

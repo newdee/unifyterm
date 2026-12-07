@@ -98,8 +98,9 @@ impl Zones {
 }
 
 /// How keys are taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Mode {
+    #[default]
     Normal,
     Insert,
     Visual,

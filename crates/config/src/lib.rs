@@ -225,7 +225,7 @@ pub struct KeysConfig {
     pub mail_add: Vec<String>,
     /// The plugins' column at the terminal's right: shown and gone to, or hidden.
     pub side: Vec<String>,
-    /// The plugins' panel: every view to open, the plugins installed, those to install.
+    /// The plugins' page: the plugins installed and their views, those to install, the sources.
     pub plugins: Vec<String>,
 }
 
@@ -523,7 +523,7 @@ impl Default for AgentsConfig {
 pub struct UpdatesConfig {
     /// Once a day, ask GitHub for the latest release; a newer one is named in the row of tabs.
     /// And read the plugins' sources: a later version of a plugin installed from one is said in
-    /// the plugins' panel and on its button.
+    /// the plugins' page and on its button.
     pub check: bool,
 }
 
@@ -686,7 +686,7 @@ pub struct Plugin {
     /// `[plugins.NAME.view_keys]`: the keys of its views, by the view's id, in place of the ones
     /// the plugin gives them (`[]`: none).
     pub view_keys: std::collections::BTreeMap<String, Vec<String>>,
-    /// Its own button in the row of tabs; without it, it is in the plugins' panel only.
+    /// Its own button in the row of tabs; without it, it is on the plugins' page only.
     pub pinned: bool,
     /// A program run for each new thing it tells of, as `mail.on_new`.
     pub on_new: Vec<String>,

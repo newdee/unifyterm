@@ -177,7 +177,7 @@ pub const KEYS: [Key; 99] = [
     setting(
         "keys.plugins",
         Kind::Keys,
-        "The keys that show the plugins' panel: every view to open, the plugins installed, those to install.",
+        "The keys that show the plugins' page: the plugins installed and their views, those to install, the sources.",
     ),
     setting(
         "theme.name",

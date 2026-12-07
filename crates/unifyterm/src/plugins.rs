@@ -5,7 +5,7 @@
 //! thing, lines for the log. A plugin that ends is started again (`unifyterm_plugin::runtime`).
 //! Their views come later: until then a plugin's key, or its button, shows how it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -28,6 +28,8 @@ const LOCK_AGAIN: Duration = Duration::from_secs(30);
 /// How long the window waits, as it closes, for its plugins to end: each is asked to end, given
 /// the client's wait, then ended with what it started (`taskkill` or a signal, a moment more).
 const END_MOST: Duration = Duration::from_secs(unifyterm_plugin::client::END_WAIT.as_secs() + 2);
+/// How many of a plugin's last lines the window keeps for the plugins' page.
+pub(crate) const LOG_KEPT: usize = 50;
 
 /// How a plugin is, as the window shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +68,11 @@ pub(crate) struct Shown {
     /// The unread count of each of its views.
     counts: BTreeMap<String, u32>,
     on_new: Vec<String>,
+    /// What its last hello gave that was left out, and why.
+    pub(crate) left_out: Vec<String>,
+    /// What it said last on its error output, and why it stopped, the oldest first: the plugins'
+    /// page shows them ([`LOG_KEPT`] at most).
+    log: VecDeque<String>,
 }
 
 impl Shown {
@@ -83,7 +90,27 @@ impl Shown {
             status: None,
             counts: BTreeMap::new(),
             on_new: plugin.on_new.clone(),
+            left_out: Vec::new(),
+            log: VecDeque::new(),
         }
+    }
+
+    /// What it last said of itself (`status`).
+    pub(crate) fn said(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// Its last lines (error output, and why it stopped), the oldest first.
+    pub(crate) fn log(&self) -> impl Iterator<Item = &str> {
+        self.log.iter().map(String::as_str)
+    }
+
+    /// A line kept for its log, the oldest let go past [`LOG_KEPT`].
+    fn keep_line(&mut self, line: String) {
+        if self.log.len() == LOG_KEPT {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
     }
 
     /// The count on its button: its views' unread, while it runs.
@@ -159,6 +186,8 @@ pub(crate) struct Changed {
 pub(crate) struct Came {
     /// A button looks otherwise.
     pub(crate) changed: bool,
+    /// A plugin said a line on its error output: only the plugins' page shows it.
+    pub(crate) logged: bool,
     /// The newest new thing, for the note.
     pub(crate) note: Option<Note>,
     /// The views whose items changed.
@@ -206,6 +235,20 @@ pub(crate) struct Plugins {
     key_command: Vec<String>,
     /// How many hellos the window has had, of all its plugins: each run's number.
     hellos: u64,
+    /// The plugins ending to be started again: not started by anything else meanwhile.
+    ending: Vec<String>,
+}
+
+/// A plugin's run asked to end, to be started again: [`Ending::wait`] waits for it.
+pub(crate) struct Ending {
+    ended: Receiver<()>,
+}
+
+impl Ending {
+    /// Waits, [`END_MOST`] at most, for the run to have ended and let go of the machine's lock.
+    pub(crate) fn wait(self) {
+        let _ = self.ended.recv_timeout(END_MOST);
+    }
 }
 
 impl Plugins {
@@ -229,6 +272,7 @@ impl Plugins {
             version: version.to_owned(),
             key_command: key_command.to_vec(),
             hellos: 0,
+            ending: Vec::new(),
         };
         started.update(plugins, key_command);
         started
@@ -296,9 +340,10 @@ impl Plugins {
         }
     }
 
-    /// Its view is opened: the plugin `name` starts, when it does not run yet.
+    /// Its view is opened: the plugin `name` starts, when it does not run yet (nor is ending to be
+    /// started again: [`Plugins::started_again`] starts it then).
     pub(crate) fn open(&mut self, name: &str) {
-        if self.running.iter().any(|one| one.name == name) {
+        if self.running.iter().any(|one| one.name == name) || self.ending.iter().any(|ending| ending == name) {
             return;
         }
         let Some(plugin) = self.settings.get(name).cloned() else { return };
@@ -306,6 +351,30 @@ impl Plugins {
         let mut one = self.shown[at].clone();
         self.launch(name, &plugin, &mut one);
         self.shown[at] = one;
+    }
+
+    /// The plugin `name` is to be started again: its run is asked to end, and what tells it has
+    /// ended is given back, to be waited on away from the window ([`Ending::wait`]); then
+    /// [`Plugins::started_again`] starts it. None: it was not running (open it to start it).
+    pub(crate) fn end_to_start_again(&mut self, name: &str) -> Option<Ending> {
+        let at = self.running.iter().position(|one| one.name == name)?;
+        let running = self.running.remove(at);
+        running.stop.stop();
+        self.ending.push(name.to_owned());
+        if let Some(one) = self.shown.iter_mut().find(|one| one.name == name) {
+            one.state = State::Starting;
+            one.keep_line("started again by you".to_owned());
+        }
+        Some(Ending { ended: running.ended })
+    }
+
+    /// The plugin `name` ended for [`Plugins::end_to_start_again`]: it starts, while the settings
+    /// still have it.
+    pub(crate) fn started_again(&mut self, name: &str) {
+        self.ending.retain(|ending| ending != name);
+        // The run that ended told its last before it ended: none of it is of the run to come.
+        self.forget_told(&[name.to_owned()]);
+        self.open(name);
     }
 
     /// Where what is asked of the plugin `name` goes, while it is started (its view asks there).
@@ -332,13 +401,18 @@ impl Plugins {
     pub(crate) fn take(&mut self, now: Instant) -> Came {
         let mut came = Came::default();
         while let Ok((name, told)) = self.told.try_recv() {
+            // One ending to be started again: what it tells is of the run that ends.
+            if self.ending.contains(&name) {
+                continue;
+            }
             let Some(one) = self.shown.iter_mut().find(|one| one.name == name) else { continue };
             match told {
                 Told::Elsewhere => came.changed |= set(&mut one.state, State::Elsewhere),
                 Told::Event(Event::Up { manifest, left_out }) => {
-                    for why in left_out {
+                    for why in &left_out {
                         log::warn!("plugins.{name}: left out: {why}");
                     }
+                    one.left_out = left_out;
                     for clash in unifyterm_plugin::keys::taken_in(&manifest) {
                         log::warn!("plugins.{name}: {clash}, UnifyTerm's key there");
                     }
@@ -354,10 +428,15 @@ impl Plugins {
                 Told::Event(Event::Down { again_in: None, .. }) => {}
                 Told::Event(Event::Down { why, again_in: Some(wait) }) => {
                     log::warn!("plugins.{name}: not running: {why}; started again in {}", wait_text(wait));
+                    one.keep_line(format!("not running: {why}"));
                     one.state = State::Down { why, again_at: now + wait };
                     came.changed = true;
                 }
-                Told::Event(Event::Log(line)) => log::info!("plugins.{name}: {line}"),
+                Told::Event(Event::Log(line)) => {
+                    log::info!("plugins.{name}: {line}");
+                    one.keep_line(line);
+                    came.logged = true;
+                }
                 Told::Event(Event::Open(url)) => came.opens.push(url),
                 Told::Event(Event::Notice(notice)) => match notice {
                     Notice::Badge(badge) => {
@@ -432,7 +511,12 @@ impl Plugins {
         for one in ending {
             let _ = one.ended.recv_timeout(until.saturating_duration_since(Instant::now()));
         }
-        // What an ended one told after the window last looked is of a run that is over.
+        self.forget_told(names);
+    }
+
+    /// What the plugins `names` told after the window last looked is of runs that are over: it
+    /// goes, and what the others told is kept, in its order.
+    fn forget_told(&mut self, names: &[String]) {
         let left: Vec<(String, Told)> = self.told.try_iter().filter(|(name, _)| !names.contains(name)).collect();
         for kept in left {
             let _ = self.send.send(kept);
@@ -784,6 +868,80 @@ mod tests {
         assert_eq!(plugins.shown().iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["b"], "a and c are gone");
         assert!(unifyterm_process::Lock::take(data.path(), "plugin-a").expect("asked").is_some(), "a has ended");
         assert_eq!(plugins.running.len(), 1);
+    }
+
+    #[test]
+    fn a_plugin_started_again_is_a_new_run_and_one_ending_is_not_started_meanwhile() {
+        let data = tempfile::tempdir().expect("a folder");
+        let text = format!("[plugins.tiny]\ncommand = [\"{}\"]\nbackground = true", tiny_plugin(data.path()));
+        let mut plugins = Plugins::start(&settings(&text), &[], Some(data.path()), "test");
+        let up = |plugins: &mut Plugins| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until && plugins.one("tiny").is_some_and(|one| one.state != State::Up) {
+                plugins.take(Instant::now());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            plugins.one("tiny").map(|one| (one.state.clone(), one.run))
+        };
+        let (state, first_run) = up(&mut plugins).expect("shown");
+        assert_eq!(state, State::Up, "it said hello");
+        let ending = plugins.end_to_start_again("tiny").expect("it was running");
+        assert_eq!(plugins.one("tiny").map(|one| one.state.clone()), Some(State::Starting));
+        assert!(plugins.running.is_empty(), "its run is no longer the window's");
+        plugins.open("tiny");
+        assert!(plugins.running.is_empty(), "its view opened meanwhile does not start a second run");
+        assert!(plugins.end_to_start_again("tiny").is_none(), "not running: nothing to end");
+        // What the run that ends tells, read while it ends or left for after: none of it counts.
+        let of_the_old_run =
+            || Told::Event(Event::Down { why: "of the old run".into(), again_in: Some(Duration::from_secs(5)) });
+        plugins.send.send(("tiny".to_owned(), of_the_old_run())).expect("sent");
+        assert!(!plugins.take(Instant::now()).changed, "read while it ends");
+        assert_eq!(plugins.one("tiny").map(|one| one.state.clone()), Some(State::Starting));
+        ending.wait();
+        plugins.send.send(("tiny".to_owned(), of_the_old_run())).expect("sent");
+        assert!(
+            unifyterm_process::Lock::take(data.path(), "plugin-tiny").expect("asked").is_some(),
+            "ended: the machine's lock is free before it starts again"
+        );
+        plugins.started_again("tiny");
+        assert_eq!(plugins.running.len(), 1, "started");
+        let (state, run) = up(&mut plugins).expect("shown");
+        assert_eq!(state, State::Up, "it said hello again");
+        assert!(run > first_run, "a new run: {run} after {first_run}");
+        assert_eq!(
+            plugins.one("tiny").and_then(|one| one.log().last().map(str::to_owned)).as_deref(),
+            Some("started again by you")
+        );
+        plugins.stop();
+    }
+
+    #[test]
+    fn a_plugin_s_last_lines_and_what_it_left_out_are_kept_for_the_plugins_page() {
+        let mut plugins = Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]"), &[], None, "test");
+        let (send, told) = mpsc::channel();
+        plugins.told = told;
+        let tell = |told: Told| send.send(("feishu".to_owned(), told)).expect("sent");
+        let manifest: unifyterm_plugin::manifest::Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "feishu", "title": "Feishu", "version": "0.1.0"
+        }))
+        .expect("a manifest");
+        tell(Told::Event(Event::Up { manifest: Box::new(manifest), left_out: vec!["a view: no title".into()] }));
+        for line in 0..LOG_KEPT + 2 {
+            tell(Told::Event(Event::Log(format!("line {line}"))));
+        }
+        let came = plugins.take(Instant::now());
+        assert!(came.changed && came.logged);
+        let feishu = plugins.one("feishu").expect("shown");
+        assert_eq!(feishu.left_out, ["a view: no title"]);
+        let log: Vec<&str> = feishu.log().collect();
+        assert_eq!(log.len(), LOG_KEPT, "the oldest let go");
+        assert_eq!((log[0], log[LOG_KEPT - 1]), ("line 2", format!("line {}", LOG_KEPT + 1).as_str()));
+        tell(Told::Event(Event::Log("one more".into())));
+        let came = plugins.take(Instant::now());
+        assert!(came.logged && !came.changed, "a line alone changes no button");
+        tell(Told::Event(Event::Down { why: "gone".into(), again_in: Some(Duration::from_secs(5)) }));
+        plugins.take(Instant::now());
+        assert_eq!(plugins.one("feishu").and_then(|one| one.log().last()), Some("not running: gone"));
     }
 
     #[test]

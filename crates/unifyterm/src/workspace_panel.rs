@@ -1,4 +1,4 @@
-//! The plugins' panel in the window (`docs/plan-plugins.md`, the plugins' panel): what it is
+//! The plugins' page in the window (`docs/plan-plugins.md`, the plugins' page): what it is
 //! shown ([`Workspace::panel_snapshot`]), what it asks done ([`Workspace::panel_event`]), and the
 //! keys of the plugins' views bound again when they change. What reaches the network or starts a
 //! program (the sources read, a plugin downloaded and greeted) is done in the background; what the
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{AppContext as _, Context, Entity, Window};
-use unifyterm_config::{Config, File, PluginFlag, ViewKey};
+use unifyterm_config::{Agents, Config, File, PluginFlag, ViewKey};
 use unifyterm_plugin::client::Looked;
 use unifyterm_plugin::host::Host;
 use unifyterm_plugin::manifest::View;
@@ -19,10 +19,14 @@ use unifyterm_plugin::source;
 use unifyterm_plugin::types::{InitializeParams, StartedFor};
 use unifyterm_secrets::Keeper;
 
-use crate::Workspace;
 use crate::plugin_panel::model::{
-    Ask, Asked, Catalog, Fact, Health, Held, Installed, KeyMark, Mark, Offer, Origin, Place, Snapshot, Target, Work,
+    Ask, Asked, Catalog, Fact, Health, Held, Installed, KeyMark, Mark, Offer, Opened, Origin, Sends, Snapshot, Target,
+    ToolRow, ViewRow, Work,
 };
+use crate::{InPlace, Workspace};
+
+/// How many of what agents sent through a plugin its page shows.
+const SENDS_SHOWN: usize = 3;
 use crate::plugin_panel::{PanelEvent, PluginPanel};
 use crate::plugins::State;
 
@@ -267,90 +271,72 @@ fn read_sources(data: &Path) -> Result<(Vec<Offer>, Unread)> {
 }
 
 impl Workspace {
-    /// `keys.plugins`, or the plugins' button: the panel shows (on its first page) and takes the
-    /// keys, or goes.
+    /// `keys.plugins`, or the plugins' button: the plugins' page shows in place of the terminal
+    /// (on its first page) and takes the keys, or the terminal shows again.
     pub(crate) fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.panel_shown {
-            self.close_panel(window, cx);
-            return;
-        }
-        self.panel_shown = true;
+        let shown = if self.in_place == InPlace::Plugins { InPlace::Terminal } else { InPlace::Plugins };
+        self.show_in_place(shown, window, cx);
+    }
+
+    /// The plugins' page shown: from its first page, with what there is now.
+    pub(crate) fn panel_opened(&mut self, cx: &mut Context<'_, Self>) {
         self.read_sources_if_due(cx);
         let snapshot = self.panel_snapshot();
         self.panel.update(cx, |panel, cx| {
             panel.model.opened();
             panel.use_snapshot(snapshot, cx);
         });
-        window.focus(&self.panel.read(cx).focus);
-        cx.notify();
     }
 
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.panel_shown = false;
-        self.keys_to_shown(window, cx);
-        cx.notify();
-    }
-
-    /// What there is, for the panel.
+    /// What there is, for the plugins' page.
     pub(crate) fn panel_snapshot(&self) -> Snapshot {
         let config = &self.settings.config;
         let shared = self.shared_view_keys();
         let data = unifyterm_history::data_directory().ok();
-        let mut places = Vec::new();
-        if !config.mail.mailboxes().is_empty() {
-            places.push(Place {
-                target: Target::Mail,
-                icon: "✉".to_owned(),
-                accent: None,
-                title: "Mail".to_owned(),
-                view_title: String::new(),
-                keys: config.keys.mail.iter().map(|key| KeyMark { key: key.clone(), mark: Mark::Window }).collect(),
-                health: Health::Up,
-                unread: u32::try_from(self.mail.unread).unwrap_or(u32::MAX),
-            });
-        }
-        let catalog = self.catalog_with_installed();
+        // What agents sent, read once for every plugin.
+        let sent = data.as_deref().map(|data| unifyterm_plugin::sent::Journal::at(data).all()).unwrap_or_default();
+        let now = unifyterm_history::now_ms();
         let mut installed = Vec::new();
+        if !config.mail.mailboxes().is_empty() {
+            installed.push(self.mail_row());
+        }
         for one in self.plugins.shown() {
             let Some(plugin) = config.plugins.get(&one.name) else { continue };
             // The plugin's own `keys` open it: shown beside its first view, as the person's.
             let own: Vec<KeyMark> =
                 plugin.keys.iter().map(|key| KeyMark { key: key.clone(), mark: Mark::Changed }).collect();
-            let mut views = Vec::new();
-            match &one.manifest {
-                // Views opened only from a row are not places to go to: not listed.
-                Some(manifest) if manifest.views.iter().any(unifyterm_plugin::manifest::View::listed) => {
-                    let listed: Vec<_> = manifest.views.iter().filter(|view| view.listed()).collect();
-                    for (at, view) in listed.iter().enumerate() {
-                        let mut keys = if at == 0 { own.clone() } else { Vec::new() };
-                        keys.extend(KeyMark::of(&shared, &one.name, &view.id));
-                        let several = listed.len() > 1;
-                        places.push(Place {
-                            target: Target::Plugin { name: one.name.clone(), view: Some(view.id.clone()) },
-                            icon: one.icon.clone(),
-                            accent: one.accent,
-                            title: one.title.clone(),
-                            view_title: if several { view.title.clone() } else { String::new() },
-                            keys: keys.clone(),
-                            health: health(&one.state),
+            let views = one.manifest.as_ref().map_or_else(Vec::new, |manifest| {
+                let first = manifest.views.iter().position(View::listed);
+                manifest
+                    .views
+                    .iter()
+                    .enumerate()
+                    .map(|(at, view)| {
+                        let listed = view.listed();
+                        let mut keys = if Some(at) == first { own.clone() } else { Vec::new() };
+                        if listed {
+                            keys.extend(KeyMark::of(&shared, &one.name, &view.id));
+                        }
+                        ViewRow {
+                            id: view.id.clone(),
+                            title: view.title.clone(),
+                            keys,
+                            opened: if listed { Opened::Directly } else { Opened::FromARow },
                             unread: one.unread_of(&view.id),
-                        });
-                        views.push((view.id.clone(), view.title.clone(), keys));
-                    }
-                }
-                _ => places.push(Place {
-                    target: Target::Plugin { name: one.name.clone(), view: None },
-                    icon: one.icon.clone(),
-                    accent: one.accent,
-                    title: one.title.clone(),
-                    view_title: String::new(),
-                    keys: own,
-                    health: health(&one.state),
-                    unread: one.unread(),
-                }),
-            }
+                        }
+                    })
+                    .collect()
+            });
+            let tools = one.manifest.as_ref().map_or_else(Vec::new, |manifest| {
+                manifest.tools.iter().map(|tool| ToolRow { title: tool.title.clone(), sends: tool.sends }).collect()
+            });
             let from_source = data.as_deref().and_then(|data| source::installed(data, &one.name));
-            let latest = self.sources.later.get(&one.name).cloned();
+            let owner = unifyterm_plugin::host::owner(&one.name);
+            let mine: Vec<&unifyterm_plugin::sent::Sent> = sent.iter().filter(|sent| sent.owner == owner).collect();
+            let sends = Sends {
+                in_the_hour: mine.iter().filter(|sent| now - sent.at_ms < unifyterm_plugin::sent::HOUR_MS).count(),
+                last: mine.iter().rev().take(SENDS_SHOWN).map(|sent| (*sent).clone()).collect(),
+            };
             installed.push(Installed {
                 name: one.name.clone(),
                 icon: one.icon.clone(),
@@ -365,23 +351,64 @@ impl Workspace {
                     Some(kept) => Origin::Source(kept.source),
                     None => Origin::Program(plugin.command.join(" ")),
                 },
-                latest,
+                latest: self.sources.later.get(&one.name).cloned(),
                 agents: plugin.agents,
+                agents_most: plugin.agents_most(),
                 background: plugin.background,
                 pinned: plugin.pinned,
                 views,
                 health: health(&one.state),
+                status: one.said().map(str::to_owned),
+                unread: one.unread(),
+                left_out: one.left_out.clone(),
+                log: one.log().map(str::to_owned).collect(),
+                tools,
+                sends,
+                settings: plugin.settings.iter().map(|(key, value)| format!("{key} = {value}")).collect(),
             });
         }
         let sources = data.as_deref().and_then(|data| source::sources(data).ok()).unwrap_or_default();
         Snapshot {
-            places,
             installed,
             sources,
-            catalog,
+            catalog: self.catalog_with_installed(),
             working: self.jobs.working.clone(),
             held: self.jobs.held.iter().map(|(_, held)| held.clone()).collect(),
             failed: self.jobs.failed.clone(),
+        }
+    }
+
+    /// The mail, as a row of the installed page: part of UnifyTerm, one view, the window's key.
+    fn mail_row(&self) -> Installed {
+        let config = &self.settings.config;
+        let unread = u32::try_from(self.mail.unread).unwrap_or(u32::MAX);
+        Installed {
+            name: "mail".to_owned(),
+            icon: "✉".to_owned(),
+            accent: None,
+            title: "Mail".to_owned(),
+            version: None,
+            origin: Origin::BuiltIn,
+            latest: None,
+            agents: config.mail.agents,
+            agents_most: config.mail.agents_most,
+            background: true,
+            pinned: true,
+            views: vec![ViewRow {
+                id: "mail".to_owned(),
+                title: "Mail".to_owned(),
+                keys: config.keys.mail.iter().map(|key| KeyMark { key: key.clone(), mark: Mark::Window }).collect(),
+                opened: Opened::Directly,
+                unread,
+            }],
+            health: Health::Up,
+            status: None,
+            unread,
+            left_out: Vec::new(),
+            log: Vec::new(),
+            tools: Vec::new(),
+            sends: Sends::default(),
+            settings: Vec::new(),
         }
     }
 
@@ -413,11 +440,22 @@ impl Workspace {
 
     /// The panel is given what there is now, when it shows.
     pub(crate) fn refresh_panel(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.panel_shown {
+        if self.in_place != InPlace::Plugins {
             return;
         }
         let snapshot = self.panel_snapshot();
         self.panel.update(cx, |panel, cx| panel.use_snapshot(snapshot, cx));
+    }
+
+    /// Lines the plugins wrote, and nothing else changed: only their last lines are shown anew, so a
+    /// plugin that writes much reads no settings and no journal of sends.
+    pub(crate) fn refresh_panel_logs(&mut self, cx: &mut Context<'_, Self>) {
+        if self.in_place != InPlace::Plugins {
+            return;
+        }
+        let logs: Vec<(String, Vec<String>)> =
+            self.plugins.shown().iter().map(|one| (one.name.clone(), one.log().map(str::to_owned).collect())).collect();
+        self.panel.update(cx, |panel, cx| panel.use_logs(logs, cx));
     }
 
     /// The keys of the plugins' views, with the plugins as they are now.
@@ -446,8 +484,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let shown = self.plugin_view.as_ref().is_some_and(|one| one.shown && one.view.read(cx).name() == name);
-        if !shown {
+        if !self.plugin_shown(name, cx) {
             self.show_plugin(name, window, cx);
         }
         if let (Some(view), Some(one)) = (view, &self.plugin_view) {
@@ -467,10 +504,8 @@ impl Workspace {
             self.show_plugin(name, window, cx);
             return;
         };
-        let same = self.plugin_view.as_ref().is_some_and(|one| {
-            let shown = one.view.read(cx);
-            one.shown && shown.name() == name && shown.shown_view().as_deref() == Some(view)
-        });
+        let same = self.plugin_shown(name, cx)
+            && self.plugin_view.as_ref().is_some_and(|one| one.view.read(cx).shown_view().as_deref() == Some(view));
         if same {
             self.hide_plugin(window, cx);
         } else {
@@ -488,22 +523,19 @@ impl Workspace {
         let PanelEvent::Ask(asked) = event;
         match asked.clone() {
             Ask::Nothing => {}
-            Ask::Close => self.close_panel(window, cx),
-            Ask::Open(target) => {
-                self.panel.update(cx, |panel, _| panel.model.remember(target.clone()));
-                self.panel_shown = false;
-                match target {
-                    Target::Mail => {
-                        if !self.mail.shown {
-                            self.toggle_mail(window, cx);
-                        }
+            Ask::Leave => self.show_in_place(InPlace::Terminal, window, cx),
+            // What is opened shows in place of the page, in the same tab, and takes the keys.
+            Ask::Open(target) => match target {
+                Target::Mail => {
+                    if self.in_place != InPlace::Mail {
+                        self.toggle_mail(window, cx);
                     }
-                    Target::Plugin { name, view } => self.open_plugin(&name, view.as_deref(), window, cx),
                 }
-                // The panel had the keys and goes: they go to what shows now, whether it was shown
-                // anew or showed already (another view of the plugin shown, the mail again).
-                self.keys_to_shown(window, cx);
-            }
+                Target::Plugin { name, view } => {
+                    self.open_plugin(&name, view.as_deref(), window, cx);
+                    self.keys_to_shown(window, cx);
+                }
+            },
             Ask::Pin(name) => self.change_settings(
                 &format!("{name}: "),
                 |file| {
@@ -540,8 +572,24 @@ impl Workspace {
                 },
                 cx,
             ),
-            Ask::Check(name) => self.check_plugin(name, cx),
+            Ask::SetAgents { name, agents } => self.change_settings(
+                &format!("{name}: "),
+                |file| {
+                    file.set_plugin_agents(&name, agents)?;
+                    Ok(match agents {
+                        Agents::Send => "agents may send now".to_owned(),
+                        Agents::Draft => "agents read and draft now; they do not send".to_owned(),
+                    })
+                },
+                cx,
+            ),
+            Ask::Restart(name) => self.restart(name, cx),
             Ask::Update { name, version } => self.update(name, version, cx),
+            Ask::UpdateAll(updates) => {
+                for (name, version) in updates {
+                    self.update(name, version, cx);
+                }
+            }
             Ask::Install(offer) => self.install(offer, cx),
             Ask::TakeHeld(name) => {
                 if let Some(prepared) = self.jobs.take_held(&name) {
@@ -703,38 +751,28 @@ impl Workspace {
         self.sources.later = later_versions(offers, &installed);
     }
 
-    fn check_plugin(&mut self, name: String, cx: &mut Context<'_, Self>) {
-        let (Ok(data), Some(plugin)) =
-            (unifyterm_history::data_directory(), self.settings.config.plugins.get(&name).cloned())
-        else {
-            return;
-        };
+    /// The plugin `name` started again: its run asked to end and waited for away from the window,
+    /// then started (whatever its settings say of starting with the window). One not running is
+    /// started.
+    fn restart(&mut self, name: String, cx: &mut Context<'_, Self>) {
         if self.refused_while_busy(&name, cx) {
             return;
         }
-        let config = self.settings.config.clone();
+        let Some(ending) = self.plugins.end_to_start_again(&name) else {
+            self.plugins.open(&name);
+            self.tell_plugin_view(&[], &[], cx);
+            self.say_in_panel(format!("{name}: starting"), cx);
+            return;
+        };
         let work = Work::Plugin(name.clone());
-        self.begin(work.clone(), format!("Greeting {name}…"), cx);
+        self.begin(work.clone(), format!("Starting {name} again…"), cx);
         cx.spawn(async move |this, cx| {
-            let looked = cx
-                .background_spawn(async move {
-                    look_at(&name, &plugin.command, &config, &data).map(|(looked, _)| (name, looked))
-                })
-                .await;
+            cx.background_spawn(async move { ending.wait() }).await;
             let _ = this.update(cx, |this, cx| {
+                this.plugins.started_again(&name);
+                this.tell_plugin_view(&[], &[], cx);
                 this.end(&work, cx);
-                let said = match looked {
-                    Ok((name, looked)) => {
-                        let left = if looked.left_out.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", {} things left out", looked.left_out.len())
-                        };
-                        format!("{name} {} said hello in {} ms{left}", looked.manifest.version, looked.millis)
-                    }
-                    Err(error) => format!("{error:#}"),
-                };
-                this.say_in_panel(said, cx);
+                this.say_in_panel(format!("{name}: started again"), cx);
             });
         })
         .detach();
