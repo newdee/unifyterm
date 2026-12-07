@@ -2416,6 +2416,9 @@ fn main() {
         }
         return;
     }
+    // The person's PATH, asked of their login shell once, away from the window: the programs the
+    // window starts (plugins, agents, mail.on_new) all run with it.
+    std::thread::spawn(|| drop(unifyterm_process::person_path()));
     let directory = match tab_directory(args.cwd.as_deref(), dirs::home_dir()) {
         Ok(directory) => directory,
         Err(problem) => {

@@ -3,10 +3,12 @@
 //!
 //! UnifyTerm opened from the Dock or a launcher has the system's short `PATH` (macOS, Linux
 //! desktops), without Homebrew's or the person's own directories. A program the settings name
-//! (`keepane`, `pass`, an agent's command line, a plugin) is then not found, and one that is a
-//! script does not find the `node` or `python` it runs with. So a program that is not in
-//! UnifyTerm's own `PATH` is looked for in the login shell's, and run with that `PATH`
-//! ([`place`]). Windows has one `PATH` for programs however they are started.
+//! (`keepane`, `pass`, an agent's command line, a plugin) is then not found, one that is a script
+//! does not find the `node` or `python` it runs with, and a plugin does not find the `gh` it
+//! runs. So a program is looked for in the login shell's `PATH` too, and every program found
+//! runs with the person's `PATH` ([`person_path`]: the login shell's), however it was found: by
+//! its full path, as a plugin installed from a source is named, too ([`place`]). Windows has one
+//! `PATH` for programs however they are started.
 //!
 //! Every program started from the window this way: an agent's command line and the agents list,
 //! `mail.on_new`, `password_command`, plugins. Also here: the machine's [`Lock`], so that of the
@@ -28,8 +30,8 @@ const LOOK: Duration = Duration::from_millis(50);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub program: PathBuf,
-    /// The login shell's `PATH`, when the program was found only there: what it starts (the
-    /// `node` of a script) is found there too.
+    /// The person's `PATH` ([`person_path`]), when it is not this process's own: what the program
+    /// starts (the `node` of a script, the `gh` of a plugin) is found as their shell finds it.
     pub path: Option<OsString>,
 }
 
@@ -46,22 +48,49 @@ impl Place {
 }
 
 /// Where `program` is: as named when the name is a path, else in this process's `PATH`, else in
-/// the `PATH` of the person's login shell. `None` when it is in none of them.
+/// the `PATH` of the person's login shell. `None` when it is in none of them. However it was
+/// found, it runs with the person's `PATH` ([`person_path`]).
 #[must_use]
 pub fn place(program: &str) -> Option<Place> {
+    found(program).map(|program| Place { program, path: person_path() })
+}
+
+/// Where `program` is, as [`place`] looks.
+fn found(program: &str) -> Option<PathBuf> {
     if program.trim().is_empty() {
         return None;
     }
     if program.contains(['/', '\\']) {
-        return with_extensions(Path::new(program)).map(|program| Place { program, path: None });
+        return with_extensions(Path::new(program));
     }
-    if let Some(found) = find_in(program, &std::env::var_os("PATH").unwrap_or_default()) {
-        return Some(Place { program: found, path: None });
+    find_in(program, &std::env::var_os("PATH").unwrap_or_default())
+        .or_else(|| login_path().and_then(|path| find_in(program, &path)))
+        .or_else(|| beside_this_program(program))
+}
+
+/// The `PATH` a program started from the window runs with, asked once: the login shell's, then
+/// the directories of this process's own it does not have. `None` when that is this process's
+/// own (Windows, a window started from a shell, a login shell that did not answer).
+#[must_use]
+pub fn person_path() -> Option<OsString> {
+    static PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        login_path().and_then(|login| joined(&login, &own)).filter(|joined| *joined != own)
+    })
+    .clone()
+}
+
+/// The directories of `login`, then those of `own` it does not have, each once, in order. `None`
+/// when they cannot be joined (a directory with the separator in its name).
+fn joined(login: &OsStr, own: &OsStr) -> Option<OsString> {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    for directory in std::env::split_paths(login).chain(std::env::split_paths(own)) {
+        if !directory.as_os_str().is_empty() && !directories.contains(&directory) {
+            directories.push(directory);
+        }
     }
-    if let Some(found) = login_path().and_then(|path| find_in(program, &path).map(|found| (found, path))) {
-        return Some(Place { program: found.0, path: Some(found.1) });
-    }
-    beside_this_program(program).map(|program| Place { program, path: None })
+    std::env::join_paths(directories).ok()
 }
 
 /// On Windows, `program` in this program's own folder, where Windows itself looks first (and
@@ -419,7 +448,9 @@ mod tests {
         let file = directory.path().join(if cfg!(windows) { "tool.exe" } else { "tool" });
         std::fs::write(&file, "").expect("a program");
         let named = file.to_string_lossy().into_owned();
-        assert_eq!(place(&named), Some(Place { program: file.clone(), path: None }));
+        // Named by its full path (a plugin installed from a source) it still runs with the
+        // person's PATH: what it starts is found as their shell finds it.
+        assert_eq!(place(&named), Some(Place { program: file.clone(), path: person_path() }));
         if cfg!(windows) {
             // As Windows itself finds it: a path without its extension.
             let bare = directory.path().join("tool").to_string_lossy().into_owned();
@@ -428,6 +459,25 @@ mod tests {
         }
         assert_eq!(place(&directory.path().join("none").to_string_lossy()), None);
         assert_eq!(place("  "), None);
+    }
+
+    #[test]
+    fn the_person_s_path_is_the_login_shell_s_then_what_only_this_process_has() {
+        let path = |directories: &[&str]| std::env::join_paths(directories).expect("a path");
+        let (brew, bin, mine) = ("/opt/homebrew/bin", "/usr/bin", "/my/tools");
+        assert_eq!(
+            joined(&path(&[brew, bin]), &path(&[bin, mine])),
+            Some(path(&[brew, bin, mine])),
+            "the login shell's first, in its order; each directory once"
+        );
+        assert_eq!(joined(&path(&[bin]), &path(&[bin])), Some(path(&[bin])), "the same: as it is");
+        assert_eq!(joined(OsStr::new(""), &path(&[bin])), Some(path(&[bin])), "an empty one adds nothing");
+        if cfg!(windows) {
+            assert_eq!(person_path(), None, "Windows: one PATH however a program starts");
+        }
+        // Not this process's own when it is the same: nothing is set on what starts.
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        assert_ne!(person_path(), Some(own));
     }
 
     #[test]
