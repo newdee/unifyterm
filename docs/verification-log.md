@@ -1,5 +1,23 @@
 # 验收记录
 
+## 2026-12-07 · 程序用用户的 PATH；ut setting 显示中文（0.29.0）
+
+用户报告：macOS 上终端里能直接用 `gh`，插件却说 "gh is not on PATH"。从 Dock 打开的 UnifyTerm 只有系统的短 `PATH`（`/usr/bin:/bin:/usr/sbin:/sbin`），标签页是 login shell，读了 `.zprofile` 才有 Homebrew。用户随后要求先支持中英两种语言，在 `ut setting` 里设置，主要翻译设置项；"都按推荐来"。
+
+改了什么：
+
+- 定性：共性、结构问题。窗口启动的所有程序（插件、agent、AI 命令行、`mail.on_new`、`password_command`、`key_command`）都经过 `unifyterm_process::place()`。原来的假设是"只在 login shell 的 PATH 里找到的程序才需要那个 PATH"，不成立：用完整路径启动的程序（从源装的插件）拿到的是短 PATH，它再启动的 `gh` 就找不到。
+- 改成：`person_path()` = login shell 的 PATH，后面接上进程自己才有的目录，只问一次；每个程序都用它运行，按名字找程序也在它里面按顺序找。窗口启动时在后台线程先问好，不让第一次启动程序卡住界面。Windows 不变（没有 login shell，`person_path` 是 None）。标签页的 PATH 另有一处设置（`shell.rs`），不受影响。
+- 新设置 `language.shown`（system、en、zh），不设置时跟随系统语言（`zh` 开头为中文）。中文时 `ut setting` 显示每个设置的中文名、表名、说明、取值、生效时间和按键说明；列表下面那行写出文件里的名字。文件里写的内容两种语言一样。`ut setting list/get/set` 给脚本用，仍是英文。中文表 100 项，测试保证和 `KEYS` 一一对应、中文名不重复。
+- 插件的多语言（清单里按语言写标题）留到下一步，先发格式给插件那边。
+
+1. 静态一致性（有发现，不计数）：README 还写着"先在 UnifyTerm 自己的 PATH 里找，找不到再用 login shell 的"，改成现在的行为。docs-check 报 `language.shown` 不在代码里：检查脚本只读 `lib.rs` 和 `prompt.rs`，新的表在 `language.rs`。这是检查脚本的范围问题，改成读设置库的所有文件，重跑通过（设置 101、键 38）。
+2. 机制通路（干净 1）：Mac（macOS aarch64）上用 `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin`（和 Dock 一样的短 PATH）跑测试：用完整路径启动的程序拿到的 PATH 以 `/opt/homebrew/bin` 开头；process 12 个、config 61 个测试通过。Windows 上同名程序放在两个目录，按用户 PATH 的顺序找到排在前面的那个。中文测试：文件写 `en` 后屏幕立即变英文，写 `zh` 立即变中文，不设置时跟随系统；按中文名"回滚"和英文名 `font.size` 都能搜到。Mac 上没有 Xcode 的 Metal 编译器，窗口程序编不了，所以测的是同一个 crate。Mac 上的临时副本和自己开的 pane 已删。
+3. 边界（干净 2）：手写 `shown = "fr"`：整个文件被拒，报错里列出可选值，和其他选项一样。屏幕宽 1、7、19、40 列时中文每行都不超宽（中文字占 2 列）。这一轮第一次写的测试以为 `File::open` 会接受坏值，错在测试的期望，改正后重跑，不重新计。
+4. 可复现（干净 3）：ut、config、process 的测试连跑 2 次，两次都是 143、61、10 个通过；整个 workspace clippy 0 条；THIRD-PARTY-NOTICES 不用更新（`sys-locale` 已经在依赖树里）。
+
+第 2、3、4 轮连续三轮干净，验收通过。共 4 轮，1 轮有发现。
+
 ## 2026-12-07 · 插件页整页显示在当前标签页里（0.28.0）
 
 用户要求：插件管理改成整页，不是弹窗；分 NORMAL 和 INSERT；能装、删、更新、重启；点已安装的插件就打开它；页名显示在标签栏上，就在当前标签页里，不新开标签页。演示页给用户看过，用户定"按推荐来"。
