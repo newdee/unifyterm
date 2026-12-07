@@ -286,7 +286,11 @@ fn rows(params: &Value, removed: &Mutex<Vec<String>>) -> Value {
     if asked("--tree", "FAKE_CONTAINERS_TREE").is_some() && (query.is_empty() || shop_found) {
         rows.insert(0, json!({"id": SHOP, "cells": {"name": "shop (compose)", "state": "project"}}));
     }
-    json!({"rows": rows})
+    // How many each filter keeps (0.32), with the first page: the plugin counts, as it filters.
+    let kept: Vec<&str> =
+        CONTAINERS.iter().filter(|(id, ..)| !removed.iter().any(|gone| gone == id)).map(|row| row.3).collect();
+    let running = kept.iter().filter(|state| **state == "running").count();
+    json!({"rows": rows, "counts": {"All": kept.len(), "Running": running, "Stopped": kept.len() - running}})
 }
 
 /// What `flag` (on the command line: `--tree`, or `--stats row`) or else `env` asks; a flag with no

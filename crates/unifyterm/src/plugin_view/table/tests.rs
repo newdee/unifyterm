@@ -30,7 +30,7 @@ fn row(id: &str, restarts: i64, age_s: i64, status: &str) -> Row {
 
 fn table_of(rows: Vec<Row>) -> Table {
     let mut table = Table::default();
-    table.read(RowsList { rows, next: None }, Page::First);
+    table.read(RowsList { rows, next: None, ..RowsList::default() }, Page::First);
     table
 }
 
@@ -146,12 +146,19 @@ fn the_cursor_stays_on_its_row_as_rows_are_read_again_and_sorted_and_keeps_its_p
     assert_eq!(table.current(&sorted).map(|row| row.id.as_str()), Some("b"), "sorted: still on b");
     assert_eq!(table.at(&sorted), 0, "now first");
     table.read(
-        RowsList { rows: vec![row("c", 2, 0, "x"), row("b", 9, 0, "x"), row("d", 0, 0, "x")], next: None },
+        RowsList {
+            rows: vec![row("c", 2, 0, "x"), row("b", 9, 0, "x"), row("d", 0, 0, "x")],
+            next: None,
+            ..RowsList::default()
+        },
         Page::First,
     );
     let again = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!(table.current(&again).map(|row| row.id.as_str()), Some("b"), "read again: still on b");
-    table.read(RowsList { rows: vec![row("c", 2, 0, "x"), row("d", 0, 0, "x")], next: None }, Page::First);
+    table.read(
+        RowsList { rows: vec![row("c", 2, 0, "x"), row("d", 0, 0, "x")], next: None, ..RowsList::default() },
+        Page::First,
+    );
     let gone = table.shown(&columns, "", NOW, Rows::Flat);
     assert_eq!(table.at(&gone), 1, "b gone: the place it was at, within the rows");
     table.read(RowsList::default(), Page::First);
@@ -174,9 +181,19 @@ fn marks_follow_the_cursor_down_go_with_their_rows_and_a_page_more_adds_only_new
     table.step(Move::First, &shown);
     table.mark(&shown);
     assert_eq!(table.marked.len(), 1, "marked again: no longer");
-    table.read(RowsList { rows: vec![row("a", 0, 0, "x"), row("c", 0, 0, "x")], next: Some("2".into()) }, Page::First);
+    table.read(
+        RowsList {
+            rows: vec![row("a", 0, 0, "x"), row("c", 0, 0, "x")],
+            next: Some("2".into()),
+            ..RowsList::default()
+        },
+        Page::First,
+    );
     assert!(table.marked.is_empty(), "b's mark went with b");
-    table.read(RowsList { rows: vec![row("c", 9, 0, "x"), row("d", 0, 0, "x")], next: None }, Page::More);
+    table.read(
+        RowsList { rows: vec![row("c", 9, 0, "x"), row("d", 0, 0, "x")], next: None, ..RowsList::default() },
+        Page::More,
+    );
     assert_eq!(ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)), ["a", "c", "d"], "c once; d added");
     assert_eq!(table.next, None);
 }
@@ -185,7 +202,14 @@ fn marks_follow_the_cursor_down_go_with_their_rows_and_a_page_more_adds_only_new
 fn more_rows_are_wanted_at_the_last_row_only_and_a_table_is_read_again_after_its_wait() {
     let columns = columns();
     let mut table = Table::default();
-    table.read(RowsList { rows: vec![row("a", 0, 0, "x"), row("b", 0, 0, "x")], next: Some("2".into()) }, Page::First);
+    table.read(
+        RowsList {
+            rows: vec![row("a", 0, 0, "x"), row("b", 0, 0, "x")],
+            next: Some("2".into()),
+            ..RowsList::default()
+        },
+        Page::First,
+    );
     let shown = table.shown(&columns, "", NOW, Rows::Flat);
     assert!(!table.wants_more(&shown));
     table.step(Move::Last, &shown);
@@ -264,11 +288,32 @@ fn a_table_for_another_view_keeps_the_counts_of_what_was_asked_and_nothing_else(
 fn a_refresh_reads_the_first_page_anew_and_keeps_the_pages_read_after_it() {
     let columns = columns();
     let mut table = Table::default();
-    table.read(RowsList { rows: vec![row("a", 0, 0, "x"), row("b", 0, 0, "x")], next: Some("2".into()) }, Page::First);
-    table.read(RowsList { rows: vec![row("c", 0, 0, "x"), row("d", 0, 0, "x")], next: Some("3".into()) }, Page::More);
+    table.read(
+        RowsList {
+            rows: vec![row("a", 0, 0, "x"), row("b", 0, 0, "x")],
+            next: Some("2".into()),
+            ..RowsList::default()
+        },
+        Page::First,
+    );
+    table.read(
+        RowsList {
+            rows: vec![row("c", 0, 0, "x"), row("d", 0, 0, "x")],
+            next: Some("3".into()),
+            ..RowsList::default()
+        },
+        Page::More,
+    );
     let shown = table.shown(&columns, "", NOW, Rows::Flat);
     table.step(Move::Last, &shown);
-    table.read(RowsList { rows: vec![row("a", 5, 0, "x"), row("c", 1, 0, "x")], next: Some("2".into()) }, Page::Again);
+    table.read(
+        RowsList {
+            rows: vec![row("a", 5, 0, "x"), row("c", 1, 0, "x")],
+            next: Some("2".into()),
+            ..RowsList::default()
+        },
+        Page::Again,
+    );
     assert_eq!(
         ids(&table, &table.shown(&columns, "", NOW, Rows::Flat)),
         ["a", "c", "d"],
@@ -281,8 +326,9 @@ fn a_refresh_reads_the_first_page_anew_and_keeps_the_pages_read_after_it() {
         "on its row"
     );
     let mut one_page = Table::default();
-    one_page.read(RowsList { rows: vec![row("a", 0, 0, "x")], next: Some("2".into()) }, Page::First);
-    one_page.read(RowsList { rows: vec![row("a", 0, 0, "x")], next: None }, Page::Again);
+    one_page
+        .read(RowsList { rows: vec![row("a", 0, 0, "x")], next: Some("2".into()), ..RowsList::default() }, Page::First);
+    one_page.read(RowsList { rows: vec![row("a", 0, 0, "x")], next: None, ..RowsList::default() }, Page::Again);
     assert_eq!(one_page.next, None, "no page read after the first: the first's answer says");
 }
 
@@ -296,6 +342,31 @@ fn other_rows_drop_what_was_read_and_keep_the_sort_the_marks_and_the_counts() {
     assert!(other.rows.is_empty() && other.next.is_none() && other.details.is_none(), "nothing of the filter before");
     assert_eq!((other.sort, other.asked), (Some((1, Order::Down)), 4), "the sort and the count stay");
     assert!(other.marked.contains("b"), "marks stay until the rows come");
+}
+
+#[test]
+fn a_filter_s_count_comes_with_a_first_page_and_stays_until_the_next_first_page() {
+    let counts = |pairs: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        pairs.iter().map(|(name, count)| ((*name).to_owned(), *count)).collect()
+    };
+    let page = |id: &str, next: Option<&str>, given: &[(&str, u64)]| RowsList {
+        rows: vec![row(id, 0, 0, "x")],
+        next: next.map(str::to_owned),
+        counts: counts(given),
+    };
+    let mut table = Table::default();
+    table.read(page("a", Some("2"), &[("All", 6), ("Online", 4)]), Page::First);
+    assert_eq!(table.counts, counts(&[("All", 6), ("Online", 4)]));
+    table.read(page("b", None, &[]), Page::More);
+    assert_eq!(table.counts, counts(&[("All", 6), ("Online", 4)]), "a later page leaves them");
+    table.read(page("a", None, &[("All", 7), ("Online", 5)]), Page::Again);
+    assert_eq!(table.counts, counts(&[("All", 7), ("Online", 5)]), "a refresh says them anew");
+    let other = table.other_rows();
+    assert_eq!(other.counts, table.counts, "another filter's rows coming: the chips keep their numbers");
+    table.read(page("a", None, &[]), Page::Again);
+    assert!(table.counts.is_empty(), "a first page with none: the plugin no longer counts");
+    table.read(page("a", None, &[("All", 1)]), Page::First);
+    assert!(table.fresh().counts.is_empty(), "another view: none");
 }
 
 /// A row of a tree: its name, its CPU, the row it is under.
@@ -384,7 +455,7 @@ fn folding_hides_the_rows_under_and_survives_a_refresh_and_a_search_opens_it() {
     assert_eq!(table.current(&shown).map(|row| row.id.as_str()), Some("init"));
     assert_eq!(table.outline(&shown, "")[0].fold, Fold::Folded(3));
     // Read again: still folded. A search: the rows found and those above, none folded.
-    table.read(RowsList { rows: table.rows.clone(), next: None }, Page::Again);
+    table.read(RowsList { rows: table.rows.clone(), next: None, ..RowsList::default() }, Page::Again);
     assert_eq!(ids(&table, &table.shown(&columns, "", NOW, Rows::Tree)), ["init"]);
     let found = table.shown(&columns, "vim", NOW, Rows::Tree);
     assert_eq!(ids(&table, &found), ["init", "bash", "vim"]);

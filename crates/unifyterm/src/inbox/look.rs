@@ -257,6 +257,47 @@ pub(crate) fn filters(
     )
 }
 
+/// The filters as joined chips in a strip, each as wide as its name and its count: a narrow
+/// window wraps them onto another line and never cuts one. Each does `click` with its place.
+pub(crate) fn filter_chips(
+    theme: &Theme,
+    filters: &[Filter],
+    click: impl Fn(usize) -> Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+) -> gpui::Div {
+    let colors = Colors::of(theme);
+    div()
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(theme.button_rounding() + 2.))
+        .border_1()
+        .border_color(colors.rule)
+        .children(filters.iter().enumerate().map(|(at, filter)| {
+            let on = filter.on;
+            div()
+                .id(("chip", at))
+                .flex()
+                .flex_none()
+                .items_baseline()
+                .gap(px(4.))
+                .px_2()
+                .py(px(1.))
+                .whitespace_nowrap()
+                .rounded(px(theme.button_rounding()))
+                .when(on, |chip| chip.bg(colors.well).font_weight(FontWeight::SEMIBOLD))
+                .text_size(px(11.5))
+                .text_color(if on { colors.ink } else { colors.muted })
+                .cursor_pointer()
+                .on_click(click(at))
+                .child(filter.label.clone())
+                .children(filter.count.map(|count| {
+                    div().text_size(px(10.5)).text_color(colors.accent).child(SharedString::from(count.to_string()))
+                }))
+        }))
+}
+
 /// A row of the list: who or what, words in a color before the second line (the mailbox of a
 /// mail when all are shown, a plugin's tags), the second line, a line under it in a color
 /// (waiting, a draft).

@@ -294,6 +294,9 @@ pub(crate) struct Table {
     pub(crate) folded: BTreeSet<String>,
     /// In a tree, whether `t` laid it flat or made it one; none: as the view says.
     pub(crate) shape: Option<Shape>,
+    /// How many rows each filter keeps, by its name, as the first page last said (0.32): kept as
+    /// another filter's rows come, so the chips do not blink.
+    pub(crate) counts: BTreeMap<String, u64>,
 }
 
 impl Default for Table {
@@ -313,6 +316,7 @@ impl Default for Table {
             first_page: 0,
             folded: BTreeSet::new(),
             shape: None,
+            counts: BTreeMap::new(),
         }
     }
 }
@@ -501,6 +505,7 @@ impl Table {
     pub(crate) fn read(&mut self, page: RowsList, which: Page) {
         match which {
             Page::First => {
+                self.counts = page.counts;
                 self.first_page = page.rows.len();
                 self.rows = page.rows;
                 self.next = page.next;
@@ -521,6 +526,7 @@ impl Table {
                     .filter(|row| !new.contains(&row.id))
                     .collect();
                 let more_read = !later.is_empty();
+                self.counts = page.counts;
                 self.first_page = page.rows.len();
                 self.rows = page.rows;
                 self.rows.extend(later);

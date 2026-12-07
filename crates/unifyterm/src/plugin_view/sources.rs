@@ -151,7 +151,7 @@ pub(crate) fn rows(sources: &[Source], proposals: &[Proposal], fields: &[Field])
         })
         .chain(waiting)
         .collect();
-    RowsList { rows, next: None }
+    RowsList { rows, next: None, ..RowsList::default() }
 }
 
 /// Whether an entry is read only here: one from the settings (or from where this version does

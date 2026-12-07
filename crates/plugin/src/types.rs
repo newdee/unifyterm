@@ -456,6 +456,20 @@ pub struct RowsList {
     /// There is more: pass this as `cursor` for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// How many rows each of the view's filters keeps, by the filter's name (0.32), given with a
+    /// first page. The plugin counts, as it filters. An entry that is not a whole number of 0 or
+    /// more is let go alone: the rows are read all the same.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "whole_counts")]
+    pub counts: std::collections::BTreeMap<String, u64>,
+}
+
+/// The counts that are whole numbers of 0 or more; anything else given is none.
+fn whole_counts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, u64>, D::Error> {
+    let given = serde_json::Value::deserialize(deserializer)?;
+    let Some(given) = given.as_object() else { return Ok(std::collections::BTreeMap::new()) };
+    Ok(given.iter().filter_map(|(name, count)| Some((name.clone(), count.as_u64()?))).collect())
 }
 
 /// A row of a table: its cells by column id, read as the column's kind says.
@@ -1181,6 +1195,8 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(&page.rows[1]).expect("written")["tone"], "red", "written back as it came");
         assert_eq!(serde_json::to_value(&page.rows[2]).expect("written")["tone"], "faint");
+        assert!(page.counts.is_empty(), "no counts given: none");
+        assert!(!serde_json::to_value(&page).expect("written").as_object().expect("an object").contains_key("counts"));
         let lines: LogLines = serde_json::from_str(
             r#"{"stream":"s1","lines":[{"time":5,"text":"up","level":"info","source":"api-1"},
                 {"text":"no time, no level"},{"time":6,"text":"odd","level":"notice"}]}"#,
@@ -1198,6 +1214,25 @@ mod tests {
         assert!(serde_json::to_value(ActionRunParams::default()).expect("written").get("items").is_none());
         let opened: LogOpened = serde_json::from_str(r#"{"stream":"s1"}"#).expect("fewest fields");
         assert!(opened.sources.is_empty() && opened.title.is_empty());
+    }
+
+    #[test]
+    fn a_filter_s_count_is_read_when_whole_and_a_wrong_one_costs_only_itself() {
+        let page: RowsList = serde_json::from_str(
+            r#"{"rows":[{"id":"a"}],"counts":{"All":6,"Online":4,"Offline":0,"Gone":-1,"Half":2.5,"Word":"3","None":null}}"#,
+        )
+        .expect("the rows, with counts");
+        assert_eq!(page.rows.len(), 1, "the rows are read whatever the counts are");
+        let counts: Vec<(&str, u64)> = page.counts.iter().map(|(name, count)| (name.as_str(), *count)).collect();
+        assert_eq!(counts, [("All", 6), ("Offline", 0), ("Online", 4)]);
+        assert_eq!(
+            serde_json::to_value(&page).expect("written")["counts"],
+            serde_json::json!({"All":6,"Offline":0,"Online":4})
+        );
+        for odd in [r#""counts":[1,2]"#, r#""counts":"many""#, r#""counts":null"#, r#""counts":7"#] {
+            let page: RowsList = serde_json::from_str(&format!(r#"{{"rows":[{{"id":"a"}}],{odd}}}"#)).expect(odd);
+            assert!(page.counts.is_empty() && page.rows.len() == 1, "{odd}: no counts, the rows still read");
+        }
     }
 
     #[test]

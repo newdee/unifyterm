@@ -2746,82 +2746,147 @@ fn tag_color(color: Option<unifyterm_plugin::types::Color>, theme: &crate::theme
 }
 
 impl PluginView {
-    /// The side: the plugin and its views (each a pill, the one shown pressed), how it is, and its
-    /// view's filters.
-    fn side(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+    /// The plugin's mark and title.
+    fn side_name(&self) -> gpui::Div {
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let cursor_at = (self.nav.zone == Zone::Side).then(|| self.nav.side_at(self.side_facts()));
-        let (mark, title) = (self.mark.clone(), self.title.clone());
         let accent =
             self.manifest.as_ref().and_then(|manifest| crate::accent_of(manifest.accent, theme)).unwrap_or(colors.ink);
-        let views = self.listed_views().into_iter().enumerate().map(|(place, at)| {
-            let on = at == self.view;
-            let cursor = cursor_at == Some(place);
-            let label = self.view_label(at);
-            div()
-                .id(("plugin-view", at))
-                .px_2()
-                .py(px(2.))
-                .rounded_full()
-                .border_1()
-                .border_color(if cursor {
-                    colors.accent
-                } else if on {
-                    colors.rule
-                } else {
-                    gpui::transparent_black()
-                })
-                .when(cursor, gpui::Styled::border_dashed)
-                .when(on, |pill| pill.bg(colors.well))
-                .text_size(px(12.))
-                .text_color(if on { colors.ink } else { colors.muted })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.nav.zone = Zone::Side;
-                    this.run_step(Step::SideEnter(place), window, cx);
-                    cx.notify();
-                }))
-                .child(SharedString::from(label))
-        });
-        let filters: Vec<look::Filter> = self
-            .current_view()
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div().font_weight(FontWeight::SEMIBOLD).text_color(accent).child(SharedString::from(self.mark.clone())),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(self.title.clone())))
+    }
+
+    /// The view's filters, the one in use on; each with how many rows it keeps when the table's
+    /// plugin said (0.32).
+    fn side_filters(&self) -> Vec<look::Filter> {
+        let counts = if self.is_table() { Some(&self.table.counts) } else { None };
+        self.current_view()
             .map(|view| {
                 view.filters
                     .iter()
                     .enumerate()
-                    .map(|(at, label)| look::Filter { label: label.clone().into(), count: None, on: at == self.filter })
+                    .map(|(at, label)| look::Filter {
+                        label: label.clone().into(),
+                        count: counts
+                            .and_then(|counts| counts.get(label))
+                            .and_then(|count| usize::try_from(*count).ok()),
+                        on: at == self.filter,
+                    })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// What a filter pressed does: that filter in use.
+    fn filter_click(cx: &mut Context<'_, Self>) -> impl Fn(usize) -> agenda::Click + 'static {
         let view = cx.entity().downgrade();
-        let filters = (!filters.is_empty()).then(|| {
-            look::filters(theme, &filters, move |at| {
-                let view = view.clone();
-                Box::new(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.set_filter(at, cx);
-                        cx.notify();
-                    });
-                })
+        move |at| {
+            let view = view.clone();
+            Box::new(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.set_filter(at, cx);
+                    cx.notify();
+                });
             })
-        });
+        }
+    }
+
+    /// A strip over a view with nothing listed under its filters (a table, a sources view, a log, a
+    /// timeline; 0.32), in place of the column at its left: the plugin, its views, its filters. A
+    /// narrow window wraps it; no filter is cut. How the plugin is never shows here: it is said only
+    /// while the plugin is not up, and then there are no views but the column's.
+    fn strip(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let filters = self.side_filters();
+        let chips = (!filters.is_empty()).then(|| look::filter_chips(theme, &filters, Self::filter_click(cx)));
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_3()
+            .gap_y_1()
+            .px_3()
+            .py(px(5.))
+            .border_1()
+            .border_color(self.zone_edge(Zone::Side))
+            .child(self.side_name().flex_none().whitespace_nowrap())
+            .child(div().flex().flex_wrap().gap_1().min_w_0().children(self.view_pills(cx)))
+            .children(chips);
+        div().flex_none().bg(seen_through(theme.bar(), theme.opacity)).border_b_1().border_color(colors.rule).child(row)
+    }
+
+    /// `main` under the strip.
+    fn under_strip(&self, main: impl IntoElement, cx: &mut Context<'_, Self>) -> gpui::Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.strip(cx))
+            .child(div().flex_1().min_w_0().min_h_0().flex().child(main))
+    }
+
+    /// The views, each a pill, the one shown pressed, the one at the cursor of [1] edged.
+    fn view_pills(&self, cx: &mut Context<'_, Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let colors = self.colors();
+        let cursor_at = (self.nav.zone == Zone::Side).then(|| self.nav.side_at(self.side_facts()));
+        self.listed_views()
+            .into_iter()
+            .enumerate()
+            .map(|(place, at)| {
+                let on = at == self.view;
+                let cursor = cursor_at == Some(place);
+                let label = self.view_label(at);
+                div()
+                    .id(("plugin-view", at))
+                    .px_2()
+                    .py(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if cursor {
+                        colors.accent
+                    } else if on {
+                        colors.rule
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(cursor, gpui::Styled::border_dashed)
+                    .when(on, |pill| pill.bg(colors.well))
+                    .text_size(px(12.))
+                    .text_color(if on { colors.ink } else { colors.muted })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.nav.zone = Zone::Side;
+                        this.run_step(Step::SideEnter(place), window, cx);
+                        cx.notify();
+                    }))
+                    .child(SharedString::from(label))
+            })
+            .collect()
+    }
+
+    /// The side, in the column at the left: the plugin and its views (each a pill, the one shown
+    /// pressed), how it is, and its view's filters.
+    fn side(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let filters = self.side_filters();
+        let filters = (!filters.is_empty()).then(|| look::filters(theme, &filters, Self::filter_click(cx)));
         div()
             .flex_none()
             .w(px(self.widths.side()))
             .border_1()
             .border_color(self.zone_edge(Zone::Side))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .pt_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(accent).child(SharedString::from(mark)))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title))),
-            )
-            .child(div().flex().flex_wrap().gap_1().px_2().pt_1().pb(px(6.)).children(views))
+            .child(self.side_name().px_3().pt_2())
+            .child(div().flex().flex_wrap().gap_1().px_2().pt_1().pb(px(6.)).children(self.view_pills(cx)))
             .children((!self.status.is_empty()).then(|| {
                 div()
                     .px_4()
@@ -2905,7 +2970,8 @@ impl PluginView {
         div().flex_1().min_w_0().min_h_0().flex().child(side).child(main)
     }
 
-    /// The narrow column at the left of a table or a log: the plugin, its views, the filters.
+    /// The narrow column at the left of a chart, or of a table with a chart under it: the plugin,
+    /// its views, the filters, and the chart's series under them.
     fn side_column(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let theme = &self.settings.theme;
         div()
@@ -2928,7 +2994,9 @@ impl PluginView {
         let Some(view) = self.current_view().cloned() else { return div().flex_1() };
         let shown = self.table_shown();
         let with_details = view.details && self.table.open == table::Open::Shown;
-        let left = self.widths.side() + if with_details { table::DETAILS_WIDTH } else { 0. };
+        // The column at the left only with a chart under the table: its series are listed there.
+        let side = if self.chart_below().is_some() { self.widths.side() } else { 0. };
+        let left = side + if with_details { table::DETAILS_WIDTH } else { 0. };
         let query = self.query();
         // A sources view's columns are made of its fields.
         let columns = self.table_columns();
@@ -2971,7 +3039,7 @@ impl PluginView {
         let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font));
         let rows = div().flex_1().min_w_0().min_h_0().flex().child(main).children(details);
         let Some(spec) = self.chart_spec().cloned().filter(|_| self.chart_below().is_some()) else {
-            return div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(rows);
+            return self.under_strip(rows, cx);
         };
         // A chart under the table: about a third of the height, or all of it (`z`).
         let side = self.chart_side(self.side_column(cx), &spec, cx);
@@ -3058,7 +3126,6 @@ impl PluginView {
     fn timeline_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let side = self.side_column(cx);
         let query = self.query();
         let shown = self.timeline_shown();
         let outline = self.timeline.outline(&shown, &query);
@@ -3084,11 +3151,8 @@ impl PluginView {
             focused: self.nav.zone == Zone::List,
             font: &self.settings.config.font.family,
         };
-        div().flex_1().min_w_0().min_h_0().flex().child(side).child(timeline::timeline(
-            theme,
-            &look,
-            &self.table_scroll,
-        ))
+        let main = timeline::timeline(theme, &look, &self.table_scroll);
+        self.under_strip(main, cx)
     }
 
     fn chart_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
@@ -3315,7 +3379,7 @@ impl PluginView {
             .children(self.current_view().is_some_and(View::log_volume).then(|| self.log_volume()))
             .child(lines)
             .child(foot);
-        div().flex_1().min_w_0().min_h_0().flex().child(self.side_column(cx)).child(stream)
+        self.under_strip(stream, cx)
     }
 
     /// The log's volume: a bar for each stretch of time, errors and warnings in their colors; the
