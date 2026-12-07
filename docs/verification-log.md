@@ -17,6 +17,12 @@ ut-plugins 为 mcp 0.2.0（`mcp_call`）提出三项要求，它那边的用户�
 
 第 1、2、3 轮连续三轮干净，验收通过。没有测"一直拿着锁"的变异（要等 30 秒）；这一项靠嵌套发送的测试推断。
 
+追加（同一版）：ut-plugins 接线时发现第三种结果。请求已经发出，但没有回答说明结果：插件自己 285 秒的超时、服务中途退出、连接断开、5xx、工具运行后返回错误。原规则把这些都当"没发"，不记，这不是安全的一边。定性：边界遗漏，和我们自己超时是同一种情况。加 `ToolDone.maybe_sent`（`"maybeSent": true`）和 `sent::MaybeSent`：记下一行"(插件的第一段文字: it may have been sent)"并计数，agent 收到"may have been sent: …"。没写这个字段的照旧不记。
+
+1. 机制通路（干净 1）：假插件 `delete` 加 `broken`。工具测试：记下 1 行，agent 的文字里没有"did not send"；用户说 no 时照旧不记。变异：去掉记下这一步，测试在 0.34 秒失败（计数 0）。
+2. 原行为不变（干净 2）：plugin 62/17/12/9、ut 145/4/4/3 个测试通过；整个 workspace clippy 0 条；端到端脚本结果和上面相同（接受 1 行、拒绝和 cannot 不记、剩下的位置 0 个）。
+3. 可复现（干净 3）：plugin 和 ut 的测试连跑 2 次，两次的数字相同。
+
 ## 2026-12-07 · 程序用用户的 PATH；ut setting 显示中文（0.29.0）
 
 用户报告：macOS 上终端里能直接用 `gh`，插件却说 "gh is not on PATH"。从 Dock 打开的 UnifyTerm 只有系统的短 `PATH`（`/usr/bin:/bin:/usr/sbin:/sbin`），标签页是 login shell，读了 `.zprofile` 才有 Homebrew。用户随后要求先支持中英两种语言，在 `ut setting` 里设置，主要翻译设置项；"都按推荐来"。
