@@ -1017,6 +1017,10 @@ pub struct ToolDone {
     pub content: Vec<ToolText>,
     #[serde(default)]
     pub is_error: bool,
+    /// With `is_error`, from a tool that sends: it may have sent all the same (it asked, and no
+    /// answer came that says what happened); counted as sent (0.30).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe_sent: bool,
 }
 
 /// A piece of a tool's answer. Only text is passed on to agents.

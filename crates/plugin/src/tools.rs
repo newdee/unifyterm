@@ -149,6 +149,9 @@ impl Toolbox {
                         let done = client.call_waiting::<CallTool>(&asked, wait)?;
                         if done.is_error {
                             let why = done.content.first().map(|piece| piece.text.clone()).unwrap_or_default();
+                            if done.maybe_sent {
+                                return Err(crate::sent::MaybeSent { why }.into());
+                            }
                             anyhow::bail!("{prefix}_{tool} did not send: {why}");
                         }
                         let said =
@@ -215,11 +218,15 @@ fn now_ms() -> i64 {
 
 /// What the agent is told of a call that went wrong: a call not answered in time may have been done.
 fn said_of(plugin: &str, error: &anyhow::Error) -> String {
-    match error.downcast_ref::<crate::client::NoAnswer>() {
-        Some(late) => format!(
+    if let Some(late) = error.downcast_ref::<crate::client::NoAnswer>() {
+        return format!(
             "{plugin}: no answer in {} s; it may have been done: look before calling again",
             late.wait.as_secs()
-        ),
+        );
+    }
+    // The plugin's own words say what may have happened.
+    match error.downcast_ref::<crate::sent::MaybeSent>() {
+        Some(maybe) => format!("{plugin}: may have been sent: {}", maybe.why),
         None => format!("{plugin}: {error:#}"),
     }
 }

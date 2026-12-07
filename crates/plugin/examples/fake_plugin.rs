@@ -584,6 +584,13 @@ fn answer(
                             json!({"content": [{"type": "text", "text": format!("not deleted: the person said {answer}")}], "isError": true}),
                         );
                     }
+                    // `arguments.broken`: the service went away mid-delete: it may have been done.
+                    if params.pointer("/arguments/broken").and_then(Value::as_bool) == Some(true) {
+                        let text = "No answer from the service; it may have been deleted: look first";
+                        return Ok(
+                            json!({"content": [{"type": "text", "text": text}], "isError": true, "maybeSent": true}),
+                        );
+                    }
                     let ms = params.pointer("/arguments/ms").and_then(Value::as_u64).unwrap_or(0);
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                     format!("DELETED after {ms} ms")

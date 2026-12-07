@@ -42,6 +42,21 @@ pub struct Sent {
     pub what: String,
 }
 
+/// A send that went wrong in a way that leaves it unknown whether it was sent (the plugin said
+/// `maybeSent`): written down, counted, and said to the agent as `why`.
+#[derive(Debug)]
+pub struct MaybeSent {
+    pub why: String,
+}
+
+impl std::fmt::Display for MaybeSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for MaybeSent {}
+
 /// A send under way: whose, and since when.
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -90,7 +105,8 @@ impl Journal {
 
     /// Sends with `send` when `owner` has sent fewer than `most` in the hour, its sends under way
     /// counted, and writes it down (what `send` gives back, said in a line); else why not. When the
-    /// plugin did not answer in time it may have sent: then `about` is written, saying so.
+    /// plugin did not answer in time, or said it may have sent ([`MaybeSent`]), it is written down
+    /// all the same, `about` and that it may have been sent.
     pub fn send<T>(
         &self,
         owner: &str,
@@ -125,7 +141,10 @@ impl Journal {
             Err(error) if error.downcast_ref::<crate::client::NoAnswer>().is_some() => {
                 line(format!("{about} (no answer in time: it may have been sent)")).and(Err(error))
             }
-            Err(error) => Err(error),
+            Err(error) => match error.downcast_ref::<MaybeSent>() {
+                Some(maybe) => line(format!("{about} ({}: it may have been sent)", maybe.why)).and(Err(error)),
+                None => Err(error),
+            },
         };
         // Given up once the line is there: never a moment when the send is counted by neither.
         let _ = std::fs::remove_file(&place);

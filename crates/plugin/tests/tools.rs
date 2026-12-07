@@ -193,6 +193,32 @@ fn a_call_past_the_tool_s_wait_may_have_been_done() {
     tools.shutdown();
 }
 
+#[test]
+fn a_send_the_plugin_says_may_have_gone_is_counted_and_said_so() {
+    let data = tempfile::tempdir().expect("a folder");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let mut tools = asking_toolbox(data.path(), Some((Answer::Yes, std::time::Duration::ZERO)), &asked);
+    let broken = tools.call("chat_delete", &json!({"broken": true})).expect("a plugin's tool");
+    assert_eq!(broken["isError"], true);
+    let said = text_of(&broken);
+    assert_eq!(said, "chat: may have been sent: No answer from the service; it may have been deleted: look first");
+    assert!(!said.contains("did not send"), "{said}");
+    let written = Journal::at(data.path()).all();
+    assert_eq!(written.len(), 1, "counted");
+    assert_eq!(
+        written[0].what,
+        "chat_delete (No answer from the service; it may have been deleted: look first: it may have been sent)"
+    );
+    // A plain refusal (no maybeSent) is not counted, as before.
+    let other = tempfile::tempdir().expect("a folder");
+    let mut refusing = asking_toolbox(other.path(), Some((Answer::No, std::time::Duration::ZERO)), &asked);
+    let refused = refusing.call("chat_delete", &json!({"broken": true})).expect("a plugin's tool");
+    assert!(text_of(&refused).contains("did not send"), "{refused}");
+    assert!(Journal::at(other.path()).all().is_empty());
+    tools.shutdown();
+    refusing.shutdown();
+}
+
 fn text_of(answer: &Value) -> String {
     texts(answer).join("\n")
 }
