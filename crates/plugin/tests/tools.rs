@@ -3,7 +3,10 @@
 mod common;
 
 use common::{fake, hello, host};
+use std::sync::{Arc, Mutex};
+
 use serde_json::{Value, json};
+use unifyterm_plugin::confirm::{Answer, Confirm};
 use unifyterm_plugin::manifest::Agents;
 use unifyterm_plugin::sent::Journal;
 use unifyterm_plugin::tools::{NOTE, Plugin, Toolbox};
@@ -92,8 +95,8 @@ fn where_the_person_lets_agents_send_a_tool_that_sends_is_given_counted_and_writ
         tools.list().iter().map(|tool| tool["name"].as_str().expect("a name").to_owned()).collect();
     assert_eq!(
         names,
-        ["chat_chats", "chat_draft_reply", "chat_send", "chat_read", "chat_propose"],
-        "the sending one too"
+        ["chat_chats", "chat_draft_reply", "chat_send", "chat_delete", "chat_read", "chat_propose"],
+        "the sending ones too"
     );
     for _ in 0..2 {
         let sent = tools.call("chat_send", &json!({"text": "hi"})).expect("a plugin's tool");
@@ -117,6 +120,77 @@ fn where_the_person_lets_agents_send_a_tool_that_sends_is_given_counted_and_writ
     assert_eq!(refused["isError"], true, "draft: not given");
     assert!(Journal::at(other.path()).all().is_empty());
     drafting.shutdown();
+}
+
+/// A toolbox whose plugin may send, the person asked with `answer` (what was asked kept in `asked`).
+fn asking_toolbox(
+    data: &std::path::Path,
+    answer: Option<(Answer, std::time::Duration)>,
+    asked: &Arc<Mutex<Vec<String>>>,
+) -> Toolbox {
+    let shown = Arc::clone(asked);
+    let confirm = match answer {
+        // The person takes `thinking` to answer.
+        Some((answer, thinking)) => Confirm::by(Arc::new(move |message: &str| {
+            shown.lock().expect("asked").push(message.to_owned());
+            std::thread::sleep(thinking);
+            answer
+        })),
+        None => Confirm::default(),
+    };
+    let plugin = Plugin {
+        name: "chat".into(),
+        command: fake(&[]),
+        params: hello(data.to_owned()),
+        host: host(data).asking(confirm),
+        agents: Agents::Send,
+        most: 5,
+    };
+    Toolbox::start(vec![plugin], Some(Journal::at(data)))
+}
+
+#[test]
+fn a_tool_asks_the_person_once_in_its_call_and_takes_the_time_it_says() {
+    let data = tempfile::tempdir().expect("a folder");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    // The person takes 20 s, the deleting 12 s: past the 10 s every call had before, within the
+    // 30 the tool says; 32 in all, the person's time not the plugin's.
+    let mut tools = asking_toolbox(data.path(), Some((Answer::Yes, std::time::Duration::from_secs(20))), &asked);
+    let deleted = tools.call("chat_delete", &json!({"ms": 12_000})).expect("a plugin's tool");
+    assert_eq!(deleted["isError"], false, "{deleted}");
+    assert_eq!(texts(&deleted)[1], "DELETED after 12000 ms");
+    let shown = asked.lock().expect("asked").clone();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].ends_with("(chat) asks: Delete the chat with Lin?"), "who asks, first: {shown:?}");
+    let written = Journal::at(data.path()).all();
+    assert_eq!(written.len(), 1, "counted and written down");
+    assert!(written[0].what.starts_with("chat_delete: DELETED"), "{:?}", written[0]);
+    assert!(!data.path().join(unifyterm_plugin::sent::SENDING).read_dir().is_ok_and(|mut left| left.next().is_some()));
+    tools.shutdown();
+
+    for (answer, said) in [(Some((Answer::No, std::time::Duration::ZERO)), "\"no\""), (None, "\"cannot\"")] {
+        let other = tempfile::tempdir().expect("a folder");
+        let mut tools = asking_toolbox(other.path(), answer, &asked);
+        let refused = tools.call("chat_delete", &json!({})).expect("a plugin's tool");
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(text_of(&refused).contains(&format!("the person said {said}")), "{refused}");
+        assert!(Journal::at(other.path()).all().is_empty(), "not sent: not written");
+        tools.shutdown();
+    }
+}
+
+#[test]
+fn a_call_past_the_tool_s_wait_may_have_been_done() {
+    let data = tempfile::tempdir().expect("a folder");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let mut tools = asking_toolbox(data.path(), Some((Answer::Yes, std::time::Duration::ZERO)), &asked);
+    let late = tools.call("chat_delete", &json!({"ms": 31_000})).expect("a plugin's tool");
+    assert_eq!(late["isError"], true);
+    assert_eq!(text_of(&late), "chat: no answer in 30 s; it may have been done: look before calling again");
+    let written = Journal::at(data.path()).all();
+    assert_eq!(written.len(), 1, "counted: it may have been done");
+    assert_eq!(written[0].what, "chat_delete (no answer in time: it may have been sent)");
+    tools.shutdown();
 }
 
 fn text_of(answer: &Value) -> String {

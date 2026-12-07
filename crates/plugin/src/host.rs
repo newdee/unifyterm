@@ -2,7 +2,8 @@
 //! keeps to: its own secrets (`secret/get`, `secret/set`, `secret/delete`: sealed in UnifyTerm's
 //! secrets, apart from every other plugin's and the mail's), and the system's browser
 //! (`host/open`: only an `http` or `https` address, and only within [`OPEN_WITHIN`] of the person
-//! running one of its actions, once for each).
+//! running one of its actions, once for each), and asking the person whether to go on
+//! (`person/confirm`: only from a tool, where the agent's program can ask; [`crate::confirm`]).
 //!
 //! Asked while UnifyTerm waits for one of its answers too: a plugin that needs its token to answer
 //! asks for it first.
@@ -15,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use unifyterm_secrets::Keeper;
 
+use crate::confirm::{Answered, Asked, Confirm};
 use crate::types::{HostOpen, SecretGot, SecretName, SecretSet};
 use crate::wire::{INVALID_PARAMS, METHOD_NOT_FOUND, RpcError};
 
@@ -41,6 +43,8 @@ pub struct Host {
     /// Where its secrets are; none: it keeps none (`ut plugin check` without settings).
     secrets: Option<Keeper>,
     shared: Arc<Mutex<Shared>>,
+    /// Whether it may ask the person, and how (`person/confirm`); by default it cannot.
+    confirm: Confirm,
 }
 
 /// The secrets' owner of the plugin `name` (as the settings name it).
@@ -53,7 +57,19 @@ impl Host {
     /// The host of the plugin `name` (as the settings name it), its secrets with `secrets`.
     #[must_use]
     pub fn new(name: &str, secrets: Option<Keeper>) -> Self {
-        Self { owner: owner(name), secrets, shared: Arc::default() }
+        Self { owner: owner(name), secrets, shared: Arc::default(), confirm: Confirm::default() }
+    }
+
+    /// The same, the person asked through `confirm` when the plugin asks from a tool.
+    #[must_use]
+    pub fn asking(self, confirm: Confirm) -> Self {
+        Self { confirm, ..self }
+    }
+
+    /// Whether it may ask the person, and how: opened for each call of one of its tools.
+    #[must_use]
+    pub fn confirm(&self) -> &Confirm {
+        &self.confirm
     }
 
     /// The person ran one of its actions now: it may open the browser for a moment.
@@ -93,6 +109,10 @@ impl Host {
                 let asked: HostOpen = read(method, params)?;
                 self.open(asked.url)?;
                 Ok(Value::Null)
+            }
+            "person/confirm" => {
+                let asked: Asked = read(method, params)?;
+                answer(&Answered { answer: self.confirm.ask(&asked) })
             }
             other => Err(RpcError { code: METHOD_NOT_FOUND, message: format!("{other}: not offered") }),
         }
@@ -197,6 +217,12 @@ mod tests {
         assert_eq!(code("secret/set", json!({"name": "x", "value": 5})), INVALID_PARAMS, "a value not text");
         assert_eq!(code("secret/get", Value::Null), INVALID_PARAMS, "no params at all");
         assert_eq!(code("host/open", json!({"url": ["https://x.com"]})), INVALID_PARAMS);
+        assert_eq!(code("person/confirm", json!({})), INVALID_PARAMS, "no message");
+        assert_eq!(
+            host.serve("person/confirm", json!({"message": "Delete?"})),
+            Ok(json!({"answer": "cannot"})),
+            "a host that cannot ask: the window's"
+        );
         let none = Host::new("feishu", None);
         let said = none.serve("secret/get", json!({"name": "token"})).expect_err("none kept here");
         assert_eq!((said.code, said.message.as_str()), (REFUSED, "no secrets are kept here"));

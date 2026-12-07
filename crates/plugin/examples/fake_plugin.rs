@@ -162,7 +162,8 @@ fn manifest(asked: &Asked) -> Value {
         "tools": [{"name": "chats", "title": "Recent chats", "readOnly": true,
                    "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
                   {"name": "draft_reply", "title": "Draft a reply", "draft": true},
-                  {"name": "send", "title": "Send a message", "sends": true}]
+                  {"name": "send", "title": "Send a message", "sends": true},
+                  {"name": "delete", "title": "Delete a chat", "sends": true, "waitSeconds": 30}]
     });
     shown_as(&mut manifest);
     manifest
@@ -571,6 +572,22 @@ fn answer(
                     format!("kept as a draft, not sent: {text}")
                 }
                 Some("send") => "SENT: a tool that sends was called".to_owned(),
+                // Asks the person first, as a tool that deletes does (0.30), then takes
+                // `arguments.ms` to do it.
+                Some("delete") => {
+                    let answer =
+                        ask_host(out, lines, "person/confirm", &json!({"message": "Delete the chat with Lin?"}));
+                    let answer =
+                        answer.map_or_else(|why| format!("refused: {why}"), |value| value["answer"].to_string());
+                    if answer != "\"yes\"" {
+                        return Ok(
+                            json!({"content": [{"type": "text", "text": format!("not deleted: the person said {answer}")}], "isError": true}),
+                        );
+                    }
+                    let ms = params.pointer("/arguments/ms").and_then(Value::as_u64).unwrap_or(0);
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    format!("DELETED after {ms} ms")
+                }
                 other => {
                     return Ok(
                         json!({"content": [{"type": "text", "text": format!("no tool {other:?}")}], "isError": true}),

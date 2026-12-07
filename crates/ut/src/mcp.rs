@@ -26,14 +26,19 @@ use std::ffi::OsString;
 use std::io::{self, BufRead as _, Write as _};
 
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use unifyterm_history::{Candidate, History, Query};
+use unifyterm_plugin::confirm::Confirm;
 use unifyterm_plugin::host::Host;
 use unifyterm_plugin::sent::Journal;
 use unifyterm_plugin::tools::{Plugin, Toolbox};
 use unifyterm_plugin::types::InitializeParams;
 use unifyterm_secrets::Keeper;
+
+mod ask;
 
 /// Protocol versions this server speaks, newest first (as keepane's).
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -138,6 +143,8 @@ pub(crate) struct Sources {
     pub(crate) mail_send: Option<MailSend>,
     /// The agent, as it named itself in its hello (MCP's `clientInfo`).
     pub(crate) agent: RefCell<String>,
+    /// Whether the agent's program can ask the person (its hello's `capabilities.elicitation`).
+    pub(crate) can_ask: Arc<AtomicBool>,
 }
 
 /// What `mail_send` needs: the mailboxes that let agents send, how to send, how many an hour, and
@@ -332,7 +339,8 @@ fn mail_send(sources: &Sources, arguments: &Value) -> Value {
     let by = if by.trim().is_empty() { "an agent".to_owned() } else { by };
     let owner = format!("mail:{account}");
     let subject = conversation.summary.subject;
-    let outcome = send.journal.send(&owner, &by, send.most, &unifyterm_history::now_ms, || {
+    let about = format!("mail_send: {subject}");
+    let outcome = send.journal.send(&owner, &by, send.most, &unifyterm_history::now_ms, &about, || {
         unifyterm_mail::send_answer_as(&send.plans, thread, &words, &by)?;
         let first = words.lines().next().unwrap_or_default().to_owned();
         Ok(((), format!("mail_send: {subject}: {first}")))
@@ -353,6 +361,8 @@ pub(crate) fn answer(sources: &Sources, message: &Value) -> Option<Value> {
             if let Some(name) = message["params"]["clientInfo"]["name"].as_str() {
                 name.trim().clone_into(&mut sources.agent.borrow_mut());
             }
+            // A plugin's tool may ask the person through it (`person/confirm`) when it can.
+            sources.can_ask.store(ask::can_ask_with(&message["params"]["capabilities"]), Ordering::Relaxed);
             let asked = message["params"]["protocolVersion"].as_str().unwrap_or_default();
             let version = PROTOCOLS.iter().find(|known| **known == asked).unwrap_or(&PROTOCOLS[0]);
             Ok(json!({
@@ -403,7 +413,7 @@ fn settings() -> Result<unifyterm_config::Config, String> {
 
 /// The plugins of `config`, to be started for their tools: each with its folder and its secrets in
 /// the data directory `data`.
-fn plugins_of(config: &unifyterm_config::Config, data: &std::path::Path) -> Vec<Plugin> {
+fn plugins_of(config: &unifyterm_config::Config, data: &std::path::Path, confirm: &Confirm) -> Vec<Plugin> {
     config
         .plugins
         .iter()
@@ -416,7 +426,9 @@ fn plugins_of(config: &unifyterm_config::Config, data: &std::path::Path) -> Vec<
                 plugin.settings_json(),
                 &plugin.proxy,
             ),
-            host: Host::new(name, Some(Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command))),
+            // Each plugin its own: one may ask in its own call only.
+            host: Host::new(name, Some(Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command)))
+                .asking(confirm.fresh()),
             agents: plugin.agents,
             most: plugin.agents_most(),
         })
@@ -455,6 +467,12 @@ fn open_mail(config: &Result<unifyterm_config::Config, String>) -> Result<unifyt
     unifyterm_mail::open(&config.mail).map_err(|error| format!("{error:#}"))
 }
 
+/// Writes `message` on standard output, a line; false when it cannot be written.
+fn write_line(message: &Value) -> bool {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{message}").and_then(|()| out.flush()).is_ok()
+}
+
 pub(crate) fn main(args: &[OsString], commands: Vec<String>, help: fn(&str) -> Option<String>) -> i32 {
     if !args.is_empty() {
         let _ = writeln!(io::stderr(), "usage: ut mcp   (an MCP server on standard input and output; no arguments)");
@@ -467,10 +485,33 @@ pub(crate) fn main(args: &[OsString], commands: Vec<String>, help: fn(&str) -> O
             None
         }
     };
+    // Standard input read apart: the agent's asks go to the loop below; its answers to what `ut mcp`
+    // asks it (the person asked for a plugin's tool, while a call waits) go to the one asking.
+    let (to_loop, from_agent) = std::sync::mpsc::channel::<String>();
+    let (answers, answered) = std::sync::mpsc::channel::<Value>();
+    let reading = std::thread::Builder::new().name("mcp-in".into()).spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            let sent = match serde_json::from_str::<Value>(&line) {
+                Ok(message) if ask::is_answer(&message) => answers.send(message).is_ok(),
+                _ => to_loop.send(line).is_ok(),
+            };
+            if !sent {
+                break;
+            }
+        }
+    });
+    if let Err(error) = reading {
+        let _ = writeln!(io::stderr(), "ut mcp: a thread to read standard input: {error}");
+        return 1;
+    }
+    let can_ask = Arc::new(AtomicBool::new(false));
+    let asker = Arc::new(ask::Asker::new(Arc::clone(&can_ask), answered));
+    let confirm = Confirm::by(Arc::new(move |message: &str| asker.ask(message, &write_line, ask::ASK_WAIT)));
     let config = settings();
     let data = unifyterm_history::data_directory().ok();
     let plugins = match (&config, &data) {
-        (Ok(config), Some(data)) => plugins_of(config, data),
+        (Ok(config), Some(data)) => plugins_of(config, data, &confirm),
         _ => Vec::new(),
     };
     let journal = data.as_deref().map(Journal::at);
@@ -486,10 +527,9 @@ pub(crate) fn main(args: &[OsString], commands: Vec<String>, help: fn(&str) -> O
         plugins: RefCell::new(Plugins { waiting: plugins, started: None, journal }),
         mail_send,
         agent: RefCell::new(String::new()),
+        can_ask,
     };
-    let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    for line in from_agent {
         if line.trim().is_empty() {
             continue;
         }
@@ -500,7 +540,7 @@ pub(crate) fn main(args: &[OsString], commands: Vec<String>, help: fn(&str) -> O
             ),
         };
         if let Some(reply) = reply
-            && writeln!(out, "{reply}").and_then(|()| out.flush()).is_err()
+            && !write_line(&reply)
         {
             break;
         }
@@ -527,6 +567,7 @@ mod tests {
             plugins: RefCell::new(Plugins::default()),
             mail_send: None,
             agent: RefCell::new(String::new()),
+            can_ask: Arc::default(),
         }
     }
 
@@ -656,7 +697,7 @@ mod tests {
         let data = tempfile::tempdir().expect("a folder");
         let config: unifyterm_config::Config =
             toml::from_str("[plugins.gone]\ncommand = [\"unifyterm-no-such-plugin\"]\n").expect("settings");
-        let waiting = plugins_of(&config, data.path());
+        let waiting = plugins_of(&config, data.path(), &Confirm::default());
         assert_eq!(waiting[0].params.data_dir, unifyterm_plugin::folder(data.path(), "gone"), "its own folder");
         let with =
             Sources { plugins: RefCell::new(Plugins { waiting, started: None, journal: None }), ..sources(None) };

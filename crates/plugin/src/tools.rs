@@ -117,6 +117,7 @@ impl Toolbox {
             self.plugins[at].1 = self.started(&plugin);
         }
         let (agents, most) = (self.plugins[at].0.agents, self.plugins[at].0.most);
+        let confirm = self.plugins[at].0.host.confirm().clone();
         let Some(client) = self.plugins[at].1.as_mut() else {
             let why = self.said.last().map_or("", String::as_str);
             return Some(failure(&format!("the plugin {prefix} does not start: {why}")));
@@ -129,31 +130,40 @@ impl Toolbox {
             return Some(failure(&format!("{prefix} gives agents no tool {tool}")));
         };
         let asked = ToolCallParams { name: tool.to_owned(), arguments: arguments.clone() };
-        if given.read_only || given.draft {
-            return Some(match client.call::<CallTool>(&asked) {
+        let wait = given.wait();
+        // While the call is in progress the plugin may ask the person once whether to go on.
+        confirm.open_for(format!("{} ({prefix})", client.manifest.title));
+        let answered = if given.read_only || given.draft {
+            match client.call_waiting::<CallTool>(&asked, wait) {
                 Ok(done) => answer(done),
-                Err(error) => failure(&format!("{prefix}: {error:#}")),
-            });
-        }
-        // It sends: counted against the hour's most, and written down once it went.
-        let Some(journal) = self.journal.clone() else {
-            return Some(failure("nothing is sent from here: there is no data directory to count sends in"));
-        };
-        let owner = crate::host::owner(prefix);
-        let sent = journal.send(&owner, &self.by, most, &now_ms, || {
-            let done = client.call::<CallTool>(&asked)?;
-            if done.is_error {
-                let why = done.content.first().map(|piece| piece.text.clone()).unwrap_or_default();
-                anyhow::bail!("{prefix}_{tool} did not send: {why}");
+                Err(error) => failure(&said_of(prefix, &error)),
             }
-            let said = done.content.iter().find(|piece| piece.kind == "text").map(|piece| piece.text.clone());
-            let what = format!("{prefix}_{tool}: {}", said.unwrap_or_default());
-            Ok((done, what))
-        });
-        Some(match sent {
-            Ok(done) => answer(done),
-            Err(error) => failure(&format!("{error:#}")),
-        })
+        } else {
+            // It sends: counted against the hour's most, and written down once it went.
+            match self.journal.clone() {
+                None => failure("nothing is sent from here: there is no data directory to count sends in"),
+                Some(journal) => {
+                    let owner = crate::host::owner(prefix);
+                    let about = format!("{prefix}_{tool}");
+                    let sent = journal.send(&owner, &self.by, most, &now_ms, &about, || {
+                        let done = client.call_waiting::<CallTool>(&asked, wait)?;
+                        if done.is_error {
+                            let why = done.content.first().map(|piece| piece.text.clone()).unwrap_or_default();
+                            anyhow::bail!("{prefix}_{tool} did not send: {why}");
+                        }
+                        let said =
+                            done.content.iter().find(|piece| piece.kind == "text").map(|piece| piece.text.clone());
+                        Ok((done, format!("{about}: {}", said.unwrap_or_default())))
+                    });
+                    match sent {
+                        Ok(done) => answer(done),
+                        Err(error) => failure(&said_of(prefix, &error)),
+                    }
+                }
+            }
+        };
+        confirm.close();
+        Some(answered)
     }
 
     /// Ends every plugin.
@@ -201,6 +211,17 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// What the agent is told of a call that went wrong: a call not answered in time may have been done.
+fn said_of(plugin: &str, error: &anyhow::Error) -> String {
+    match error.downcast_ref::<crate::client::NoAnswer>() {
+        Some(late) => format!(
+            "{plugin}: no answer in {} s; it may have been done: look before calling again",
+            late.wait.as_secs()
+        ),
+        None => format!("{plugin}: {error:#}"),
+    }
 }
 
 fn failure(message: &str) -> Value {

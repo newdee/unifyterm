@@ -227,7 +227,7 @@ impl Client {
             self.ended = true;
             bail!("the plugin no longer reads what it is sent");
         }
-        let until = Instant::now() + wait;
+        let mut until = Instant::now() + wait;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(left) {
@@ -238,6 +238,13 @@ impl Client {
                             Err(Refused { method: C::METHOD, code: error.code, message: error.message }.into())
                         }
                     };
+                }
+                // The time UnifyTerm takes to answer what the plugin asks (the person asked whether
+                // to go on, for up to two minutes) is not the plugin's.
+                Ok(event @ Event::Message(Incoming::Request { .. })) => {
+                    let began = Instant::now();
+                    self.keep(event);
+                    until += began.elapsed();
                 }
                 Ok(event) => self.keep(event),
                 Err(RecvTimeoutError::Timeout) => return Err(NoAnswer { method: C::METHOD, wait }.into()),

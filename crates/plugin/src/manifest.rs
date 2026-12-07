@@ -699,7 +699,14 @@ pub struct Tool {
     pub sends: bool,
     #[serde(default)]
     pub input_schema: serde_json::Value,
+    /// How long a call of it may take, in seconds, from 1 to [`TOOL_WAIT_MOST`]; not said:
+    /// [`crate::client::CALL_WAIT`] (0.30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_seconds: Option<u64>,
 }
+
+/// The longest a tool may say a call of it takes (`waitSeconds`).
+pub const TOOL_WAIT_MOST: u64 = 300;
 
 /// What agents may do through a plugin, or with a mailbox: the person's choice in the settings.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -717,6 +724,12 @@ impl Tool {
     #[must_use]
     pub fn given(&self, allowed: Agents) -> bool {
         self.read_only || self.draft || (self.sends && allowed == Agents::Send)
+    }
+
+    /// How long a call of it is waited for.
+    #[must_use]
+    pub fn wait(&self) -> std::time::Duration {
+        self.wait_seconds.map_or(crate::client::CALL_WAIT, std::time::Duration::from_secs)
     }
 }
 
@@ -804,6 +817,8 @@ impl Manifest {
                 ));
             } else if tools.iter().any(|before| before.name == tool.name) {
                 said.push(format!("tool {:?}: a second of that name", tool.name));
+            } else if tool.wait_seconds.is_some_and(|wait| !(1..=TOOL_WAIT_MOST).contains(&wait)) {
+                said.push(format!("tool {:?}: its waitSeconds is not from 1 to {TOOL_WAIT_MOST}", tool.name));
             } else {
                 tools.push(tool);
             }
@@ -1435,12 +1450,30 @@ mod tests {
         json["tools"].as_array_mut().expect("tools").push(serde_json::json!({"name": "Bad-Name", "title": "X"}));
         json["tools"].as_array_mut().expect("tools").push(serde_json::json!({"name": "a".repeat(32), "title": "X"}));
         json["tools"].as_array_mut().expect("tools").push(serde_json::json!({"name": "b".repeat(31), "title": "X"}));
+        for (name, wait) in [("waits_0", 0), ("waits_301", 301), ("waits_1", 1), ("waits_300", 300)] {
+            json["tools"]
+                .as_array_mut()
+                .expect("tools")
+                .push(serde_json::json!({"name": name, "title": "W", "waitSeconds": wait}));
+        }
         let (manifest, said) = checked(json).expect("used, less what breaks a rule");
         assert_eq!(manifest.views.len(), 1, "a kind it does not draw is left out");
         let ids: Vec<&str> = manifest.actions.iter().map(|action| action.id.as_str()).collect();
         assert_eq!(ids, ["reply", "read"], "{said:?}");
-        assert_eq!(said.len(), 8, "each left out is said: {said:?}");
-        assert_eq!(manifest.tools.len(), 5, "the name of 31 kept, of 32 left out");
+        assert_eq!(said.len(), 10, "each left out is said: {said:?}");
+        assert_eq!(manifest.tools.len(), 7, "the name of 31 kept, of 32 left out; waits of 1 and 300 kept");
+        let waits: Vec<(&str, std::time::Duration)> = manifest
+            .tools
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.wait()))
+            .filter(|(name, _)| name.starts_with("waits"))
+            .collect();
+        assert_eq!(
+            waits,
+            [("waits_1", std::time::Duration::from_secs(1)), ("waits_300", std::time::Duration::from_secs(300))]
+        );
+        assert_eq!(manifest.tools[0].wait(), crate::client::CALL_WAIT, "not said: as before");
+        assert!(said.iter().any(|line| line.contains("waits_301") && line.contains("waitSeconds")));
         assert!(said.iter().any(|line| line.contains("send-now") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("blank") && line.contains("asks nothing first")));
         assert!(said.iter().any(|line| line.contains("week")));
