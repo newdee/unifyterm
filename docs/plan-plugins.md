@@ -75,7 +75,7 @@
 
 宿主只认它知道的协议版本；`protocol` 对不上时视图里说明版本不合，不启动。
 
-`locale` 是系统的语言（`zh-CN`；Unix 的 `zh_CN.UTF-8` 也读成这样；读不出时 `en`），`proxy` 是设置里 `[plugins.NAME] proxy`（写法同邮箱的，空则不给）。（0.11 改：0.10 固定发 `en`、不发 proxy，ut-plugins 的飞书插件反馈。）
+`locale` 是用户的语言：设置 `language.shown` 选了 `en` 或 `zh` 时是选的那种（系统是同一种语言时保留系统的地区，如 `zh-TW`；否则 `en`、`zh-CN`），没选时是系统的（`zh-CN`；Unix 的 `zh_CN.UTF-8` 也读成这样；读不出时 `en`）。插件运行中这个设置改了，窗口把所有插件重启一次，让它们用新的语言（0.31 改）。`proxy` 是设置里 `[plugins.NAME] proxy`（写法同邮箱的，空则不给）。（0.11 改：0.10 固定发 `en`、不发 proxy，ut-plugins 的飞书插件反馈。）
 
 等多久：`initialize` 和别的调用 10 秒，`action/run` 1 分钟（发送要经网络）；超时就当插件卡死、重启它，`action/run` 超时的说明里写"可能已经做了，再做之前先看一眼"。宿主一次只问插件一件事，按顺序。
 
@@ -342,6 +342,7 @@ app_id = "cli_xxx"
     "version": "0.2.0",
     "homepage": "https://github.com/newdee/ut-plugins/tree/main/feishu",
     "needs": ["lark-cli"],
+    "translations": {"zh": {"title": "飞书", "description": "在 UnifyTerm 里用飞书聊天"}},
     "builds": {
       "windows-x86_64": {"url": "https://github.com/newdee/ut-plugins/releases/download/feishu-v0.2.0/unifyterm-feishu-0.2.0-x86_64-pc-windows-msvc.exe", "sha256": "…"},
       "macos-aarch64": {"url": "…", "sha256": "…"}
@@ -353,6 +354,7 @@ app_id = "cli_xxx"
 - `format` 是这份清单的版本，现在是 1；宿主不认识的版本拒绝读，说明要升级 UnifyTerm。多给的字段跳过。
 - `builds` 的键是 `<系统>-<CPU>`，取 Rust 的 `std::env::consts::OS` 和 `ARCH`：`windows-x86_64`、`windows-aarch64`、`macos-aarch64`、`macos-x86_64`、`linux-x86_64`。每个是一个可以直接运行的程序（不打包），`sha256` 是它的十六进制摘要。
 - `needs`：插件要的、宿主不带的程序，安装前说给用户听。
+- `translations`：标题和说明的其他语言版本，键是语言标签（`zh`、`zh-TW`），每个可以只写 `title` 或只写 `description`。宿主按用户的语言（和 `initialize` 的 `locale` 相同）选：先找完全相同的标签（`zh-CN`），再找不带地区的（`zh`），再找同一语言的其他地区（`zh-TW`）；没找到、或那一项是空的，用 `title`、`description` 原文。旧版宿主跳过这个字段，`format` 不变（0.31 加，用户 2026-12-07 定）。
 - 安装：下载这台机器的那个，sha256 对不上就不留；放进数据目录的 `plugin-programs/NAME/VERSION/`；然后照 `ut plugin add` 打招呼、打印它要什么、用户按 y 才写进设置，写进设置之后才在旁边的 `installed.json` 记来源和版本。没写进设置就删掉下载的程序。
 - 更新：源里有更新的版本（按 semver 比较，预发布版排在正式版之前）才下载，同样打招呼、说清楚、问过才换，旧版本的程序删掉；用户不要、或新版本打不了招呼，就留在原来的版本，新下载的删掉。
 - 加默认以外的源先问："它给的插件是以你的权限运行的程序"。`ut plugin remove` 连同下载的程序一起删。

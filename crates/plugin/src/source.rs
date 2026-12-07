@@ -60,6 +60,54 @@ pub struct Offered {
     /// Its program for each system: `windows-x86_64`, `macos-aarch64`, `macos-x86_64`, `linux-x86_64`.
     #[serde(default)]
     pub builds: BTreeMap<String, Build>,
+    /// Its title and description in other languages, by language (`zh`, `zh-TW`): what one does
+    /// not say is shown as `title` and `description` say it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, Translation>,
+}
+
+/// A plugin's title and description in one language.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Translation {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+impl Offered {
+    /// As one reads it in the language `locale` (`zh-CN`): its title and its description each
+    /// from the translation for that language, else for the language without its region (`zh`),
+    /// else for another region of it (`zh-TW`); as written when none of them says it.
+    #[must_use]
+    pub fn in_language(mut self, locale: &str) -> Self {
+        let primary = |tag: &str| tag.split('-').next().unwrap_or_default().to_ascii_lowercase();
+        let wanted = primary(locale);
+        let rank = |tag: &str| {
+            if tag.eq_ignore_ascii_case(locale) {
+                Some(0)
+            } else if tag.eq_ignore_ascii_case(&wanted) {
+                Some(1)
+            } else {
+                (primary(tag) == wanted).then_some(2)
+            }
+        };
+        let mut found: Vec<(u8, &Translation)> =
+            self.translations.iter().filter_map(|(tag, text)| rank(tag).map(|at| (at, text))).collect();
+        found.sort_by_key(|(at, _)| *at);
+        let said = |field: fn(&Translation) -> &str| {
+            found.iter().map(|(_, text)| field(text)).find(|text| !text.trim().is_empty()).map(str::to_owned)
+        };
+        let (title, description) = (said(|text| &text.title), said(|text| &text.description));
+        if let Some(title) = title {
+            self.title = title;
+        }
+        if let Some(description) = description {
+            self.description = description;
+        }
+        self
+    }
 }
 
 /// One system's program: where it is, and its sha256.
@@ -138,8 +186,9 @@ fn fetch(address: &str, most: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The list of `source`.
-pub fn catalog(source: &str) -> Result<Catalog> {
+/// The list of `source`, its plugins' titles and descriptions in the language `locale`
+/// ([`Offered::in_language`]).
+pub fn catalog(source: &str, locale: &str) -> Result<Catalog> {
     let address = list_address(source);
     let bytes = fetch(&address, LIST_MOST)?;
     let catalog: Catalog =
@@ -147,7 +196,8 @@ pub fn catalog(source: &str) -> Result<Catalog> {
     if catalog.format != FORMAT {
         bail!("{address} is of format {}, and this UnifyTerm reads {FORMAT}: update UnifyTerm", catalog.format);
     }
-    Ok(catalog)
+    let plugins = catalog.plugins.into_iter().map(|offered| offered.in_language(locale)).collect();
+    Ok(Catalog { plugins, ..catalog })
 }
 
 /// The sources the person has (the default when none were written down). A file that cannot be
@@ -207,11 +257,11 @@ pub fn later(a: &str, b: &str) -> bool {
     order == Ordering::Greater
 }
 
-/// The plugin `name` in the sources, the first that has it, with its source.
-pub fn find(data: &Path, name: &str) -> Result<(String, Offered)> {
+/// The plugin `name` in the sources, the first that has it, with its source; said in `locale`.
+pub fn find(data: &Path, name: &str, locale: &str) -> Result<(String, Offered)> {
     let mut said = Vec::new();
     for source in sources(data)? {
-        match catalog(&source) {
+        match catalog(&source, locale) {
             Ok(catalog) => {
                 if let Some(found) = catalog.plugins.into_iter().find(|plugin| plugin.name == name) {
                     return Ok((source, found));
@@ -379,7 +429,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let data = folder.path().join("data");
         let source = source_with(folder.path(), "pretend", "0.1.0", b"program one");
-        let catalog = catalog(&source).expect("the list");
+        let catalog = catalog(&source, "en").expect("the list");
         let offered = &catalog.plugins[0];
         assert_eq!((offered.needs.as_slice(), offered.builds.len()), (&["lark-cli".to_owned()][..], 2));
         let program = download(&data, offered).expect("downloaded");
@@ -431,9 +481,48 @@ mod tests {
         );
         let list = folder.path().join("plugins.json");
         std::fs::write(&list, r#"{"format": 2, "plugins": []}"#).expect("written");
-        assert!(format!("{:#}", catalog(&address(&list)).expect_err("format 2")).contains("update UnifyTerm"));
+        assert!(format!("{:#}", catalog(&address(&list), "en").expect_err("format 2")).contains("update UnifyTerm"));
         std::fs::write(&list, "not json").expect("written");
-        assert!(catalog(&address(&list)).is_err());
+        assert!(catalog(&address(&list), "en").is_err());
+    }
+
+    #[test]
+    fn a_plugin_is_said_in_the_language_chosen_and_as_written_when_the_list_has_none_for_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let list = folder.path().join("plugins.json");
+        let written = serde_json::json!({"format": 1, "plugins": [
+            {"name": "feishu", "title": "Feishu", "description": "Chats", "version": "1",
+             "translations": {"zh": {"title": "飞书", "description": "聊天"}, "zh-TW": {"title": "飛書"},
+                              "ja": {"title": " "}}},
+            {"name": "rss", "title": "RSS", "description": "Feeds", "version": "1",
+             "translations": {"zh-CN": {"description": "订阅"}}},
+            {"name": "plain", "title": "Plain", "version": "1"}
+        ]});
+        std::fs::write(&list, serde_json::to_vec(&written).expect("json")).expect("written");
+        let shown = |locale: &str| -> Vec<(String, String)> {
+            catalog(&address(&list), locale)
+                .expect("the list")
+                .plugins
+                .into_iter()
+                .map(|offered| (offered.title, offered.description))
+                .collect()
+        };
+        let pair = |title: &str, description: &str| (title.to_owned(), description.to_owned());
+        let english = vec![pair("Feishu", "Chats"), pair("RSS", "Feeds"), pair("Plain", "")];
+        assert_eq!(shown("en"), english);
+        assert_eq!(shown("de-DE"), english, "a language the list has none for");
+        assert_eq!(shown("zh-CN"), vec![pair("飞书", "聊天"), pair("RSS", "订阅"), pair("Plain", "")]);
+        assert_eq!(
+            shown("zh-TW"),
+            vec![pair("飛書", "聊天"), pair("RSS", "订阅"), pair("Plain", "")],
+            "its own first, field by field: what it lacks from the language's"
+        );
+        assert_eq!(shown("ZH-hk"), vec![pair("飞书", "聊天"), pair("RSS", "订阅"), pair("Plain", "")], "the language");
+        assert_eq!(shown("ja-JP")[0], pair("Feishu", "Chats"), "an empty title is none");
+        // Read as written: the translations kept; one with none writes none.
+        let read: Catalog = serde_json::from_value(written).expect("read");
+        assert_eq!(read.plugins[0].translations.len(), 3);
+        assert!(serde_json::to_value(&read.plugins[2]).expect("json").get("translations").is_none());
     }
 
     #[test]

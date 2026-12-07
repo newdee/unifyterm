@@ -159,7 +159,7 @@ pub const KEYS: [Key; 100] = [
     setting(
         "language.shown",
         Kind::OneOf(&["system", "en", "zh"]),
-        "The language the settings' names and help are shown in: en English, zh Chinese. Not set: the system's.",
+        "The language the settings are shown in and plugins are told: en English, zh Chinese. Not set: the system's.",
     ),
     setting("font.family", Kind::Text, "The font."),
     setting("font.size", Kind::Number { least: 6.0, most: 72.0 }, "The font's size, in pixels."),

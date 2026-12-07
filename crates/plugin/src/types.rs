@@ -23,7 +23,7 @@ pub struct InitializeParams {
     /// The proxy the settings name (`socks5://…`, `http://…`), if one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
-    /// The person's language, as `zh-CN`.
+    /// The person's language, as `zh-CN`: `language.shown`, or the system's.
     pub locale: String,
     /// What it is started for: a plugin started for agents' tools need not listen for news.
     #[serde(default)]
@@ -45,10 +45,10 @@ pub enum StartedFor {
 
 impl InitializeParams {
     /// What this UnifyTerm (`version`) greets a plugin with: its folder, its settings, the proxy
-    /// the settings give it (`[plugins.NAME] proxy`, empty: none), and the person's language as the
-    /// system has it.
+    /// the settings give it (`[plugins.NAME] proxy`, empty: none), and the person's language
+    /// (`unifyterm_config::Language::tag`).
     #[must_use]
-    pub fn from_host(version: &str, data_dir: PathBuf, settings: serde_json::Value, proxy: &str) -> Self {
+    pub fn from_host(version: &str, data_dir: PathBuf, settings: serde_json::Value, proxy: &str, locale: &str) -> Self {
         let proxy = proxy.trim();
         Self {
             protocol: crate::PROTOCOL,
@@ -56,20 +56,10 @@ impl InitializeParams {
             data_dir,
             settings,
             proxy: (!proxy.is_empty()).then(|| proxy.to_owned()),
-            locale: locale_of(sys_locale::get_locale()),
+            locale: locale.to_owned(),
             started_for: StartedFor::Window,
         }
     }
-}
-
-/// The language a plugin is told: the system's as `zh-CN` (`zh_CN.UTF-8` from a Unix `LANG`
-/// read so too), English when the system says none or something unreadable.
-fn locale_of(system: Option<String>) -> String {
-    let tag = system.unwrap_or_default();
-    let tag = tag.split(['.', '@']).next().unwrap_or_default().replace('_', "-");
-    let fine =
-        !tag.is_empty() && tag != "C" && tag != "POSIX" && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if fine { tag } else { "en".to_owned() }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -1111,20 +1101,18 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_is_told_the_system_s_language_and_the_proxy_given() {
-        assert_eq!(locale_of(Some("zh-CN".into())), "zh-CN");
-        assert_eq!(locale_of(Some("zh_CN.UTF-8".into())), "zh-CN", "a Unix LANG");
-        assert_eq!(locale_of(Some("de_DE@euro".into())), "de-DE");
-        assert_eq!(locale_of(Some("C".into())), "en", "no language");
-        assert_eq!(locale_of(Some("POSIX".into())), "en");
-        assert_eq!(locale_of(None), "en");
-        assert_eq!(locale_of(Some("x y\n".into())), "en", "nothing unreadable passed on");
-        let params =
-            InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, " socks5://127.0.0.1:7890 ");
+    fn the_plugin_is_told_the_language_and_the_proxy_given() {
+        let params = InitializeParams::from_host(
+            "1",
+            PathBuf::new(),
+            serde_json::Value::Null,
+            " socks5://127.0.0.1:7890 ",
+            "en",
+        );
         assert_eq!(params.proxy.as_deref(), Some("socks5://127.0.0.1:7890"));
-        assert_eq!(InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, " ").proxy, None);
-        let told = InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, "").locale;
-        assert_eq!(told, locale_of(sys_locale::get_locale()), "the system's, not a fixed one");
+        assert_eq!(InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, " ", "en").proxy, None);
+        let told = InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, "", "zh-TW").locale;
+        assert_eq!(told, "zh-TW");
     }
 
     #[test]

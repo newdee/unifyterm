@@ -32,7 +32,7 @@ const SECTIONS: [(&str, &str); 16] = [
 
 /// Name in the file, Chinese name, Chinese help.
 const ZH: [(&str, &str, &str); 100] = [
-    ("language.shown", "显示语言", "设置名称和说明用的语言：en 英文，zh 中文。不设置：跟随系统。"),
+    ("language.shown", "显示语言", "设置名称和说明用的语言，也告诉插件：en 英文，zh 中文。不设置：跟随系统。"),
     ("font.family", "字体", "字体。"),
     ("font.size", "字号", "字的大小，单位是像素。"),
     ("font.line_height", "行高", "一行的高度，是字号的几倍。"),

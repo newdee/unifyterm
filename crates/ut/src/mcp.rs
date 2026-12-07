@@ -425,6 +425,7 @@ fn plugins_of(config: &unifyterm_config::Config, data: &std::path::Path, confirm
                 unifyterm_plugin::folder(data, name),
                 plugin.settings_json(),
                 &plugin.proxy,
+                &config.language.shown.tag(),
             ),
             // Each plugin its own: one may ask in its own call only.
             host: Host::new(name, Some(Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command)))

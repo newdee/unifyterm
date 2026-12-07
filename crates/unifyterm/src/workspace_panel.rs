@@ -234,7 +234,13 @@ fn look_at(name: &str, command: &[String], config: &Config, data: &Path) -> Resu
     let plugin = config.plugins.get(name).cloned().unwrap_or_default();
     let params = InitializeParams {
         started_for: StartedFor::Check,
-        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder.clone(), plugin.settings_json(), &plugin.proxy)
+        ..InitializeParams::from_host(
+            env!("CARGO_PKG_VERSION"),
+            folder.clone(),
+            plugin.settings_json(),
+            &plugin.proxy,
+            &config.language.shown.tag(),
+        )
     };
     let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command);
     match unifyterm_plugin::client::look(command, &params, Host::new(name, Some(secrets))) {
@@ -251,12 +257,12 @@ fn look_at(name: &str, command: &[String], config: &Config, data: &Path) -> Resu
 /// Sources that could not be read, and why.
 type Unread = Vec<(String, String)>;
 
-/// Every source read: what each offers, and the ones that could not be read.
-fn read_sources(data: &Path) -> Result<(Vec<Offer>, Unread)> {
+/// Every source read: what each offers, said in `locale`, and the ones that could not be read.
+fn read_sources(data: &Path, locale: &str) -> Result<(Vec<Offer>, Unread)> {
     let mut offers = Vec::new();
     let mut unread = Vec::new();
     for kept in source::sources(data)? {
-        match source::catalog(&kept) {
+        match source::catalog(&kept, locale) {
             Ok(catalog) => {
                 offers.extend(catalog.plugins.into_iter().map(|offered| Offer {
                     source: kept.clone(),
@@ -674,6 +680,13 @@ impl Workspace {
         self.read_sources_as(Reading::Said, cx);
     }
 
+    /// Another language in the settings: what the sources offer, once read, is read again in it.
+    pub(crate) fn read_sources_in_another_language(&mut self, cx: &mut Context<'_, Self>) {
+        if self.sources.catalog != Catalog::NotRead {
+            self.read_sources_as(Reading::Quiet, cx);
+        }
+    }
+
     /// The sources read by themselves when they are due (`updates.check`, and a plugin installed
     /// from one): when the window opens, each [`LOOK_EVERY`], and when the panel shows.
     pub(crate) fn read_sources_if_due(&mut self, cx: &mut Context<'_, Self>) {
@@ -703,8 +716,9 @@ impl Workspace {
         if how == Reading::Said {
             self.begin(Work::Sources, "Reading the sources…".to_owned(), cx);
         }
+        let locale = self.settings.config.language.shown.tag();
         cx.spawn(async move |this, cx| {
-            let read = cx.background_spawn(async move { read_sources(&data) }).await;
+            let read = cx.background_spawn(async move { read_sources(&data, &locale) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.sources.reads != this_read {
                     return;
@@ -846,7 +860,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let ready = cx
                 .background_spawn(async move {
-                    let catalog = source::catalog(&kept.source)?;
+                    let catalog = source::catalog(&kept.source, &config.language.shown.tag())?;
                     let offered = catalog
                         .plugins
                         .into_iter()
@@ -1012,10 +1026,11 @@ impl Workspace {
             return;
         }
         self.begin(work.clone(), format!("Reading {given}…"), cx);
+        let locale = self.settings.config.language.shown.tag();
         cx.spawn(async move |this, cx| {
             let read = {
                 let given = given.clone();
-                cx.background_spawn(async move { source::catalog(&given) }).await
+                cx.background_spawn(async move { source::catalog(&given, &locale) }).await
             };
             let _ = this.update(cx, |this, cx| {
                 // The list of sources is read and written here, one at a time: two sources added
@@ -1222,7 +1237,7 @@ mod tests {
         let list = source::write_test_source(folder.path(), "pretend", "0.1.0", b"program").expect("a source");
         let gone = source::file_address(&folder.path().join("gone.json"));
         source::keep_sources(&data, &[list.clone(), gone.clone()]).expect("kept");
-        let (offers, unread) = read_sources(&data).expect("read");
+        let (offers, unread) = read_sources(&data, "en").expect("read");
         assert_eq!(
             offers.iter().map(|offer| (offer.offered.name.as_str(), offer.source.as_str())).collect::<Vec<_>>(),
             [("pretend", list.as_str())]

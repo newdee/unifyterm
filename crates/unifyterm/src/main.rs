@@ -1258,8 +1258,11 @@ impl Workspace {
         let keys_changed =
             config.keys != self.settings.config.keys || plugin_keys(&config) != plugin_keys(&self.settings.config);
         // Another plugin, or other settings of one: that one starts (again); the others run on.
-        if config.plugins != self.settings.config.plugins {
-            self.plugins.update(&config.plugins, &config.secrets.key_command);
+        // What all are started with changed (the key command, the language): all start again.
+        let given = plugins::Given::of(&config);
+        let other_language = given.locale != plugins::Given::of(&self.settings.config).locale;
+        if config.plugins != self.settings.config.plugins || given != plugins::Given::of(&self.settings.config) {
+            self.plugins.update(&config.plugins, &given);
         }
         // The setting changed: it is what holds again, not what the key asked before.
         if config.window.tab_bar != self.settings.config.window.tab_bar {
@@ -1283,6 +1286,9 @@ impl Workspace {
         self.panel.update(cx, |panel, cx| panel.use_settings(for_panel, cx));
         // A plugin added or removed, or updated by `ut plugin update`: its later version again.
         self.note_later();
+        if other_language {
+            self.read_sources_in_another_language(cx);
+        }
         self.refresh_panel(cx);
         let for_mail = Arc::clone(&self.settings);
         self.mail.view.update(cx, |view, cx| view.use_settings(for_mail, cx));
@@ -2354,7 +2360,7 @@ pub(crate) fn window_bindings(config: &Config, shared: &[unifyterm_config::ViewK
 /// The plugins of `config`, the ones that start with the window started.
 fn start_plugins(config: &Config) -> plugins::Plugins {
     let data = unifyterm_history::data_directory().inspect_err(|error| log::warn!("plugins: {error:#}")).ok();
-    plugins::Plugins::start(&config.plugins, &config.secrets.key_command, data.as_deref(), env!("CARGO_PKG_VERSION"))
+    plugins::Plugins::start(&config.plugins, &plugins::Given::of(config), data.as_deref(), env!("CARGO_PKG_VERSION"))
 }
 
 /// Lets a release build print to the console it was started from. It is a

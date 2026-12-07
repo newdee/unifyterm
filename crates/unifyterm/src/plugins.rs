@@ -221,6 +221,21 @@ struct Running {
     ended: Receiver<()>,
 }
 
+/// What every plugin is started with, from the settings: another starts them all again.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Given {
+    /// `secrets.key_command`: their secrets are opened with it.
+    pub(crate) key_command: Vec<String>,
+    /// The language they are told (`language.shown`, as [`unifyterm_config::Language::tag`] says it).
+    pub(crate) locale: String,
+}
+
+impl Given {
+    pub(crate) fn of(config: &unifyterm_config::Config) -> Self {
+        Self { key_command: config.secrets.key_command.clone(), locale: config.language.shown.tag() }
+    }
+}
+
 /// The window's plugins.
 pub(crate) struct Plugins {
     /// Their settings, as they were started with them.
@@ -231,8 +246,8 @@ pub(crate) struct Plugins {
     running: Vec<Running>,
     data: Option<PathBuf>,
     version: String,
-    /// `secrets.key_command`, as the running plugins were started with it.
-    key_command: Vec<String>,
+    /// What every plugin is started with, as the running ones were.
+    given: Given,
     /// How many hellos the window has had, of all its plugins: each run's number.
     hellos: u64,
     /// The plugins ending to be started again: not started by anything else meanwhile.
@@ -254,13 +269,8 @@ impl Ending {
 impl Plugins {
     /// The plugins of `plugins`, the ones that start with the window started; `data` is UnifyTerm's
     /// data directory (their folders, their secrets, the machine's locks), `version` this
-    /// UnifyTerm's, `key_command` the settings' `secrets.key_command`.
-    pub(crate) fn start(
-        plugins: &BTreeMap<String, Plugin>,
-        key_command: &[String],
-        data: Option<&Path>,
-        version: &str,
-    ) -> Self {
+    /// UnifyTerm's, `given` what each is started with.
+    pub(crate) fn start(plugins: &BTreeMap<String, Plugin>, given: &Given, data: Option<&Path>, version: &str) -> Self {
         let (send, told) = mpsc::channel();
         let mut started = Self {
             settings: BTreeMap::new(),
@@ -270,21 +280,21 @@ impl Plugins {
             running: Vec::new(),
             data: data.map(Path::to_path_buf),
             version: version.to_owned(),
-            key_command: key_command.to_vec(),
+            given: given.clone(),
             hellos: 0,
             ending: Vec::new(),
         };
-        started.update(plugins, key_command);
+        started.update(plugins, given);
         started
     }
 
     /// The settings' plugins now: one that is new, or whose settings changed, starts (again); one
     /// that is gone, or changed, ends; the others run on as they are, their counts kept. Another
-    /// `secrets.key_command` starts them all again: their secrets are opened with it.
-    pub(crate) fn update(&mut self, plugins: &BTreeMap<String, Plugin>, key_command: &[String]) {
-        let same_key = self.key_command == key_command;
-        self.key_command = key_command.to_vec();
-        let kept = |name: &str| same_key && self.settings.get(name).is_some_and(|old| plugins.get(name) == Some(old));
+    /// `secrets.key_command`, or another language, starts them all again ([`Given`]).
+    pub(crate) fn update(&mut self, plugins: &BTreeMap<String, Plugin>, given: &Given) {
+        let same_given = self.given == *given;
+        self.given = given.clone();
+        let kept = |name: &str| same_given && self.settings.get(name).is_some_and(|old| plugins.get(name) == Some(old));
         let ending: Vec<String> = self.settings.keys().filter(|name| !kept(name)).cloned().collect();
         let starting: Vec<String> = plugins.keys().filter(|name| !kept(name)).cloned().collect();
         self.stop_these(&ending);
@@ -320,9 +330,10 @@ impl Plugins {
             unifyterm_plugin::folder(&data, name),
             plugin.settings_json(),
             &plugin.proxy,
+            &self.given.locale,
         );
         // Its secrets: sealed in the data directory's, under its name in the settings.
-        let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &self.key_command);
+        let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &self.given.key_command);
         let spec = Spec {
             command: plugin.command.clone(),
             params,
@@ -594,7 +605,7 @@ mod tests {
         let data = tempfile::tempdir().expect("a folder");
         let plugins = Plugins::start(
             &settings("[plugins.gh]\ncommand = [\"x\"]\nkeys = [\"f9\"]"),
-            &[],
+            &Given::default(),
             Some(data.path()),
             "test",
         );
@@ -608,7 +619,7 @@ mod tests {
     fn what_a_plugin_tells_changes_its_button_and_a_new_thing_is_a_note() {
         let mut plugins = Plugins::start(
             &settings("[plugins.feishu]\ncommand = [\"x\"]\nkeys = [\"ctrl-alt-f\"]"),
-            &[],
+            &Given::default(),
             None,
             "test",
         );
@@ -659,7 +670,8 @@ mod tests {
 
     #[test]
     fn a_page_a_plugin_was_let_open_is_given_to_the_window_once() {
-        let mut plugins = Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]"), &[], None, "test");
+        let mut plugins =
+            Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]"), &Given::default(), None, "test");
         let (send, told) = mpsc::channel();
         plugins.told = told;
         let open = |url: &str| ("feishu".to_owned(), Told::Event(Event::Open(url.into())));
@@ -673,7 +685,8 @@ mod tests {
 
     #[test]
     fn each_hello_is_a_run_of_its_own_even_with_the_same_hello_and_after_new_settings() {
-        let mut plugins = Plugins::start(&settings("[plugins.docker]\ncommand = [\"x\"]"), &[], None, "test");
+        let mut plugins =
+            Plugins::start(&settings("[plugins.docker]\ncommand = [\"x\"]"), &Given::default(), None, "test");
         let (send, told) = mpsc::channel();
         plugins.told = told;
         let manifest: Manifest = serde_json::from_value(serde_json::json!({
@@ -694,7 +707,7 @@ mod tests {
         plugins.take(Instant::now());
         let second = plugins.one("docker").expect("shown").run;
         assert!(second > first, "the same hello again: another run ({first}, {second})");
-        plugins.update(&settings("[plugins.docker]\ncommand = [\"y\"]"), &[]);
+        plugins.update(&settings("[plugins.docker]\ncommand = [\"y\"]"), &Given::default());
         hello(&manifest);
         plugins.take(Instant::now());
         let third = plugins.one("docker").expect("shown").run;
@@ -703,7 +716,8 @@ mod tests {
 
     #[test]
     fn a_log_s_lines_and_its_end_are_given_to_the_window_in_order_and_too_many_lines_are_cut() {
-        let mut plugins = Plugins::start(&settings("[plugins.docker]\ncommand = [\"x\"]"), &[], None, "test");
+        let mut plugins =
+            Plugins::start(&settings("[plugins.docker]\ncommand = [\"x\"]"), &Given::default(), None, "test");
         let (send, told) = mpsc::channel();
         plugins.told = told;
         let line = |n: usize| unifyterm_plugin::types::LogLine { text: format!("line {n}"), ..Default::default() };
@@ -750,7 +764,7 @@ mod tests {
             format!("[\"sh\", \"-c\", \"echo '{{title}}: {{body}}' > '{}'\"]", out.display())
         };
         let text = format!("[plugins.feishu]\ncommand = [\"x\"]\non_new = {on_new}");
-        let mut plugins = Plugins::start(&settings(&text), &[], None, "test");
+        let mut plugins = Plugins::start(&settings(&text), &Given::default(), None, "test");
         let (send, told) = mpsc::channel();
         plugins.told = told;
         let notify = Notify { view: "chats".into(), item: None, title: "Lin".into(), body: "Thursday".into() };
@@ -768,8 +782,8 @@ mod tests {
         let data = tempfile::tempdir().expect("a folder");
         // A program that is not there: the first window holds the lock all the same, and tries again.
         let text = "[plugins.feishu]\ncommand = [\"unifyterm-no-such-plugin\"]\nbackground = true";
-        let mut first = Plugins::start(&settings(text), &[], Some(data.path()), "test");
-        let mut second = Plugins::start(&settings(text), &[], Some(data.path()), "test");
+        let mut first = Plugins::start(&settings(text), &Given::default(), Some(data.path()), "test");
+        let mut second = Plugins::start(&settings(text), &Given::default(), Some(data.path()), "test");
         // Which window takes it first is the threads' race: one of them runs it, the other says so.
         let state = |plugins: &Plugins| plugins.one("feishu").expect("shown").state.clone();
         let settled = |first: &Plugins, second: &Plugins| {
@@ -816,7 +830,7 @@ mod tests {
     fn a_window_s_plugins_have_ended_when_stop_returns() {
         let data = tempfile::tempdir().expect("a folder");
         let text = format!("[plugins.tiny]\ncommand = [\"{}\"]\nbackground = true", tiny_plugin(data.path()));
-        let mut plugins = Plugins::start(&settings(&text), &[], Some(data.path()), "test");
+        let mut plugins = Plugins::start(&settings(&text), &Given::default(), Some(data.path()), "test");
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until && plugins.one("tiny").is_some_and(|one| one.state != State::Up) {
             plugins.take(Instant::now());
@@ -836,7 +850,7 @@ mod tests {
         let both = format!(
             "[plugins.a]\ncommand = [\"{tiny}\"]\nbackground = true\n[plugins.b]\ncommand = [\"{tiny}\"]\nbackground = true"
         );
-        let mut plugins = Plugins::start(&settings(&both), &[], Some(data.path()), "test");
+        let mut plugins = Plugins::start(&settings(&both), &Given::default(), Some(data.path()), "test");
         let up = |plugins: &mut Plugins, names: &[&str]| {
             let until = Instant::now() + Duration::from_secs(10);
             while Instant::now() < until
@@ -851,7 +865,7 @@ mod tests {
         let a_thread = plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop));
         // b changes (a key), c is new, a stays as it is.
         let changed = format!("{both}\nkeys = [\"f9\"]\n[plugins.c]\ncommand = [\"{tiny}\"]");
-        plugins.update(&settings(&changed), &[]);
+        plugins.update(&settings(&changed), &Given::default());
         assert_eq!(
             plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop)),
             a_thread,
@@ -863,7 +877,7 @@ mod tests {
         assert!(up(&mut plugins, &["a", "b"]), "b is up again");
         plugins.update(
             &settings(&format!("[plugins.b]\ncommand = [\"{tiny}\"]\nbackground = true\nkeys = [\"f9\"]")),
-            &[],
+            &Given::default(),
         );
         assert_eq!(plugins.shown().iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["b"], "a and c are gone");
         assert!(unifyterm_process::Lock::take(data.path(), "plugin-a").expect("asked").is_some(), "a has ended");
@@ -871,10 +885,34 @@ mod tests {
     }
 
     #[test]
+    fn another_language_starts_every_plugin_again_and_the_same_one_none() {
+        let data = tempfile::tempdir().expect("a folder");
+        let tiny = tiny_plugin(data.path());
+        let text = format!("[plugins.a]\ncommand = [\"{tiny}\"]\nbackground = true");
+        let english = Given { key_command: vec![], locale: "en".into() };
+        let mut plugins = Plugins::start(&settings(&text), &english, Some(data.path()), "test");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && plugins.one("a").is_some_and(|one| one.state != State::Up) {
+            plugins.take(Instant::now());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Up));
+        let thread =
+            |plugins: &Plugins| plugins.running.iter().find(|one| one.name == "a").map(|one| Arc::as_ptr(&one.stop));
+        let first = thread(&plugins);
+        plugins.update(&settings(&text), &english);
+        assert_eq!(thread(&plugins), first, "the same: runs on");
+        plugins.update(&settings(&text), &Given { locale: "zh-CN".into(), ..english });
+        assert_ne!(thread(&plugins), first, "another language: started again");
+        assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Starting));
+        assert_eq!(plugins.given.locale, "zh-CN");
+    }
+
+    #[test]
     fn a_plugin_started_again_is_a_new_run_and_one_ending_is_not_started_meanwhile() {
         let data = tempfile::tempdir().expect("a folder");
         let text = format!("[plugins.tiny]\ncommand = [\"{}\"]\nbackground = true", tiny_plugin(data.path()));
-        let mut plugins = Plugins::start(&settings(&text), &[], Some(data.path()), "test");
+        let mut plugins = Plugins::start(&settings(&text), &Given::default(), Some(data.path()), "test");
         let up = |plugins: &mut Plugins| {
             let until = Instant::now() + Duration::from_secs(10);
             while Instant::now() < until && plugins.one("tiny").is_some_and(|one| one.state != State::Up) {
@@ -917,7 +955,8 @@ mod tests {
 
     #[test]
     fn a_plugin_s_last_lines_and_what_it_left_out_are_kept_for_the_plugins_page() {
-        let mut plugins = Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]"), &[], None, "test");
+        let mut plugins =
+            Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]"), &Given::default(), None, "test");
         let (send, told) = mpsc::channel();
         plugins.told = told;
         let tell = |told: Told| send.send(("feishu".to_owned(), told)).expect("sent");

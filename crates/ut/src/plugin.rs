@@ -45,13 +45,13 @@ const USAGE_ERROR: i32 = 2;
 const TROUBLE: i32 = 1;
 
 /// Starts `command` as plugin `name`, greets it with what `plugin` gives it (its settings, its
-/// proxy), and ends it; `host` answers what it asks meanwhile (its secrets).
-fn look(name: &str, command: &[String], plugin: &Plugin, data: &Path, host: Host) -> Result<Looked> {
+/// proxy, the language `locale`), and ends it; `host` answers what it asks meanwhile (its secrets).
+fn look(name: &str, command: &[String], plugin: &Plugin, data: &Path, locale: &str, host: Host) -> Result<Looked> {
     let folder = folder(data, name);
     std::fs::create_dir_all(&folder).with_context(|| folder.display().to_string())?;
     let params = InitializeParams {
         started_for: StartedFor::Check,
-        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, plugin.settings_json(), &plugin.proxy)
+        ..InitializeParams::from_host(env!("CARGO_PKG_VERSION"), folder, plugin.settings_json(), &plugin.proxy, locale)
     };
     unifyterm_plugin::client::look(command, &params, host)
 }
@@ -394,7 +394,7 @@ fn add(
     // is given the settings it has.
     let config = Config::load(settings)?;
     let given = config.plugins.get(name).cloned().unwrap_or_default();
-    let looked = look(name, command, &given, data, host_of(name, &config, data))?;
+    let looked = look(name, command, &given, data, &config.language.shown.tag(), host_of(name, &config, data))?;
     write!(out, "{}", describe(name, &looked))?;
     // What it offers is seen before it is let in: it may ask to run with the window and give
     // agents tools.
@@ -418,9 +418,9 @@ fn after_dashes(words: &[String], form: &str) -> Result<Vec<String>> {
     }
 }
 
-/// Starts and greets a plugin: its name here, its program, its settings, the data directory, what
-/// answers its asks.
-type Look = dyn Fn(&str, &[String], &Plugin, &Path, Host) -> Result<Looked>;
+/// Starts and greets a plugin: its name here, its program, its settings, the data directory, the
+/// language it is told, what answers its asks.
+type Look = dyn Fn(&str, &[String], &Plugin, &Path, &str, Host) -> Result<Looked>;
 
 /// What answers the asks of the plugin `name` of the settings `config`: its secrets are the data
 /// directory's, under its name.
@@ -458,8 +458,9 @@ pub(crate) fn run(
             let command = after_dashes(&args[1..], "ut plugin check -- PROGRAM [ARGUMENT...]")?;
             // A program not in the settings has no folder of its own: a passing one, gone after.
             let scratch = std::env::temp_dir().join(format!("unifyterm-plugin-check-{}", std::process::id()));
-            // Nor secrets: it keeps none.
-            let looked = look("check", &command, &Plugin::default(), &scratch, Host::new("check", None));
+            // Nor secrets: it keeps none. The language is the settings' when they can be read.
+            let locale = Config::load(settings).map(|config| config.language.shown).unwrap_or_default().tag();
+            let looked = look("check", &command, &Plugin::default(), &scratch, &locale, Host::new("check", None));
             let _ = std::fs::remove_dir_all(&scratch);
             let looked = looked?;
             write!(out, "{}", describe(&looked.manifest.name, &looked))?;
@@ -470,7 +471,8 @@ pub(crate) fn run(
             let Some(plugin) = config.plugins.get(*name) else {
                 bail!("no plugin {name} in the settings: 'ut plugin' lists them");
             };
-            let looked = look(name, &plugin.command, plugin, data, host_of(name, &config, data))?;
+            let looked =
+                look(name, &plugin.command, plugin, data, &config.language.shown.tag(), host_of(name, &config, data))?;
             write!(out, "{}", describe(name, &looked))?;
             write!(out, "{}", keys_in_use(&config, name, &looked.manifest))?;
             Ok(0)
@@ -582,7 +584,8 @@ fn sources_command(words: &[&str], data: &Path, input: Option<&mut dyn BufRead>,
                 return Ok(0);
             }
             // What a source offers runs with the person's rights: said before it is added.
-            source::catalog(&given)?;
+            // Read only to see that it is a list: the language does not matter.
+            source::catalog(&given, "en")?;
             if given != source::DEFAULT {
                 let question = format!(
                     "{given}: the plugins it offers are programs that run with your rights. Add it as a source?"
@@ -628,7 +631,7 @@ fn search(words: &[&str], settings: &Path, data: &Path, out: &mut dyn Write) -> 
     let mut found = 0;
     let mut unread = 0;
     for kept in kept_sources {
-        let catalog = match source::catalog(&kept) {
+        let catalog = match source::catalog(&kept, &config.language.shown.tag()) {
             Ok(catalog) => catalog,
             Err(error) => {
                 unread += 1;
@@ -679,10 +682,11 @@ fn install(
     input: Option<&mut dyn BufRead>,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    if Config::load(settings)?.plugins.contains_key(name) {
+    let config = Config::load(settings)?;
+    if config.plugins.contains_key(name) {
         bail!("{name} is in the settings already: 'ut plugin update {name}' takes a later version");
     }
-    let (from, offered) = source::find(data, name)?;
+    let (from, offered) = source::find(data, name, &config.language.shown.tag())?;
     writeln!(out, "{} {}  {}\n    from {from}", offered.name, offered.version, offered.title)?;
     if !offered.needs.is_empty() {
         writeln!(out, "    needs on your PATH: {}", offered.needs.join(", "))?;
@@ -717,7 +721,7 @@ fn update_one(
         writeln!(out, "{name}: not installed from a source (its program is {})", plugin.command.join(" "))?;
         return Ok(());
     };
-    let catalog = source::catalog(&kept.source)?;
+    let catalog = source::catalog(&kept.source, &config.language.shown.tag())?;
     let Some(offered) = catalog.plugins.into_iter().find(|offered| offered.name == name) else {
         writeln!(out, "{name}: {} no longer offers it", kept.source)?;
         return Ok(());
@@ -729,7 +733,7 @@ fn update_one(
     let program = source::download(data, &offered)?;
     let take = || -> Result<bool> {
         let command = [program.display().to_string()];
-        let looked = look(name, &command, plugin, data, host_of(name, config, data))?;
+        let looked = look(name, &command, plugin, data, &config.language.shown.tag(), host_of(name, config, data))?;
         write!(out, "{}", describe(name, &looked))?;
         let question = format!("\nupdate {name} from {} to {}?", kept.version, offered.version);
         if !consent.sure(&question, &format!("update {name}"), input, out)? {
@@ -832,7 +836,7 @@ mod tests {
         source::write_test_source(folder, name, version, program).expect("a source")
     }
 
-    fn pretend(name: &str, command: &[String], _: &Plugin, data: &Path, _: Host) -> Result<Looked> {
+    fn pretend(name: &str, command: &[String], _: &Plugin, data: &Path, _: &str, _: Host) -> Result<Looked> {
         // As a plugin does: something of its own in its folder, from its hello on.
         let own = folder(data, name);
         std::fs::create_dir_all(&own)?;
