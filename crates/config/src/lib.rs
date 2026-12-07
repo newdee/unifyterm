@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 pub mod chord;
 mod edit;
 mod keys;
+mod keys_zh;
+pub mod language;
 pub mod prompt;
 pub mod providers;
 pub mod shell;
@@ -22,7 +24,8 @@ pub mod themes;
 
 pub use edit::{File, PluginFlag, default_of};
 mod view_keys;
-pub use keys::{Applies, KEYS, Key, Kind, key};
+pub use keys::{Applies, KEYS, Key, Kind, key, section_title};
+pub use language::{Language, LanguageConfig, Words};
 pub use prompt::PromptConfig;
 pub use unifyterm_plugin::manifest::Agents;
 pub use view_keys::{KeyFrom, ViewKey};
@@ -84,6 +87,7 @@ pub const LOG_LINES_DEFAULT: u32 = 10_000;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub language: LanguageConfig,
     pub font: FontConfig,
     pub shell: ShellConfig,
     pub terminal: TerminalConfig,

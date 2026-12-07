@@ -11,7 +11,7 @@ use std::io::{self, IsTerminal as _, Write};
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use unifyterm_config::{Config, FILE_VARIABLE, File, KEYS, Key, Kind, default_of, key};
+use unifyterm_config::{Config, FILE_VARIABLE, File, KEYS, Key, Kind, Words, default_of, key};
 
 use crate::USAGE_ERROR;
 
@@ -94,7 +94,43 @@ fn named(name: &str) -> Result<&'static Key> {
 }
 
 /// What a setting may be, in a few words.
-pub(crate) fn takes(kind: Kind) -> String {
+pub(crate) fn takes(kind: Kind, words: Words) -> String {
+    match words {
+        Words::English => takes_in_english(kind),
+        Words::Chinese => takes_in_chinese(kind),
+    }
+}
+
+fn segment_names() -> String {
+    let names: Vec<&str> = unifyterm_config::prompt::Segment::ALL.iter().map(|segment| segment.name()).collect();
+    names.join(", ")
+}
+
+/// How many colors, `least` to `most`: one number when they are the same.
+fn color_count(least: usize, most: usize, between: &str) -> String {
+    if least == most { least.to_string() } else { format!("{least}{between}{most}") }
+}
+
+fn takes_in_chinese(kind: Kind) -> String {
+    match kind {
+        Kind::Switch => "true 或 false".into(),
+        Kind::Whole { least, most } => format!("整数，{least} 到 {most}"),
+        Kind::Number { least, most } => format!("数字，{least} 到 {most}"),
+        Kind::Text => "文字".into(),
+        Kind::OptionalText => "文字；空：不设置".into(),
+        Kind::Words => "几项，用逗号隔开".into(),
+        Kind::OneOf(choices) => choices.join(", "),
+        Kind::Color => "#rrggbb；空：内置颜色".into(),
+        Kind::Colors => "16 个 #rrggbb，用逗号隔开；空：内置的".into(),
+        Kind::Keys => "键，写成 ctrl-shift-t，用逗号隔开；空：不设键".into(),
+        Kind::Segments => format!("几段，用逗号隔开：{}；空：没有", segment_names()),
+        Kind::Paints { least, most } => {
+            format!("{} 种颜色：主题色名（red、bright-blue）或 #rrggbb；空：用主题的", color_count(least, most, " 到 "))
+        }
+    }
+}
+
+fn takes_in_english(kind: Kind) -> String {
     match kind {
         Kind::Switch => "true or false".into(),
         Kind::Whole { least, most } => format!("a whole number, {least} to {most}"),
@@ -106,15 +142,11 @@ pub(crate) fn takes(kind: Kind) -> String {
         Kind::Color => "#rrggbb; empty: the built-in color".into(),
         Kind::Colors => "16 colors as #rrggbb with commas between them; empty: the built-in ones".into(),
         Kind::Keys => "keys as ctrl-shift-t, with commas between them; empty: no key".into(),
-        Kind::Segments => {
-            let names: Vec<&str> =
-                unifyterm_config::prompt::Segment::ALL.iter().map(|segment| segment.name()).collect();
-            format!("segments with commas between them: {}; empty: none", names.join(", "))
-        }
-        Kind::Paints { least, most } => {
-            let count = if least == most { least.to_string() } else { format!("{least} to {most}") };
-            format!("{count} colors: the theme's by name (red, bright-blue) or #rrggbb; empty: the theme's")
-        }
+        Kind::Segments => format!("segments with commas between them: {}; empty: none", segment_names()),
+        Kind::Paints { least, most } => format!(
+            "{} colors: the theme's by name (red, bright-blue) or #rrggbb; empty: the theme's",
+            color_count(least, most, " to ")
+        ),
     }
 }
 
@@ -262,8 +294,15 @@ mod tests {
     #[test]
     fn each_kind_says_what_it_takes() {
         for key in &KEYS {
-            assert!(!takes(key.kind).is_empty() && !key.says.is_empty(), "{}", key.name);
+            for words in [Words::English, Words::Chinese] {
+                assert!(!takes(key.kind, words).is_empty() && !key.help(words).is_empty(), "{}", key.name);
+            }
         }
-        assert_eq!(takes(Kind::Whole { least: 1, most: 20 }), "a whole number, 1 to 20");
+        let whole = Kind::Whole { least: 1, most: 20 };
+        assert_eq!(takes(whole, Words::English), "a whole number, 1 to 20");
+        assert_eq!(takes(whole, Words::Chinese), "整数，1 到 20");
+        let paints = |least, most| Kind::Paints { least, most };
+        assert!(takes(paints(2, 2), Words::Chinese).starts_with("2 种颜色"));
+        assert!(takes(paints(2, 8), Words::English).starts_with("2 to 8 colors"));
     }
 }

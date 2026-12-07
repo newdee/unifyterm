@@ -20,7 +20,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::{cursor, execute, queue, terminal};
 use unicode_width::UnicodeWidthStr as _;
-use unifyterm_config::{File, KEYS, Key, Kind, default_of};
+use unifyterm_config::{File, KEYS, Key, Kind, Language, Words, default_of, section_title};
 
 use super::choices::{Choice, Choices, Pick};
 use super::takes;
@@ -32,13 +32,59 @@ const GAP: usize = 2;
 const FOOT: usize = 5;
 /// The lines above it: the title, and the search.
 const HEAD: usize = 2;
-const KEYS_HELP: &str =
-    "↑↓ move   Enter change   ←→ smaller, larger   e type   d default   u undo   / search   q leave";
-const PICK_ONE_HELP: &str = "type to narrow   ↑↓ move   Enter choose   Esc leave it as it was";
-const PICK_MANY_HELP: &str =
-    "type to narrow   ↑↓ move   Space mark or unmark (in order)   Enter keep   Esc leave it as it was";
-const EDIT_HELP: &str = "Enter keep   Esc leave it as it was   Ctrl-U empty the line";
-const SEARCH_HELP: &str = "type to narrow the list   Enter keep   Esc show all";
+/// The screen's own words, in one language: the settings' names and help are in [`Key`].
+struct Texts {
+    title: &'static str,
+    /// Between how many are shown and how many there are.
+    of: &'static str,
+    nothing_found: &'static str,
+    not_set: &'static str,
+    nothing_listed: &'static str,
+    nothing_listed_type: &'static str,
+    keys_help: &'static str,
+    pick_one_help: &'static str,
+    pick_many_help: &'static str,
+    edit_help: &'static str,
+    search_help: &'static str,
+}
+
+const ENGLISH: Texts = Texts {
+    title: "UnifyTerm settings",
+    of: "of",
+    nothing_found: "no setting has that in its name or its help",
+    not_set: "not set",
+    nothing_listed: "nothing has that",
+    nothing_listed_type: "nothing has that: Esc, then e to type a value of your own",
+    keys_help: "↑↓ move   Enter change   ←→ smaller, larger   e type   d default   u undo   / search   q leave",
+    pick_one_help: "type to narrow   ↑↓ move   Enter choose   Esc leave it as it was",
+    pick_many_help: "type to narrow   ↑↓ move   Space mark or unmark (in order)   Enter keep   Esc leave it as it was",
+    edit_help: "Enter keep   Esc leave it as it was   Ctrl-U empty the line",
+    search_help: "type to narrow the list   Enter keep   Esc show all",
+};
+
+const CHINESE: Texts = Texts {
+    title: "UnifyTerm 设置",
+    of: "/",
+    nothing_found: "没有名称或说明里含这些字的设置",
+    not_set: "不设置",
+    nothing_listed: "没有匹配的",
+    nothing_listed_type: "没有匹配的：按 Esc，再按 e 自己输入",
+    keys_help: "↑↓ 移动   Enter 修改   ←→ 减小、增大   e 输入   d 恢复默认   u 撤销   / 搜索   q 离开",
+    pick_one_help: "输入以筛选   ↑↓ 移动   Enter 选定   Esc 不改",
+    pick_many_help: "输入以筛选   ↑↓ 移动   空格 选上或取消（按顺序）   Enter 保存   Esc 不改",
+    edit_help: "Enter 保存   Esc 不改   Ctrl-U 清空",
+    search_help: "输入以筛选   Enter 保留   Esc 显示全部",
+};
+
+const fn texts(words: Words) -> &'static Texts {
+    match words {
+        Words::English => &ENGLISH,
+        Words::Chinese => &CHINESE,
+    }
+}
+
+/// The setting that says the language the screen is in.
+const LANGUAGE: &str = "language.shown";
 
 /// How a piece of a line looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,22 +200,47 @@ pub(crate) struct Screen {
     before: Vec<File>,
     /// What a setting is chosen from (see [`super::choices::for_key`]).
     choices: fn(&Key) -> Option<Choices>,
+    /// The words the system's language gives, for `language.shown` not set.
+    system: Words,
 }
 
 impl Screen {
     pub(crate) fn new(file: File) -> Self {
-        Self::with_choices(file, super::choices::for_key)
+        Self { system: Words::system(), ..Self::with_choices(file, super::choices::for_key) }
     }
 
     /// A screen whose settings are chosen from what `choices` gives: the tests give their own fonts.
+    /// Its system's language is English, whatever the machine's is.
     pub(crate) fn with_choices(file: File, choices: fn(&Key) -> Option<Choices>) -> Self {
-        Self { file, at: 0, top: 0, mode: Mode::Move, search: String::new(), said: None, before: Vec::new(), choices }
+        Self {
+            file,
+            at: 0,
+            top: 0,
+            mode: Mode::Move,
+            search: String::new(),
+            said: None,
+            before: Vec::new(),
+            choices,
+            system: Words::English,
+        }
     }
 
-    /// The settings the search leaves.
+    /// The words the screen is in: as the file says now, else the system's. Asked at each
+    /// drawing, so that a language chosen on the screen is the screen's at once.
+    fn words(&self) -> Words {
+        let chosen = unifyterm_config::key(LANGUAGE).map(|key| self.file.in_use(key));
+        chosen.as_deref().and_then(Language::named).unwrap_or_default().words_with(self.system)
+    }
+
+    /// The settings the search leaves: it is looked for in their names and help, in English and
+    /// in the screen's language.
     fn shown(&self) -> Vec<&'static Key> {
         let wanted = self.search.to_lowercase();
-        KEYS.iter().filter(|key| key.name.contains(&wanted) || key.says.to_lowercase().contains(&wanted)).collect()
+        let words = self.words();
+        let has = |text: &str| text.to_lowercase().contains(&wanted);
+        KEYS.iter()
+            .filter(|key| has(key.name) || has(key.says) || has(key.title(words)) || has(key.help(words)))
+            .collect()
     }
 
     fn chosen(&self) -> Option<&'static Key> {
@@ -422,7 +493,9 @@ impl Screen {
     /// and where the cursor is while something is typed.
     pub(crate) fn lines(&mut self, width: usize, height: usize) -> (Vec<Line>, Option<(usize, usize)>) {
         let shown = self.shown();
-        let names = KEYS.iter().map(|key| key.name.len()).max().unwrap_or(0);
+        let words = self.words();
+        let says = texts(words);
+        let names = KEYS.iter().map(|key| key.title(words).width()).max().unwrap_or(0);
         let value_at = INDENT + names + GAP;
         // The list: a heading before each section's first setting.
         let mut list: Vec<(Line, Option<usize>)> = Vec::new();
@@ -431,10 +504,12 @@ impl Screen {
                 if index > 0 {
                     list.push((Vec::new(), None));
                 }
-                list.push((vec![(format!("[{}]", key.section()), Look::Title)], None));
+                list.push((vec![(section_title(key.section(), words), Look::Title)], None));
             }
             let chosen = index == self.at;
-            let name = format!("{:INDENT$}{:names$}{:GAP$}", "", key.name, "");
+            // Padded by the columns it takes: a Chinese character takes two.
+            let title = key.title(words);
+            let name = format!("{:INDENT$}{title}{}", "", " ".repeat(names - title.width() + GAP));
             let value = match (&self.mode, chosen) {
                 (Mode::Edit(text), true) => (text.clone(), Look::Plain),
                 _ => match self.file.value(key) {
@@ -460,22 +535,22 @@ impl Screen {
             self.top = chosen_line + 1 - room;
         }
         let mut lines: Vec<Line> = vec![
-            vec![("UnifyTerm settings".into(), Look::Title), (format!("   {}", self.file.path().display()), Look::Dim)],
+            vec![(says.title.into(), Look::Title), (format!("   {}", self.file.path().display()), Look::Dim)],
             if self.search.is_empty() && self.mode != Mode::Search {
                 Vec::new()
             } else {
                 vec![
                     (format!("/{}", self.search), Look::Plain),
-                    (format!("   {} of {}", shown.len(), KEYS.len()), Look::Dim),
+                    (format!("   {} {} {}", shown.len(), says.of, KEYS.len()), Look::Dim),
                 ]
             },
         ];
         let mut cursor = (self.mode == Mode::Search).then(|| (1 + self.search.width(), 1));
         if let Mode::Pick(picker) = &mut self.mode {
-            let (picked, at) = picker_lines(picker, room);
+            let (picked, at) = picker_lines(picker, room, says);
             lines[1] = vec![
                 (format!("{} /{}", picker.key.name, picker.filter), Look::Plain),
-                (format!("   {} of {}", picker.shown().len(), picker.items.len()), Look::Dim),
+                (format!("   {} {} {}", picker.shown().len(), says.of, picker.items.len()), Look::Dim),
             ];
             cursor = Some((picker.key.name.width() + 2 + picker.filter.width(), 1));
             let _ = at;
@@ -491,26 +566,27 @@ impl Screen {
         lines.resize(HEAD + room, Vec::new());
         lines.push(vec![("─".repeat(width), Look::Dim)]);
         let chosen = self.chosen();
-        lines.push(chosen.map_or_else(Vec::new, |key| vec![(key.says.to_owned(), Look::Plain)]));
+        lines.push(chosen.map_or_else(Vec::new, |key| vec![(key.help(words).to_owned(), Look::Plain)]));
         lines.push(chosen.map_or_else(
-            || vec![("no setting has that in its name or its help".to_owned(), Look::Dim)],
+            || vec![(says.nothing_found.to_owned(), Look::Dim)],
             |key| {
-                let about = format!(
-                    "takes {}   default: {}   used {}",
-                    takes(key.kind),
-                    shown_default(key),
-                    key.applies().says()
-                );
+                let (kind, default, used) =
+                    (takes(key.kind, words), shown_default(key, says), key.applies().says(words));
+                let about = match words {
+                    Words::English => format!("takes {kind}   default: {default}   used {used}"),
+                    // The list shows the Chinese name: the name in the file is said here.
+                    Words::Chinese => format!("{}   取值：{kind}   默认：{default}   生效：{used}", key.name),
+                };
                 vec![(about, Look::Dim)]
             },
         ));
         lines.push(self.said.clone().map_or_else(Vec::new, |said| vec![said]));
         let help = match &self.mode {
-            Mode::Move => KEYS_HELP,
-            Mode::Edit(_) => EDIT_HELP,
-            Mode::Search => SEARCH_HELP,
-            Mode::Pick(Picker { pick: Pick::One, .. }) => PICK_ONE_HELP,
-            Mode::Pick(Picker { pick: Pick::Many, .. }) => PICK_MANY_HELP,
+            Mode::Move => says.keys_help,
+            Mode::Edit(_) => says.edit_help,
+            Mode::Search => says.search_help,
+            Mode::Pick(Picker { pick: Pick::One, .. }) => says.pick_one_help,
+            Mode::Pick(Picker { pick: Pick::Many, .. }) => says.pick_many_help,
         };
         lines.push(vec![(help.to_owned(), Look::Dim)]);
         (lines.into_iter().map(|line| cut(line, width)).collect(), cursor)
@@ -519,16 +595,14 @@ impl Screen {
 
 /// The lines of the list a value is chosen from, `room` of them at most,
 /// the item under the cursor among them; and that item's line.
-fn picker_lines(picker: &Picker, room: usize) -> (Vec<Line>, usize) {
+fn picker_lines(picker: &Picker, room: usize, texts: &Texts) -> (Vec<Line>, usize) {
     let shown = picker.shown();
     if shown.is_empty() {
         let says = match picker.pick {
-            Pick::One if !picker.filter.trim().is_empty() => {
-                "nothing has that: Esc, then e to type a value of your own".to_owned()
-            }
-            _ => "nothing has that".to_owned(),
+            Pick::One if !picker.filter.trim().is_empty() => texts.nothing_listed_type,
+            _ => texts.nothing_listed,
         };
-        return (vec![vec![(says, Look::Dim)]], 0);
+        return (vec![vec![(says.to_owned(), Look::Dim)]], 0);
     }
     let width = shown.iter().map(|item| item.shown.width()).max().unwrap_or(0);
     let top = picker.at.saturating_sub(room.saturating_sub(1));
@@ -559,9 +633,9 @@ fn picker_lines(picker: &Picker, room: usize) -> (Vec<Line>, usize) {
     (lines, picker.at - top)
 }
 
-fn shown_default(key: &Key) -> String {
+fn shown_default(key: &Key, texts: &Texts) -> String {
     let default = default_of(key);
-    if default.is_empty() { "not set".into() } else { default }
+    if default.is_empty() { texts.not_set.into() } else { default }
 }
 
 /// `line`, no wider than `width` columns.
@@ -712,7 +786,7 @@ mod tests {
             let named = |line: &&String| line.split_whitespace().next() == Some(key.name);
             assert_eq!(lines.iter().filter(named).count(), 1, "{}", key.name);
         }
-        assert_eq!(lines.iter().filter(|line| line.starts_with('[')).count(), 15, "fifteen sections");
+        assert_eq!(lines.iter().filter(|line| line.starts_with('[')).count(), 16, "sixteen sections");
         assert!(
             lines.iter().any(|line| line == "  font.size                16"),
             "the value as the file has it: {lines:#?}"
@@ -725,9 +799,13 @@ mod tests {
         assert_eq!((size[1].1, ligatures[1].1), (Look::Set, Look::Dim), "what the file sets is told from a default");
         let foot = &lines[lines.len() - FOOT..];
         assert_eq!(foot[0], "─".repeat(120), "a rule under the list");
+        assert_eq!(foot[1], unifyterm_config::KEYS[0].says, "the chosen setting's help");
+        named(&mut screen, "font.family");
+        let lines = text(&mut screen, 120, 140);
+        let foot = &lines[lines.len() - FOOT..];
         assert_eq!(foot[1], "The font.", "the chosen setting's help");
         assert!(foot[2].starts_with("takes text   default: ") && foot[2].ends_with("   used at once"), "{}", foot[2]);
-        assert_eq!(foot[4], KEYS_HELP);
+        assert_eq!(foot[4], ENGLISH.keys_help);
         assert_eq!(words_of("a, b"), ["a", "b"]);
         assert_eq!(words_of(r#"["keepane", "-L", "a, b"]"#), ["keepane", "-L", "a, b"]);
     }
@@ -735,7 +813,8 @@ mod tests {
     #[test]
     fn enter_turns_a_switch_and_writes_the_file_at_once() {
         let (_directory, mut screen) = opened("");
-        press(&mut screen, &[KeyCode::Down, KeyCode::Down, KeyCode::Down]);
+        named(&mut screen, "font.line_height");
+        press(&mut screen, &[KeyCode::Down]);
         assert_eq!(screen.chosen().unwrap().name, "font.ligatures");
         press(&mut screen, &[KeyCode::Enter]);
         assert_eq!(on_disk(&screen), "[font]\nligatures = false\n");
@@ -754,7 +833,8 @@ mod tests {
     #[test]
     fn a_value_is_typed_and_a_wrong_one_stays_to_be_mended() {
         let (_directory, mut screen) = opened("");
-        press(&mut screen, &[KeyCode::Down, KeyCode::Enter]);
+        named(&mut screen, "font.size");
+        press(&mut screen, &[KeyCode::Enter]);
         assert_eq!(screen.mode, Mode::Edit("14.0".into()), "the value now is there to change");
         let (lines, cursor) = screen.lines(120, 40);
         let row =
@@ -783,13 +863,14 @@ mod tests {
     #[test]
     fn a_font_is_chosen_from_a_list_and_one_it_lacks_can_be_typed() {
         let (_directory, mut screen) = opened("");
+        named(&mut screen, "font.family");
         press(&mut screen, &[KeyCode::Enter]);
         let Mode::Pick(picker) = &screen.mode else { panic!("Enter on font.family opens the list: {:?}", screen.mode) };
         assert_eq!((picker.items.len(), picker.at), (3, 0), "the cursor on the font in use (Cascadia Code)");
         let lines = text(&mut screen, 100, 30);
         assert_eq!(lines[1], "font.family /   3 of 3");
         assert_eq!(lines[HEAD], "› Cascadia Code   monospace", "{lines:#?}");
-        assert_eq!(lines[lines.len() - 1], PICK_ONE_HELP);
+        assert_eq!(lines[lines.len() - 1], ENGLISH.pick_one_help);
         typed(&mut screen, "jet");
         assert_eq!(text(&mut screen, 100, 30)[1], "font.family /jet   1 of 3", "typing narrows the list");
         press(&mut screen, &[KeyCode::Enter]);
@@ -910,13 +991,51 @@ mod tests {
         let (_directory, mut screen) = opened("");
         typed(&mut screen, "/color");
         let lines = text(&mut screen, 100, 30);
-        assert_eq!(lines[1], "/color   23 of 99");
+        assert_eq!(lines[1], "/color   23 of 100");
         assert!(lines.iter().any(|line| line == "[theme]") && !lines.iter().any(|line| line == "[font]"));
         typed(&mut screen, "zzz");
         let lines = text(&mut screen, 100, 30);
-        assert_eq!(lines[1], "/colorzzz   0 of 99");
+        assert_eq!(lines[1], "/colorzzz   0 of 100");
         assert_eq!(lines[lines.len() - 3], "no setting has that in its name or its help");
         assert_eq!(press(&mut screen, &[KeyCode::Enter, KeyCode::Enter]), Next::Stay, "Enter on nothing does nothing");
+    }
+
+    #[test]
+    fn in_chinese_the_names_help_and_keys_are_chinese_and_the_file_is_as_in_english() {
+        let (_directory, mut screen) = opened("[font]\nsize = 16\n");
+        assert_eq!(screen.words(), Words::English, "not set: the system's, English in the tests");
+        screen.system = Words::Chinese;
+        assert_eq!(screen.words(), Words::Chinese, "not set: the system's");
+        named(&mut screen, "font.size");
+        let lines = text(&mut screen, 120, 140);
+        assert_eq!(lines[0].split("   ").next(), Some("UnifyTerm 设置"));
+        assert!(lines.iter().any(|line| line == "字体"), "the table's Chinese name: {lines:#?}");
+        let size = lines.iter().find(|line| line.trim_start().starts_with("字号")).expect("its Chinese name");
+        let names = KEYS.iter().map(|key| key.title(Words::Chinese).width()).max().unwrap();
+        assert_eq!(size.width(), INDENT + names + GAP + "16".width(), "the values line up by columns: {size}");
+        let foot = &lines[lines.len() - FOOT..];
+        assert_eq!(foot[1], "字的大小，单位是像素。");
+        assert!(foot[2].starts_with("font.size   取值：数字，6 到 72   默认：14"), "the name in the file: {}", foot[2]);
+        assert!(foot[2].ends_with("生效：立即"), "{}", foot[2]);
+        assert_eq!(foot[4], CHINESE.keys_help);
+        // Found by its Chinese name, and by its English one.
+        typed(&mut screen, "/回滚");
+        assert_eq!(screen.shown().iter().map(|key| key.name).collect::<Vec<_>>(), ["terminal.scrollback"]);
+        press(&mut screen, &[KeyCode::Esc]);
+        typed(&mut screen, "/font.size");
+        assert_eq!(screen.shown().len(), 1);
+        press(&mut screen, &[KeyCode::Enter]);
+        // Chosen in the file, the language is the file's whatever the system's is; at once.
+        let language = unifyterm_config::key(LANGUAGE).expect("a setting");
+        screen.set(language, "en");
+        assert!(on_disk(&screen).contains("[language]\nshown = \"en\"\n"), "{}", on_disk(&screen));
+        assert_eq!(screen.words(), Words::English);
+        assert_eq!(text(&mut screen, 120, 140)[0].split("   ").next(), Some("UnifyTerm settings"));
+        screen.system = Words::English;
+        screen.set(language, "zh");
+        assert_eq!(screen.words(), Words::Chinese);
+        screen.set(language, "chinese");
+        assert_eq!(screen.words(), Words::Chinese, "a language it does not know is not written");
     }
 
     #[test]
@@ -929,7 +1048,7 @@ mod tests {
         assert!(lines.iter().any(|line| line.trim_start().starts_with("mail.agents_most")), "the last one is in view");
         press(&mut screen, &[KeyCode::Home]);
         let lines = text(&mut screen, 40, 12);
-        assert_eq!(lines[HEAD], "[font]", "back at the top, with its heading");
+        assert_eq!(lines[HEAD], "[language]", "back at the top, with its heading");
         assert_eq!(press(&mut screen, &[KeyCode::Char('q')]), Next::Leave);
         let stop = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         press(&mut screen, &[KeyCode::Down, KeyCode::Enter]);

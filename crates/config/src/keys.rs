@@ -4,6 +4,10 @@
 //! terminal reads. This list says the same thing to a person: what a
 //! setting is called, what it may be and what it does. A test holds the two
 //! together: every name here is a setting, and every setting is named here.
+//! Each has a Chinese name and help too ([`crate::keys_zh`]), shown when the
+//! settings say so (`language.shown`).
+
+use crate::Words;
 
 /// What a setting's value may be.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,12 +57,16 @@ pub enum Applies {
 impl Applies {
     /// In a few words, after "a change is used".
     #[must_use]
-    pub const fn says(self) -> &'static str {
-        match self {
-            Self::AtOnce => "at once",
-            Self::NextTab => "by the next tab",
-            Self::SidebarShown => "when the sidebar is shown again",
-            Self::NextStart => "when UnifyTerm starts again",
+    pub const fn says(self, words: Words) -> &'static str {
+        match (self, words) {
+            (Self::AtOnce, Words::English) => "at once",
+            (Self::NextTab, Words::English) => "by the next tab",
+            (Self::SidebarShown, Words::English) => "when the sidebar is shown again",
+            (Self::NextStart, Words::English) => "when UnifyTerm starts again",
+            (Self::AtOnce, Words::Chinese) => "立即",
+            (Self::NextTab, Words::Chinese) => "新开标签页时",
+            (Self::SidebarShown, Words::Chinese) => "侧栏再次显示时",
+            (Self::NextStart, Words::Chinese) => "UnifyTerm 重新启动时",
         }
     }
 }
@@ -74,6 +82,24 @@ pub struct Key {
 }
 
 impl Key {
+    /// What a person calls it: its name in the file in English, its Chinese name in Chinese.
+    #[must_use]
+    pub fn title(&self, words: Words) -> &'static str {
+        match words {
+            Words::English => self.name,
+            Words::Chinese => crate::keys_zh::of(self.name).map_or(self.name, |zh| zh.0),
+        }
+    }
+
+    /// What it does, in a line, in `words`.
+    #[must_use]
+    pub fn help(&self, words: Words) -> &'static str {
+        match words {
+            Words::English => self.says,
+            Words::Chinese => crate::keys_zh::of(self.name).map_or(self.says, |zh| zh.1),
+        }
+    }
+
     /// The part before the dot: the table it is in.
     #[must_use]
     pub fn section(&self) -> &'static str {
@@ -95,7 +121,7 @@ impl Key {
             ("shell", _) | ("terminal", "scrollback") | ("prompt", "enabled") => Applies::NextTab,
             // The window starts its mail sync again with new mail settings; the secrets' key is
             // got from where the settings say each time they are opened.
-            ("font" | "theme" | "keys" | "prompt" | "mail" | "secrets" | "images", _)
+            ("language" | "font" | "theme" | "keys" | "prompt" | "mail" | "secrets" | "images", _)
             | ("terminal", "padding")
             | ("window", "tab_bar")
             | ("history", "candidates" | "limit")
@@ -112,6 +138,15 @@ pub fn key(name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|key| key.name == name)
 }
 
+/// What a person calls the table `section`: `[font]` in English, its Chinese name in Chinese.
+#[must_use]
+pub fn section_title(section: &str, words: Words) -> String {
+    match (words, crate::keys_zh::section(section)) {
+        (Words::Chinese, Some(zh)) => zh.to_owned(),
+        _ => format!("[{section}]"),
+    }
+}
+
 const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
     Key { name, kind, says }
 }
@@ -120,7 +155,12 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 99] = [
+pub const KEYS: [Key; 100] = [
+    setting(
+        "language.shown",
+        Kind::OneOf(&["system", "en", "zh"]),
+        "The language the settings' names and help are shown in: en English, zh Chinese. Not set: the system's.",
+    ),
     setting("font.family", Kind::Text, "The font."),
     setting("font.size", Kind::Number { least: 6.0, most: 72.0 }, "The font's size, in pixels."),
     setting("font.line_height", Kind::Number { least: 1.0, most: 2.0 }, "A line's height as a multiple of the size."),

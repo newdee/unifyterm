@@ -8374,6 +8374,7 @@ dependencies = [
  "dirs 6.0.0",
  "serde",
  "serde_json",
+ "sys-locale",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.19+spec-1.1.0",
