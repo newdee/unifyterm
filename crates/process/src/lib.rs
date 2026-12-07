@@ -480,6 +480,18 @@ mod tests {
         assert_ne!(person_path(), Some(own));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_program_named_by_its_full_path_runs_with_the_person_s_path() {
+        let place = place("/bin/sh").expect("a shell");
+        let said = place.command().args(["-c", "printenv PATH"]).output().expect("ran");
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        let expected = person_path().unwrap_or(own);
+        // Opened from the Dock: the system's short PATH here, Homebrew's directories there too.
+        eprintln!("this process: {:?}\nthe program: {:?}", std::env::var_os("PATH"), expected);
+        assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), expected.to_string_lossy());
+    }
+
     #[test]
     fn on_windows_a_program_beside_this_one_is_found_as_windows_finds_it() {
         let this = std::env::current_exe().expect("this test's program");
