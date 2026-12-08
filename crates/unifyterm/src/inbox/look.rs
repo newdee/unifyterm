@@ -257,17 +257,19 @@ pub(crate) fn filters(
     )
 }
 
-/// Words in the middle of an empty conversation, muted: long ones wrap inside its edges.
+/// Words in the middle of an empty conversation, muted: long ones wrap inside its edges. The words
+/// are a block as wide as the conversation, centered in it: as an item of a row they would be
+/// sized to their narrowest, a letter a line.
 pub(crate) fn centered(colors: &Colors, words: impl Into<SharedString>) -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()
         .flex()
-        .items_center()
+        .flex_col()
         .justify_center()
         .px_4()
         .text_color(colors.muted)
-        .child(div().min_w_0().max_w_full().text_center().child(words.into()))
+        .child(div().w_full().text_center().child(words.into()))
 }
 
 /// The filters as joined chips in a strip, each as wide as its name and its count: a narrow
