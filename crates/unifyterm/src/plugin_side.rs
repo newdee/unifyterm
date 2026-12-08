@@ -530,6 +530,8 @@ impl Render for PluginSide {
             .border_l_1()
             .border_color(if focused { colors.accent.opacity(0.6) } else { solid(theme.rule()) })
             .text_color(colors.ink)
+            // A plugin's rows, in the settings' font as in its whole view.
+            .font(crate::terminal::font_of(&self.settings.config.font, FontWeight::NORMAL, gpui::FontStyle::Normal))
             .children(sections)
             .children(empty)
     }

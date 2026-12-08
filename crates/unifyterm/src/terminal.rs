@@ -255,6 +255,22 @@ fn logged(result: anyhow::Result<()>) {
     }
 }
 
+/// The settings' font (`font.family`, `font.fallbacks`, `font.ligatures`) at `weight` and `style`:
+/// the terminal's text, and all the text of a plugin's views, so that what one shows (a Nerd Font
+/// icon, say) is drawn in the same font there as in the terminal.
+pub(crate) fn font_of(font: &unifyterm_config::FontConfig, weight: FontWeight, style: FontStyle) -> Font {
+    Font {
+        family: font.family.clone().into(),
+        // Said outright, never left to the default: GPUI's Windows
+        // text layout applies an empty feature list as "no features",
+        // which turns ligatures off.
+        features: FontFeatures(Arc::new(vec![("calt".into(), u32::from(font.ligatures))])),
+        fallbacks: (!font.fallbacks.is_empty()).then(|| FontFallbacks::from_fonts(font.fallbacks.clone())),
+        weight,
+        style,
+    }
+}
+
 fn button(button: MouseButton) -> Option<keys::MouseButton> {
     match button {
         MouseButton::Left => Some(keys::MouseButton::Left),
@@ -763,17 +779,7 @@ impl TerminalView {
     }
 
     fn font(&self, weight: FontWeight, style: FontStyle) -> Font {
-        let font = &self.settings.config.font;
-        Font {
-            family: font.family.clone().into(),
-            // Said outright, never left to the default: GPUI's Windows
-            // text layout applies an empty feature list as "no features",
-            // which turns ligatures off.
-            features: FontFeatures(Arc::new(vec![("calt".into(), u32::from(font.ligatures))])),
-            fallbacks: (!font.fallbacks.is_empty()).then(|| FontFallbacks::from_fonts(font.fallbacks.clone())),
-            weight,
-            style,
-        }
+        font_of(&self.settings.config.font, weight, style)
     }
 
     /// The four fonts text is drawn in: regular, bold, italic, bold italic.

@@ -1576,6 +1576,8 @@ impl Render for PluginPanel {
                 page.bg(crate::seen_through(theme.background, theme.opacity))
             })
             .text_color(colors.ink)
+            // The plugins' text (their titles, icons, descriptions) in the settings' font, as in their views.
+            .font(crate::terminal::font_of(&self.settings.config.font, FontWeight::NORMAL, gpui::FontStyle::Normal))
             .text_size(px(13.))
             .child(self.head(cx))
             .child(

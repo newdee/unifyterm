@@ -2488,7 +2488,7 @@ fn is_direction_mark(c: char) -> bool {
 
 /// Whether a key on a table's rows, a log's lines, a chart or a calendar's events is UnifyTerm's,
 /// before any plugin's: leaving, help, the search, the filters, the zones
-/// ([`unifyterm_plugin::keys::EVERYWHERE`]).
+/// ([`unifyterm_plugin::keys::EVERYWHERE`]). Not `h`: these are the list, with nothing to its left.
 fn host_takes(key: &Key) -> bool {
     matches!(key.name.as_str(), "escape" | "enter" | "tab")
         || key.typed.is_some_and(|c| unifyterm_plugin::keys::EVERYWHERE.iter().any(|taken| taken.key == c))
@@ -4312,6 +4312,9 @@ impl Render for PluginView {
                 view.bg(seen_through(theme.background, theme.opacity))
             })
             .text_color(colors.ink)
+            // All its text in the settings' font, with its fallbacks: what the plugin shows (a Nerd
+            // Font icon) is drawn as in the terminal, not in GPUI's own font for windows.
+            .font(crate::terminal::font_of(&self.settings.config.font, FontWeight::NORMAL, gpui::FontStyle::Normal))
             .on_key_down(cx.listener(Self::key_down))
             .children(stats::line(
                 theme,
