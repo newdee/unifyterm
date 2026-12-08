@@ -388,7 +388,11 @@ fn normal_key<Id: Clone + PartialEq, P: Clone>(nav: &mut Nav<P>, key: &Key, fact
                 nav.zone = zone;
             }
         }
-        (_, Some('h')) => nav.zone = if nav.zone == Zone::Side { Zone::Side } else { Zone::List },
+        // Left: to the list. On the list nothing is to its left, and `h` goes on to the list's
+        // keys, where a plugin's action on it runs (`unifyterm_plugin::keys`, 0.36).
+        (_, Some('h')) if nav.zone != Zone::List => {
+            nav.zone = if nav.zone == Zone::Side { Zone::Side } else { Zone::List };
+        }
         (_, Some('l')) => {
             if matches!(nav.zone, Zone::Side | Zone::List) {
                 nav.zone = Zone::Conversation;

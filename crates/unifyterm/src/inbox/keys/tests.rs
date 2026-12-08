@@ -55,7 +55,10 @@ fn zones_are_taken_with_numbers_tab_h_and_l() {
     take(&mut keys, &shift_tab(), &facts);
     assert_eq!(keys.zone, Zone::Compose, "and back");
     take(&mut keys, &key("h"), &facts);
-    assert_eq!(keys.zone, Zone::List, "h: to the list");
+    assert_eq!(keys.zone, Zone::List, "h: left, to the list");
+    // On the list nothing is to its left: h goes on to the list's keys, a plugin's action on it (0.36).
+    assert_eq!(take(&mut keys, &key("h"), &facts), Outcome::Do(Step::Source(Zone::List, key("h"))));
+    assert_eq!(keys.zone, Zone::List, "and the keys stay on the list");
     take(&mut keys, &key("1"), &facts);
     take(&mut keys, &key("h"), &facts);
     assert_eq!(keys.zone, Zone::Side, "h stays at the side");

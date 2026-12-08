@@ -24,13 +24,12 @@ const fn key(key: char, does: &'static str) -> Taken {
 }
 
 /// In every part of every view: leaving, help, the search, the filters, the parts, the views.
-pub const EVERYWHERE: [Taken; 12] = [
+pub const EVERYWHERE: [Taken; 11] = [
     key('q', "leave"),
     key('?', "help"),
     key('/', "search"),
     key('f', "next filter"),
     key('F', "filter before"),
-    key('h', "to the list"),
     key('1', "to the views"),
     key('2', "to the list"),
     key('3', "to the conversation"),
@@ -38,6 +37,12 @@ pub const EVERYWHERE: [Taken; 12] = [
     key('[', "view before"),
     key(']', "next view"),
 ];
+
+/// Left, to the list, where there is a part to the left of it: the conversation. On the list itself
+/// nothing is to its left, and `h` is the plugin's there (0.36: files' "up a folder", beside `l`
+/// "into the folder"); where the part's own keys move left (a chart's cursor, a calendar's day
+/// before, a timeline's time cursor, the row of views) they take it first.
+const LEFT: [Taken; 1] = [key('h', "left: to the list")];
 
 /// Moving in a list: of rows, of messages.
 const MOVES: [Taken; 4] =
@@ -245,10 +250,10 @@ pub fn taken_at(kind: ViewKind, part: Part) -> Vec<Taken> {
             Part::Sources,
         )
         | (_, Part::Chart) => &[],
-        (_, Part::Views) => &[&VIEWS, &INBOX, &EVERYWHERE],
+        (_, Part::Views) => &[&VIEWS, &INBOX, &EVERYWHERE, &LEFT],
         (ViewKind::Sources, Part::Sources) => &[&SOURCES, &EVERYWHERE],
         (ViewKind::Inbox, Part::Rows) => &[&MOVES, &INBOX, &EVERYWHERE],
-        (ViewKind::Inbox, Part::Conversation) => &[&CONVERSATION, &INBOX, &EVERYWHERE],
+        (ViewKind::Inbox, Part::Conversation) => &[&CONVERSATION, &INBOX, &EVERYWHERE, &LEFT],
         (ViewKind::Agenda, Part::Rows) => &[&EVENTS, &EVERYWHERE],
         (ViewKind::Table, Part::Rows) => &[&TABLE_ROWS, &EVERYWHERE],
         (ViewKind::Log, Part::Rows) => &[&LOG_LINES, &EVERYWHERE],
@@ -299,9 +304,9 @@ pub fn taken_at_of(view: &View, part: Part) -> Vec<Taken> {
         return each_once(&[&TABLE_ROWS, tree, &EVERYWHERE]);
     }
     let lists: &[&[Taken]] = match part {
-        Part::Views => &[&VIEWS, &INBOX, &EVERYWHERE],
+        Part::Views => &[&VIEWS, &INBOX, &EVERYWHERE, &LEFT],
         Part::Rows => &[&TABLE_ROWS, tree, &ZOOM, &EVERYWHERE],
-        Part::Chart => &[&CHART, &ZOOM, &EVERYWHERE],
+        Part::Chart => &[&CHART, &ZOOM, &EVERYWHERE, &LEFT],
         Part::Conversation | Part::Sources => &[],
     };
     each_once(lists)
@@ -527,18 +532,18 @@ mod tests {
     #[test]
     fn the_list_as_released() {
         let shown = |kind, on| -> String { taken(kind, on).iter().map(|taken| taken.key).collect() };
-        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fFh1234[]");
-        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/Fh1234[]");
+        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fF1234[]");
+        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/F1234[]");
         assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF[]");
         assert_eq!(shown(ViewKind::Timeline, Scope::Item), "jkgGoOhlHLq?/fF1234[]");
         assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklh][twgG/q?fF1234");
         assert_eq!(shown(ViewKind::Agenda, Scope::View), "hlgGjkq?/fF1234[]");
-        assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fFh1234[]");
-        assert_eq!(shown(ViewKind::Table, Scope::View), "hgGjkq?/fF1234[]");
-        assert_eq!(shown(ViewKind::Inbox, Scope::View), "hlgGjkcq?/fF1234[]", "taken in all three parts");
-        assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fFh1234[]");
-        assert_eq!(shown(ViewKind::Sources, Scope::Item), "jkgGaexynq?/fFh1234[]");
-        assert_eq!(shown(ViewKind::Sources, Scope::View), "hgGjkq?/fF1234[]", "in the list of views and the entries");
+        assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Table, Scope::View), "gGjkq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Inbox, Scope::View), "lgGjkcq?/fF1234[]", "taken in all three parts");
+        assert_eq!(shown(ViewKind::Inbox, Scope::Thread), "jkgGoyvV>tlcq?/fF1234[]h");
+        assert_eq!(shown(ViewKind::Sources, Scope::Item), "jkgGaexynq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Sources, Scope::View), "gGjkq?/fF1234[]", "in the list of views and the entries");
         assert_eq!(shown(ViewKind::Sources, Scope::Thread), "", "a sources view has no conversation");
         assert_eq!(parts(ViewKind::Sources, Scope::View), [Part::Views, Part::Sources]);
     }
@@ -552,12 +557,12 @@ mod tests {
         }))
         .expect("a view");
         let shown = |part| -> String { taken_at_of(&with_chart, part).iter().map(|taken| taken.key).collect() };
-        assert_eq!(shown(Part::Rows), "jkgGsS zq?/fFh1234[]");
+        assert_eq!(shown(Part::Rows), "jkgGsS zq?/fF1234[]");
         assert_eq!(shown(Part::Chart), "hlHLgGty-+=123456789zq?/fF[]");
         assert_eq!(parts_of(&with_chart, Scope::View), [Part::Views, Part::Rows, Part::Chart]);
         assert_eq!(parts_of(&with_chart, Scope::Item), [Part::Rows], "an item's actions on the rows only");
         let on_view: String = taken_of(&with_chart, Scope::View).iter().map(|taken| taken.key).collect();
-        assert_eq!(on_view, "hgGq?/fF1234[]", "taken in all three");
+        assert_eq!(on_view, "gGq?/fF1234[]", "taken in all three");
         // The same table without its chart is as before.
         let mut plain = with_chart.clone();
         plain.components.clear();
