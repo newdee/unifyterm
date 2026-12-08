@@ -17,6 +17,7 @@ use gpui::{
 };
 use unifyterm_config::Agents;
 
+use crate::follow::{Follow, Reach};
 use crate::inbox::look::{self, Colors};
 use crate::terminal::{Backdrop, Settings};
 use model::{
@@ -39,6 +40,8 @@ pub(crate) struct PluginPanel {
     /// What an input method is still composing, and where it shows its list.
     composing: String,
     input_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    /// The list keeps the row the cursor is on in sight.
+    follow: Follow<(Page, usize)>,
 }
 
 impl EventEmitter<PanelEvent> for PluginPanel {}
@@ -59,6 +62,7 @@ impl PluginPanel {
             snapshot: Snapshot::default(),
             composing: String::new(),
             input_bounds: None,
+            follow: Follow::default(),
         }
     }
 
@@ -241,7 +245,7 @@ impl PluginPanel {
             .border_1()
             .border_color(if chosen { colors.accent.opacity(0.7) } else { gpui::transparent_black() })
             .cursor_pointer()
-            .when(chosen, |row| row.bg(colors.well))
+            .when(chosen, |row| row.bg(colors.well).child(self.follow.mark(Reach::of(at))))
             .when(!chosen, |row| row.hover(move |row| row.bg(colors.well.opacity(0.5))))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1552,6 +1556,7 @@ impl Render for PluginPanel {
         let colors = self.colors();
         let width = f32::from(window.viewport_size().width);
         let list_width = (width * LIST_SHARE).clamp(LIST_NARROWEST, LIST_WIDEST);
+        self.follow.choose((self.model.page, self.model.at(&self.snapshot)));
         let rows = match self.model.page {
             Page::Installed => self.installed_rows(cx),
             Page::Available => self.offer_rows(cx),
@@ -1581,6 +1586,7 @@ impl Render for PluginPanel {
                     .child(
                         div()
                             .id("plugin-page-rows")
+                            .track_scroll(self.follow.scroll())
                             .w(px(list_width))
                             .flex_none()
                             .border_r_1()

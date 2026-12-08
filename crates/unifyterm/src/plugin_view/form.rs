@@ -12,6 +12,7 @@ use gpui::{FontWeight, Hsla, SharedString, div, prelude::*, px};
 use unifyterm_plugin::manifest::{Field, FieldKind, Form};
 use unifyterm_plugin::types::{ActionRunParams, FormValue, Person};
 
+use crate::follow::{Follow, Reach};
 use crate::inbox::keys::Key;
 use crate::inbox::look::Colors;
 use crate::theme::Theme;
@@ -465,7 +466,8 @@ fn field_row(
         .child(div().flex_1().min_w_0().flex().flex_col().child(field_box).children(offered).children(wrong))
 }
 /// The form over the view: its title, a row for each field, what is wrong, the button, the keys.
-/// `spot` is where an input method's list goes, put in the field being filled.
+/// `spot` is where an input method's list goes, put in the field being filled. The form keeps the
+/// field at the cursor in sight (`follow`).
 pub(crate) fn card(
     theme: &Theme,
     window: f32,
@@ -473,12 +475,17 @@ pub(crate) fn card(
     mark: (&str, Hsla),
     spot: Option<gpui::AnyElement>,
     composing: &str,
+    follow: &Follow<usize>,
 ) -> gpui::Div {
     let colors = Colors::of(theme);
     let width = (window * CARD_SHARE).min(CARD_WIDEST);
     let mut spot = spot;
-    let rows: Vec<gpui::Div> =
-        (0..filling.form.fields.len()).map(|at| field_row(&colors, filling, at, &mut spot, composing)).collect();
+    let rows: Vec<gpui::Div> = (0..filling.form.fields.len())
+        .map(|at| {
+            field_row(&colors, filling, at, &mut spot, composing)
+                .when(at == filling.at, |row| row.child(follow.mark(Reach::of(at))))
+        })
+        .collect();
     let submit = filling.form.submit.clone().unwrap_or_else(|| "Send".to_owned());
     let said = match &filling.ask {
         _ if filling.waiting => "the plugin is reading it…",
@@ -492,6 +499,7 @@ pub(crate) fn card(
     div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::black().opacity(0.4)).child(
         div()
             .id("form")
+            .track_scroll(follow.scroll())
             .w(px(width))
             .max_h_full()
             .overflow_y_scroll()

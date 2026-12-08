@@ -7,6 +7,7 @@ use chrono::{Datelike as _, Days, Local, NaiveDate, TimeZone as _, Timelike as _
 use gpui::{App, ClickEvent, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use unifyterm_plugin::types::{Answer as Reply, Event};
 
+use crate::follow::{Follow, Reach};
 use crate::inbox::keys::Key;
 use crate::inbox::look::Colors;
 use crate::theme::Theme;
@@ -43,6 +44,10 @@ struct RowLook {
     chosen: bool,
     past: bool,
 }
+
+/// The day's events, or the week's hours, keep the event chosen in sight: its day and its place
+/// among the day's.
+pub(crate) type Follows = Follow<(NaiveDate, usize)>;
 
 /// A day, or the week it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,6 +304,7 @@ pub(crate) struct DayLook<'a> {
     /// The plugin's keys for an event, as `key`, `what`.
     pub(crate) keys: &'a [(String, String)],
     pub(crate) note: Option<(String, Hsla)>,
+    pub(crate) follow: &'a Follows,
 }
 
 pub(crate) fn day(theme: &Theme, agenda: &Agenda, shown: &DayLook<'_>, click: &dyn Fn(usize) -> Click) -> gpui::Div {
@@ -329,7 +335,8 @@ pub(crate) fn day(theme: &Theme, agenda: &Agenda, shown: &DayLook<'_>, click: &d
             rows.push(now_line(&colors, shown.now_ms));
         }
         let look = RowLook { chosen: *at == agenda.at, past: event.end < shown.now_ms };
-        rows.push(event_row(theme, &colors, event, look, click(*at)));
+        let mark = look.chosen.then(|| shown.follow.mark(Reach::of(place)).into_any_element());
+        rows.push(event_row(theme, &colors, event, look, click(*at), mark));
     }
     if now_at == Some(timed.len()) && !timed.is_empty() {
         rows.push(now_line(&colors, shown.now_ms));
@@ -372,6 +379,7 @@ pub(crate) fn day(theme: &Theme, agenda: &Agenda, shown: &DayLook<'_>, click: &d
         .child(
             div()
                 .id("events")
+                .track_scroll(shown.follow.scroll())
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -417,7 +425,15 @@ fn now_line(colors: &Colors, now_ms: i64) -> gpui::AnyElement {
         .into_any_element()
 }
 
-fn event_row(theme: &Theme, colors: &Colors, event: &Event, look: RowLook, click: Click) -> gpui::AnyElement {
+/// An event of the day, with the list's mark (`mark`) when it is the event chosen.
+fn event_row(
+    theme: &Theme,
+    colors: &Colors,
+    event: &Event,
+    look: RowLook,
+    click: Click,
+    mark: Option<gpui::AnyElement>,
+) -> gpui::AnyElement {
     let RowLook { chosen, past } = look;
     let said = reply(colors, event.status);
     div()
@@ -432,6 +448,7 @@ fn event_row(theme: &Theme, colors: &Colors, event: &Event, look: RowLook, click
         .when(chosen, |row| row.bg(colors.well))
         .when(past, |row| row.opacity(0.55))
         .on_click(click)
+        .children(mark)
         .child(
             div()
                 .w(px(96.))
@@ -608,6 +625,7 @@ fn week_column(
     day: NaiveDate,
     hours: Hours,
     click: &dyn Fn(NaiveDate, usize) -> Click,
+    follow: &Follows,
 ) -> gpui::Div {
     let colors = Colors::of(theme);
     let today = Local::now().date_naive();
@@ -615,11 +633,11 @@ fn week_column(
         div().absolute().top(px(hours.top_of(hour))).left_0().right_0().h(px(1.)).bg(colors.rule.opacity(0.5))
     });
     let events = events_on(&agenda.events, day);
-    let blocks = events
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| !event.all_day)
-        .map(|(at, event)| block(theme, agenda, day, at, event, hours, click(day, at)));
+    let blocks = events.iter().enumerate().filter(|(_, event)| !event.all_day).map(|(at, event)| {
+        let chosen = day == agenda.day && at == agenda.at;
+        block(theme, agenda, day, at, event, hours, click(day, at))
+            .when(chosen, |block| block.child(follow.mark(Reach::Row)))
+    });
     let whole = events.iter().filter(|event| event.all_day).count();
     let head = div()
         .absolute()
@@ -656,6 +674,7 @@ pub(crate) fn week(
     agenda: &Agenda,
     focus: Focus,
     click: &dyn Fn(NaiveDate, usize) -> Click,
+    follow: &Follows,
 ) -> gpui::Div {
     let colors = Colors::of(theme);
     let monday = monday(agenda.day);
@@ -672,7 +691,7 @@ pub(crate) fn week(
     }));
     let days: Vec<NaiveDate> = (0..7u64).filter_map(|offset| monday.checked_add_days(Days::new(offset))).collect();
     let count: usize = days.iter().map(|day| events_on(&agenda.events, *day).len()).sum();
-    let columns = days.iter().map(|day| week_column(theme, agenda, *day, hours, click));
+    let columns = days.iter().map(|day| week_column(theme, agenda, *day, hours, click, follow));
     div()
         .flex_1()
         .min_w_0()
@@ -702,6 +721,7 @@ pub(crate) fn week(
         .child(
             div()
                 .id("week")
+                .track_scroll(follow.scroll())
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

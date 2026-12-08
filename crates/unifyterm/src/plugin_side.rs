@@ -15,6 +15,7 @@ use unifyterm_plugin::manifest::{Column, Place, ViewKind, YKind};
 use unifyterm_plugin::runtime::{Answer, Ask, Request};
 use unifyterm_plugin::types::{Color, ItemsListParams, Millis, RowTone, Tag};
 
+use crate::follow::{Follow, Reach};
 use crate::inbox::keys::Key;
 use crate::inbox::look::{self, Colors};
 use crate::plugins::{Plugins, State};
@@ -176,6 +177,8 @@ pub(crate) struct PluginSide {
     sections: Vec<Section>,
     /// The row chosen, counted down all sections.
     at: usize,
+    /// The column keeps the row chosen in sight.
+    follow: Follow<usize>,
 }
 
 impl EventEmitter<SideEvent> for PluginSide {}
@@ -187,7 +190,7 @@ fn moved(at: usize, by: isize, count: usize) -> usize {
 
 impl PluginSide {
     pub(crate) fn new(settings: Arc<Settings>, cx: &mut Context<'_, Self>) -> Self {
-        Self { focus: cx.focus_handle(), settings, sections: Vec::new(), at: 0 }
+        Self { focus: cx.focus_handle(), settings, sections: Vec::new(), at: 0, follow: Follow::default() }
     }
 
     pub(crate) fn use_settings(&mut self, settings: Arc<Settings>, cx: &mut Context<'_, Self>) {
@@ -461,7 +464,7 @@ impl PluginSide {
                 .py(px(5.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .when(chosen == Some(here), |row| row.bg(colors.well))
+                .when(chosen == Some(here), |row| row.bg(colors.well).child(self.follow.mark(Reach::of(here))))
                 .when(faint, |row| row.opacity(0.55))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.at = here;
@@ -498,6 +501,7 @@ impl Render for PluginSide {
         let theme = &self.settings.theme;
         let colors = Colors::of(theme);
         let focused = self.focus.is_focused(window);
+        self.follow.choose(self.at);
         let mut first = 0;
         let mut sections = Vec::with_capacity(self.sections.len());
         for at in 0..self.sections.len() {
@@ -514,6 +518,7 @@ impl Render for PluginSide {
         div()
             .id("plugin-side")
             .track_focus(&self.focus)
+            .track_scroll(self.follow.scroll())
             .on_key_down(cx.listener(Self::key_down))
             .w(px(WIDTH))
             .flex_none()

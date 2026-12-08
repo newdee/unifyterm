@@ -137,6 +137,8 @@ pub(crate) struct MailView {
     stream: ScrollHandle,
     /// The list of conversations, scrolled to keep the one chosen by keys in sight.
     list_scroll: ScrollHandle,
+    /// The form keeps the field that takes what is typed in sight.
+    form_follow: crate::follow::Follow<usize>,
     /// What is over the mail, scrolled to keep the file chosen by keys in sight.
     overlay_scroll: ScrollHandle,
     /// Where the line being typed on is, for the input method's window.
@@ -196,6 +198,7 @@ impl MailView {
             sending: false,
             stream: ScrollHandle::new(),
             list_scroll: ScrollHandle::new(),
+            form_follow: crate::follow::Follow::default(),
             overlay_scroll: ScrollHandle::new(),
             input_bounds: None,
             form: None,
@@ -1216,6 +1219,11 @@ impl Render for MailView {
         // The widths follow the window, each time it is drawn: resized, full screen, another display.
         self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
         self.fetch_shown_pictures(cx);
+        // A form opened anew starts at its top: what was scrolled in the one before goes with it.
+        match &self.form {
+            Some(form) => self.form_follow.choose(form.focused_at()),
+            None => self.form_follow.forget(),
+        }
         let colors = self.colors();
         let right = if self.form.is_some() {
             self.form_panel(cx)

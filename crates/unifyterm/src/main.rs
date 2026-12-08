@@ -13,6 +13,7 @@ mod config;
 #[cfg(windows)]
 mod console_focus;
 mod corners;
+mod follow;
 mod frame;
 mod graphics;
 mod helper;

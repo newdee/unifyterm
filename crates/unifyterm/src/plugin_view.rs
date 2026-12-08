@@ -298,6 +298,10 @@ pub(crate) struct PluginView {
     tab_drawn_at: Option<std::time::Instant>,
     /// Which run of the plugin the view knows: another run has none of the streams of the one before.
     run: u64,
+    /// The calendar's day and week, and a form's fields, keep the one chosen in sight.
+    day_follow: agenda::Follows,
+    week_follow: agenda::Follows,
+    form_follow: crate::follow::Follow<usize>,
 }
 
 impl EventEmitter<PluginEvent> for PluginView {}
@@ -358,6 +362,9 @@ impl PluginView {
             beside: 0.,
             tab_drawn_at: None,
             run: 0,
+            day_follow: agenda::Follows::default(),
+            week_follow: agenda::Follows::default(),
+            form_follow: crate::follow::Follow::default(),
         }
     }
 
@@ -2899,6 +2906,15 @@ impl PluginView {
             .children(filters)
     }
 
+    /// The calendar's span as it is shown: the week only in a window wide enough for it.
+    fn agenda_span(&self) -> agenda::Span {
+        if self.agenda.span == agenda::Span::Week && self.widths.window >= agenda::WEEK_NARROWEST {
+            agenda::Span::Week
+        } else {
+            agenda::Span::Day
+        }
+    }
+
     /// A calendar: the side with the small month under it, and the day or the week.
     fn agenda_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
         let theme = &self.settings.theme;
@@ -2931,7 +2947,7 @@ impl PluginView {
             .child(self.side(cx))
             .child(month);
         let focus = if self.nav.zone == Zone::List { agenda::Focus::Here } else { agenda::Focus::Elsewhere };
-        let main = if self.agenda.span == agenda::Span::Week && self.widths.window >= agenda::WEEK_NARROWEST {
+        let main = if self.agenda_span() == agenda::Span::Week {
             let view = cx.entity().downgrade();
             let click = move |day: chrono::NaiveDate, at: usize| -> agenda::Click {
                 let view = view.clone();
@@ -2943,7 +2959,7 @@ impl PluginView {
                     });
                 })
             };
-            agenda::week(theme, &self.agenda, focus, &click)
+            agenda::week(theme, &self.agenda, focus, &click, &self.week_follow)
         } else {
             let keys: Vec<(String, String)> = self
                 .actions_in(Zone::List)
@@ -2954,7 +2970,13 @@ impl PluginView {
                 .note
                 .as_ref()
                 .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
-            let shown = agenda::DayLook { now_ms: unifyterm_history::now_ms(), focus, keys: &keys, note };
+            let shown = agenda::DayLook {
+                now_ms: unifyterm_history::now_ms(),
+                focus,
+                keys: &keys,
+                note,
+                follow: &self.day_follow,
+            };
             let view = cx.entity().downgrade();
             let click = move |at: usize| -> agenda::Click {
                 let view = view.clone();
@@ -4230,6 +4252,18 @@ impl Render for PluginView {
         } else if self.tab_drawn_at.is_none() {
             self.tab_drawn_at = Some(std::time::Instant::now());
         }
+        if self.is_agenda() {
+            let chosen = (self.agenda.day, self.agenda.at);
+            match self.agenda_span() {
+                agenda::Span::Day => self.day_follow.choose(chosen),
+                agenda::Span::Week => self.week_follow.choose(chosen),
+            }
+        }
+        // A form opened anew starts at its top: what was scrolled in the one before goes with it.
+        match &self.filling {
+            Some(filling) => self.form_follow.choose(filling.at),
+            None => self.form_follow.forget(),
+        }
         let theme = &self.settings.theme;
         let colors = self.colors();
         let body = if self.is_agenda() {
@@ -4258,7 +4292,15 @@ impl Render for PluginView {
                 .as_ref()
                 .and_then(|manifest| crate::accent_of(manifest.accent, theme))
                 .unwrap_or(colors.ink);
-            form::card(theme, self.widths.window, filling, (&self.mark, accent), spot, &self.composing)
+            form::card(
+                theme,
+                self.widths.window,
+                filling,
+                (&self.mark, accent),
+                spot,
+                &self.composing,
+                &self.form_follow,
+            )
         });
         div()
             .track_focus(&self.focus)

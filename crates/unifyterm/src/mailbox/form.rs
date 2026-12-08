@@ -16,6 +16,7 @@ use unifyterm_mail::oauth::{self, DeviceCode, Tokens};
 use unifyterm_mail::{Account, Auth, Credential, Plan, Step};
 
 use super::{MailEvent, MailView, Read, Tone, Weight};
+use crate::follow::Reach;
 
 /// What the form is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +204,11 @@ impl Form {
             form.focused = form.fields().first().copied().unwrap_or(Field::Address);
         }
         form
+    }
+
+    /// Which field takes what is typed, as a number of its own (the form keeps it in sight).
+    pub(super) fn focused_at(&self) -> usize {
+        self.focused.at()
     }
 
     pub(super) fn typed_mut(&mut self) -> &mut String {
@@ -779,7 +785,17 @@ impl MailView {
                         cx.listener(|this, _, _, cx| this.close_form(cx)),
                     )),
             )
-            .child(div().id("form").flex_1().min_h_0().overflow_y_scroll().px_5().py_4().child(body))
+            .child(
+                div()
+                    .id("form")
+                    .track_scroll(self.form_follow.scroll())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_5()
+                    .py_4()
+                    .child(body),
+            )
             .child(self.form_foot(form, cx))
     }
 
@@ -834,6 +850,10 @@ impl MailView {
             .gap_1()
             .child(div().text_size(px(12.)).text_color(colors.muted).child(field.label()))
             .child(input)
+            .when(focused, |whole| {
+                let reach = if form.fields().first() == Some(&field) { Reach::Top } else { Reach::Row };
+                whole.child(self.form_follow.mark(reach))
+            })
             .into_any_element()
     }
 
