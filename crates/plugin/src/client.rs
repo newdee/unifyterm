@@ -16,6 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
+use unifyterm_process::Started;
 
 use crate::host::Host;
 use crate::manifest::Manifest;
@@ -88,7 +89,8 @@ type Pipes = (Sender<String>, Receiver<Event>, Arc<AtomicBool>);
 /// A plugin started and greeted.
 #[derive(Debug)]
 pub struct Client {
-    child: Child,
+    /// Its program, stopped with what it started.
+    started: Started,
     /// Lines for the thread that writes them to the plugin; none once it is being ended (its
     /// standard input then closes).
     to_plugin: Option<Sender<String>>,
@@ -117,15 +119,14 @@ impl Client {
         let Some(place) = unifyterm_process::place(program) else {
             bail!("start {program}: program not found, in this PATH or the login shell's");
         };
-        let mut start = place.command();
-        start.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        unifyterm_process::apart(&mut start);
-        let mut child = start.spawn().with_context(|| format!("start {program}"))?;
-        match Self::pipes(&mut child) {
-            Ok((to_plugin, events, wanted)) => Self::greet(child, (to_plugin, events, wanted), program, params, host),
+        let mut launch = place.command();
+        launch.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut started = unifyterm_process::spawn(&mut launch).with_context(|| format!("start {program}"))?;
+        match Self::pipes(&mut started.child) {
+            Ok((to_plugin, events, wanted)) => Self::greet(started, (to_plugin, events, wanted), program, params, host),
             Err(error) => {
                 // Not left running with no one to end it.
-                unifyterm_process::stop(&mut child);
+                started.stop();
                 Err(error)
             }
         }
@@ -171,14 +172,14 @@ impl Client {
 
     /// Says hello to the started plugin and checks what it offers.
     fn greet(
-        child: Child,
+        started: Started,
         (to_plugin, events, wanted): Pipes,
         program: &str,
         params: &InitializeParams,
         host: Host,
     ) -> Result<(Self, Vec<String>)> {
         let mut client = Self {
-            child,
+            started,
             to_plugin: Some(to_plugin),
             events,
             next_id: 0,
@@ -352,7 +353,7 @@ impl Client {
         while let Ok(event) = self.events.try_recv() {
             self.keep(event);
         }
-        self.ended || matches!(self.child.try_wait(), Ok(Some(_)))
+        self.ended || matches!(self.started.child.try_wait(), Ok(Some(_)))
     }
 
     /// Asks it to end, gives it [`END_WAIT`] in all, and ends it if it has not. Its answer is not
@@ -372,7 +373,7 @@ impl Client {
         self.to_plugin = None;
         let until = Instant::now() + END_WAIT;
         while Instant::now() < until {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(self.started.child.try_wait(), Ok(Some(_))) {
                 self.ended = true;
                 return;
             }
@@ -384,8 +385,8 @@ impl Client {
     /// Ends it now, with what it started. Only while it runs: once it has ended its number may be
     /// another program's.
     fn kill(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            unifyterm_process::stop(&mut self.child);
+        if !matches!(self.started.child.try_wait(), Ok(Some(_))) {
+            self.started.stop();
         }
         self.ended = true;
     }
@@ -394,8 +395,8 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         // Never left running when UnifyTerm no longer has it.
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            unifyterm_process::stop(&mut self.child);
+        if !matches!(self.started.child.try_wait(), Ok(Some(_))) {
+            self.started.stop();
         }
     }
 }

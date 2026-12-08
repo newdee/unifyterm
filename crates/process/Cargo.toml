@@ -14,5 +14,15 @@ workspace = true
 # A program handed off that fails, or runs too long, is said in UnifyTerm's log.
 log = "0.4"
 
+# Windows: a program and what it starts are put in a job and ended together at once, with no
+# `taskkill` started (and waited for) to end them.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile = "3"

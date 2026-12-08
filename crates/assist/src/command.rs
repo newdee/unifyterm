@@ -109,27 +109,26 @@ fn run(mut process: Process, input: Option<&str>, wait: Duration, name: &str) ->
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    unifyterm_process::apart(&mut process);
-    let mut child = match process.spawn() {
-        Ok(child) => child,
+    let mut started = match unifyterm_process::spawn(&mut process) {
+        Ok(started) => started,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Error::NoProgram(name.to_owned())),
         Err(error) => return Err(Error::Failed(format!("{name} did not start: {error}"))),
     };
     // Written and read while it runs: a full pipe would stop it before it ends.
-    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), input.map(str::to_owned)) {
+    if let (Some(mut pipe), Some(text)) = (started.child.stdin.take(), input.map(str::to_owned)) {
         std::thread::spawn(move || {
             // A program that does not read its input closes the pipe: that is its business.
             let _ = pipe.write_all(text.as_bytes());
         });
     }
-    let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
+    let (out, err) = (read_all(started.child.stdout.take()), read_all(started.child.stderr.take()));
     let deadline = Instant::now() + wait;
     let status = loop {
-        match child.try_wait() {
+        match started.child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
             Ok(None) | Err(_) => {
-                unifyterm_process::stop(&mut child);
+                started.stop();
                 return Err(Error::Failed(format!("{name} gave no answer in {} s: it was stopped", wait.as_secs())));
             }
         }
@@ -137,7 +136,7 @@ fn run(mut process: Process, input: Option<&str>, wait: Duration, name: &str) ->
     // A program it started may still hold the pipes open: they are not waited for longer than a moment.
     let moment = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
     let (Ok(out), Ok(err)) = (out.recv_timeout(moment), err.recv_timeout(moment)) else {
-        unifyterm_process::stop(&mut child);
+        started.stop();
         return Err(Error::Failed(format!("{name} ended, but what it started holds its output open")));
     };
     Ok(Ran { status, out, err })

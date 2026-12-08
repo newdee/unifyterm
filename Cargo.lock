@@ -8438,6 +8438,7 @@ version = "0.33.0"
 dependencies = [
  "log",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

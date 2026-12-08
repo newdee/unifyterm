@@ -159,10 +159,9 @@ pub fn login_path_of(shell: &str) -> Option<OsString> {
 /// What `command` prints when it ends well within `wait`; else it is stopped and `None`.
 fn output_within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    apart(&mut command);
-    let mut child = command.spawn().ok()?;
+    let mut started = spawn(&mut command).ok()?;
     let (send, said) = std::sync::mpsc::channel();
-    if let Some(mut out) = child.stdout.take() {
+    if let Some(mut out) = started.child.stdout.take() {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
             let _ = std::io::Read::read_to_end(&mut out, &mut bytes);
@@ -171,14 +170,14 @@ fn output_within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
     }
     let deadline = Instant::now() + wait;
     loop {
-        match child.try_wait() {
+        match started.child.try_wait() {
             Ok(Some(status)) if status.success() => {
                 return said.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
             }
             Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
             Ok(None) | Err(_) => {
-                stop(&mut child);
+                started.stop();
                 return None;
             }
         }
@@ -267,7 +266,7 @@ pub fn fill(command: &[String], value: impl Fn(&str) -> Option<String>) -> Vec<S
 /// How long a program [`hand_off`] starts may run before it is stopped.
 pub const HANDED_MOST: Duration = Duration::from_mins(1);
 
-/// Starts `command` (found by [`place`], [`apart`]), writes `input` to its standard input, and
+/// Starts `command` (found by [`place`], [`spawn`]ed), writes `input` to its standard input, and
 /// returns: a thread waits for it, says in the log under `label` (`mail.on_new`) when it fails,
 /// and stops it, with what it started, after [`HANDED_MOST`]. Its words are given to it as they are,
 /// with no shell between. Nothing to run (no words) is not a failure.
@@ -277,24 +276,23 @@ pub const HANDED_MOST: Duration = Duration::from_mins(1);
 pub fn hand_off(command: &[String], input: &[u8], label: &str) -> Result<(), String> {
     let Some((program, arguments)) = command.split_first() else { return Ok(()) };
     let Some(place) = place(program) else { return Err(format!("{label}: {program} was not found")) };
-    let mut start = place.command();
-    start.args(arguments).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    apart(&mut start);
-    let mut child = start.spawn().map_err(|error| format!("{label}: run {program}: {error}"))?;
-    if let Some(mut pipe) = child.stdin.take() {
+    let mut run = place.command();
+    run.args(arguments).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut started = spawn(&mut run).map_err(|error| format!("{label}: run {program}: {error}"))?;
+    if let Some(mut pipe) = started.child.stdin.take() {
         // A program that reads nothing closes its input: that is not a failure.
         let _ = pipe.write_all(input);
     }
     let (name, label) = (program.clone(), label.to_owned());
     std::thread::spawn(move || {
-        let started = Instant::now();
+        let begun = Instant::now();
         loop {
-            match child.try_wait() {
+            match started.child.try_wait() {
                 Ok(Some(status)) if !status.success() => return log::warn!("{label}: {name} ended with {status}"),
                 Ok(Some(_)) => return,
-                Ok(None) if started.elapsed() > HANDED_MOST => {
+                Ok(None) if begun.elapsed() > HANDED_MOST => {
                     log::warn!("{label}: {name} ran for a minute: stopped");
-                    return stop(&mut child);
+                    return started.stop();
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(200)),
                 Err(error) => return log::warn!("{label}: {name}: {error}"),
@@ -336,30 +334,85 @@ pub fn no_window(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        /// `CREATE_NO_WINDOW`.
-        const NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(NO_WINDOW);
     }
     #[cfg(not(windows))]
     let _ = command;
 }
 
-/// [`no_window`], and set up to be stopped with everything it starts ([`stop`]): on Unix it leads
-/// a process group of its own.
-pub fn apart(command: &mut Command) {
-    no_window(command);
+/// `CREATE_NO_WINDOW`.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// A program [`spawn`]ed: [`Started::stop`] stops it with every program it started.
+#[derive(Debug)]
+pub struct Started {
+    pub child: Child,
+    /// The job it is in, with what it starts; none when Windows did not make one (then
+    /// `taskkill` ends them).
+    #[cfg(windows)]
+    job: Option<job::Job>,
+}
+
+impl Started {
+    /// Stops it and every program it started, and waits for it. On Windows the job they are in
+    /// is ended, at once; elsewhere, and when there is no job, a program of the system's ends
+    /// them ([`end_tree`]). Programs it started are not stopped otherwise: one it leaves running
+    /// when it ends runs on.
+    pub fn stop(&mut self) {
+        #[cfg(windows)]
+        let ended = self.job.as_ref().is_some_and(job::Job::end);
+        #[cfg(not(windows))]
+        let ended = false;
+        if !ended {
+            end_tree(self.child.id());
+        }
+        // Whatever the above did, the program itself is stopped and waited for: no zombie is left.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts `command` with no console window, set up to be stopped with everything it starts
+/// ([`Started::stop`]): on Unix it leads a process group of its own; on Windows it is started
+/// held, put in a job, and only then let run, so that every program it starts is in the job too.
+///
+/// # Errors
+/// As [`Command::spawn`]; on Windows also when the program started held cannot be let run (it is
+/// then ended).
+pub fn spawn(command: &mut Command) -> std::io::Result<Started> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(NO_WINDOW | job::HELD);
+    }
+    let mut child = command.spawn()?;
+    #[cfg(windows)]
+    {
+        // No job (Windows did not make one, or would not put it in one): it is ended as before.
+        let job = job::Job::new().filter(|job| job.take(&child));
+        if let Err(error) = job::let_run(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(Started { child, job })
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(Started { child })
+    }
 }
 
-/// Stops a program started [`apart`] and every program it started, and waits for it.
-pub fn stop(child: &mut Child) {
-    let id = child.id().to_string();
-    // Windows: `taskkill /T` ends the tree below the program. Unix: the program leads a process
-    // group; a signal to minus its number goes to the whole group.
+/// Ends the program `id` and the programs below it with a program of the system's: `taskkill /T`
+/// on Windows; on Unix a signal to minus its number, which goes to its whole process group.
+fn end_tree(id: u32) {
+    let id = id.to_string();
     let mut killer = if cfg!(windows) {
         let mut killer = Command::new("taskkill");
         killer.args(["/PID", &id, "/T", "/F"]);
@@ -372,9 +425,73 @@ pub fn stop(child: &mut Child) {
     killer.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     no_window(&mut killer);
     let _ = killer.status();
-    // Whatever the above did, the program itself is stopped and waited for: no zombie is left.
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+/// Windows' job objects: the programs in one, and every program they start, are ended together.
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::process::ChildExt as _;
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+    use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
+
+    /// Started held: its first thread does not run until it is let run ([`let_run`]).
+    pub(crate) const HELD: u32 = CREATE_SUSPENDED;
+    /// The exit code of the programs a job's end ends, as `taskkill /F` gives them.
+    const ENDED: u32 = 1;
+    /// What `ResumeThread` answers when it fails.
+    const NOT_RESUMED: u32 = u32::MAX;
+
+    /// A job object of this program's own. Programs in it stay when it is closed: only
+    /// [`Job::end`] ends them.
+    #[derive(Debug)]
+    pub(crate) struct Job(HANDLE);
+
+    // SAFETY: a job's handle is a number Windows gave this program: any thread may use it, and it
+    // is closed once, when the job is dropped.
+    unsafe impl Send for Job {}
+
+    impl Job {
+        /// A new job; none when Windows does not make one.
+        pub(crate) fn new() -> Option<Self> {
+            // SAFETY: no security attributes and no name; the handle, when one, is closed on drop.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            (!handle.is_null()).then_some(Self(handle))
+        }
+
+        /// Puts `child` in the job; whether it is in it.
+        pub(crate) fn take(&self, child: &Child) -> bool {
+            // SAFETY: the job's handle is open, and so is the child's: `Child` keeps it while it lives.
+            unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle()) != 0 }
+        }
+
+        /// Ends every program in the job; whether it did.
+        pub(crate) fn end(&self) -> bool {
+            // SAFETY: the job's handle is open.
+            unsafe { TerminateJobObject(self.0, ENDED) != 0 }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is open and closed once, here.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// Lets `child`, started [`HELD`], run: its first thread, the one it has, is resumed.
+    ///
+    /// # Errors
+    /// When Windows does not resume it.
+    pub(crate) fn let_run(child: &Child) -> std::io::Result<()> {
+        // SAFETY: the handle of the child's first thread, which `Child` keeps open while it lives,
+        // with every right to it (as `CreateProcessW` gave it).
+        let count = unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) };
+        if count == NOT_RESUMED { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    }
 }
 
 #[cfg(test)]
@@ -568,7 +685,6 @@ mod tests {
     fn a_tree(marker: &Path) -> Command {
         let mut command = tree_command(marker);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        apart(&mut command);
         command
     }
 
@@ -588,19 +704,65 @@ mod tests {
         command.args(["-c", &format!("(sleep 2; echo x > '{}') & sleep 30", marker.display())]);
         command
     }
+    /// How long stopping a program may take: a job ended, or a signal, is a moment; `taskkill`, on a
+    /// busy machine, took seconds (CI).
+    const STOP_MOST: Duration = Duration::from_secs(1);
+
     #[test]
-    fn a_program_is_stopped_with_what_it_started() {
+    fn a_program_is_stopped_with_what_it_started_at_once() {
         let directory = tempfile::tempdir().expect("a folder");
         let (stopped, left) = (directory.path().join("stopped"), directory.path().join("left"));
-        let mut child = a_tree(&stopped).spawn().expect("started");
+        let mut started = spawn(&mut a_tree(&stopped)).expect("started");
+        // On Windows in a job: ended at once, with no program started to end it.
+        #[cfg(windows)]
+        assert!(started.job.is_some(), "in a job of its own");
         // The same, not stopped: what shows that the one stopped would have written.
-        let mut control = a_tree(&left).spawn().expect("started");
+        let mut control = spawn(&mut a_tree(&left)).expect("started");
         std::thread::sleep(Duration::from_millis(500));
-        stop(&mut child);
+        let begun = Instant::now();
+        started.stop();
+        let took = begun.elapsed();
+        eprintln!("stopped in {took:?}");
         std::thread::sleep(Duration::from_secs(4));
         let written = left.exists();
-        stop(&mut control);
+        control.stop();
         assert!(written, "the program left running wrote, as the one stopped would have");
         assert!(!stopped.exists(), "what it started was stopped with it");
+        assert!(took < STOP_MOST, "stopped in {took:?}");
+    }
+
+    /// A program that starts another, which writes `marker` after a second, and ends at once.
+    #[cfg(windows)]
+    fn leaving_one_behind(marker: &Path) -> Command {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = Command::new("cmd");
+        let inner = format!("ping -n 2 127.0.0.1 >nul & echo x > \"{}\"", marker.display());
+        // As typed: cmd reads its line itself, and Rust's quoting is not cmd's.
+        command.raw_arg(format!("/c start /b cmd /c \"{inner}\""));
+        command
+    }
+
+    #[cfg(not(windows))]
+    fn leaving_one_behind(marker: &Path) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("(sleep 1; echo x > '{}') & exit 0", marker.display())]);
+        command
+    }
+
+    #[test]
+    fn a_program_left_running_by_one_that_ended_runs_on() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let marker = directory.path().join("written");
+        let mut command = leaving_one_behind(&marker);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut started = spawn(&mut command).expect("started");
+        assert!(started.child.wait().expect("waited").success(), "it ended by itself");
+        // Not stopped, only let go of (its job closed): what it started is not ended with it.
+        drop(started);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marker.exists(), "the program it left running wrote");
     }
 }

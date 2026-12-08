@@ -400,6 +400,14 @@ mod tests {
 
     /// How many times a test asks a program that a busy machine may start too slowly.
     const TRIES: usize = 3;
+    /// A program that does not end by itself within this, and was stopped at the limit, is
+    /// answered for well within it: on a busy machine (CI) starting the program alone took up to
+    /// about a second and a half more than the limit.
+    const SLACK: Duration = Duration::from_secs(5);
+    #[cfg(windows)]
+    const HANGS: &str = "ping -n 11 127.0.0.1 >nul";
+    #[cfg(not(windows))]
+    const HANGS: &str = "sleep 10";
 
     #[test]
     fn the_command_is_run_and_its_trouble_named() {
@@ -422,29 +430,17 @@ mod tests {
         let failed =
             (0..TRIES).map(|_| ask(&failing)).find(|agents| *agents != Agents::TooSlow).unwrap_or(Agents::TooSlow);
         assert_eq!(failed, Agents::Failed("keepane: no server running".into()));
-        #[cfg(windows)]
-        let slow = shell("ping -n 4 127.0.0.1 >nul");
-        #[cfg(not(windows))]
-        let slow = shell("sleep 3");
         let started = Instant::now();
-        assert_eq!(ask(&slow), Agents::TooSlow);
-        assert!(
-            started.elapsed() < TIMEOUT + Duration::from_millis(900),
-            "stopped at the limit: {:?}",
-            started.elapsed()
-        );
+        assert_eq!(ask(&shell(HANGS)), Agents::TooSlow);
+        assert!(started.elapsed() < TIMEOUT + SLACK, "stopped at the limit: {:?}", started.elapsed());
         // It ends at once, but leaves a program behind that holds the pipe: as slow.
         #[cfg(windows)]
-        let behind = shell("start /b ping -n 4 127.0.0.1 >nul & exit 0");
+        let behind = shell(&format!("start /b {HANGS} & exit 0"));
         #[cfg(not(windows))]
-        let behind = shell("sleep 3 & exit 0");
+        let behind = shell(&format!("{HANGS} & exit 0"));
         let started = Instant::now();
         assert_eq!(ask(&behind), Agents::TooSlow);
-        assert!(
-            started.elapsed() < TIMEOUT + Duration::from_millis(900),
-            "stopped at the limit: {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < TIMEOUT + SLACK, "not waited for past the limit: {:?}", started.elapsed());
     }
 
     #[test]
@@ -475,12 +471,8 @@ mod tests {
         let ended = (0..TRIES).map(|_| focus(&quick)).find(Result::is_ok).unwrap_or_else(|| focus(&quick));
         assert_eq!(ended, Ok(()));
         // A focus command that hangs is stopped like the list's.
-        #[cfg(windows)]
-        let slow = shell("ping -n 4 127.0.0.1 >nul");
-        #[cfg(not(windows))]
-        let slow = shell("sleep 3");
         let started = Instant::now();
-        assert!(focus(&slow).is_err_and(|error| error.contains("did not end")));
-        assert!(started.elapsed() < TIMEOUT + Duration::from_millis(900), "{:?}", started.elapsed());
+        assert!(focus(&shell(HANGS)).is_err_and(|error| error.contains("did not end")));
+        assert!(started.elapsed() < TIMEOUT + SLACK, "{:?}", started.elapsed());
     }
 }

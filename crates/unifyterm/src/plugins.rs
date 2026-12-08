@@ -26,7 +26,7 @@ const LOCK_GRACE: Duration = Duration::from_secs(1);
 /// How often a window that does not hold a plugin's lock asks for it again.
 const LOCK_AGAIN: Duration = Duration::from_secs(30);
 /// How long the window waits, as it closes, for its plugins to end: each is asked to end, given
-/// the client's wait, then ended with what it started (`taskkill` or a signal, a moment more).
+/// the client's wait, then ended with what it started (its job ended, or a signal: a moment more).
 const END_MOST: Duration = Duration::from_secs(unifyterm_plugin::client::END_WAIT.as_secs() + 2);
 /// How many of a plugin's last lines the window keeps for the plugins' page.
 pub(crate) const LOG_KEPT: usize = 50;
