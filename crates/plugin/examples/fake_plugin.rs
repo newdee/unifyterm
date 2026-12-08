@@ -10,6 +10,7 @@
 //! an address that is not https, or that says "refuse", is refused ("refuse-tell" names the
 //! secret its token was given under). Agents may read Chats, the calendar and the feeds, and
 //! propose feeds (0.22): proposals are kept in its folder, as a real plugin would keep them.
+//! The hello it gets is written to `hello.json` in its folder, for a check of what the window tells.
 //! It can be told to go wrong, to see how UnifyTerm takes it:
 //!
 //!   `fake_plugin [OPTION...]`, each of these:
@@ -33,7 +34,8 @@
 //!
 //! `FAKE_PLUGIN_SLOW=MS` in its environment is `--slow MS`. `FAKE_PLUGIN_IMAGE=URL` puts the image of
 //! Alex's article at that address. `FAKE_PLUGIN_DIFF` adds a change, as a diff, to Alex's
-//! conversation (`crlf`: its lines ending in CR LF).
+//! conversation (`crlf`: its lines ending in CR LF). `FAKE_PLUGIN_ICONS=TEXT` puts TEXT before Alex's
+//! name in the list (Nerd Font icons, say, to see which font draws them).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::{Arc, Mutex};
@@ -507,6 +509,31 @@ fn thread(params: &Value) -> Value {
     json!({"id": id, "title": "Lin", "people": ["Lin"], "draft": draft, "messages": messages})
 }
 
+/// What the hello told it, as Lin's first message says it: what it is started for, the language,
+/// and what it is told of the font (0.36: yes, no, or not told).
+fn hello_said(started: &str, params: &Value) -> String {
+    let locale = params.get("locale").and_then(Value::as_str).unwrap_or("none");
+    let nerd = match params.pointer("/host/nerdFont").and_then(Value::as_bool) {
+        Some(true) => "nerd icons",
+        Some(false) => "no nerd icons",
+        None => "font not told",
+    };
+    format!("{started}, in {locale}, {nerd}")
+}
+
+/// Takes the hello: keeps its folder and what it was told, and writes the hello as it came to
+/// `hello.json` in its folder, for a check of the window to read what it was told.
+fn hello(params: &Value, data_dir: &Mutex<String>, started_for: &Mutex<String>) {
+    if let Some(dir) = params.get("dataDir").and_then(Value::as_str) {
+        dir.clone_into(&mut data_dir.lock().expect("lock poisoned"));
+        let _ = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(std::path::Path::new(dir).join("hello.json"), params.to_string()));
+    }
+    if let Some(started) = params.get("startedFor").and_then(Value::as_str) {
+        hello_said(started, params).clone_into(&mut started_for.lock().expect("lock poisoned"));
+    }
+}
+
 fn answer(
     method: &str,
     params: &Value,
@@ -518,13 +545,7 @@ fn answer(
     let (out, lines) = host;
     match method {
         "initialize" => {
-            if let Some(dir) = params.get("dataDir").and_then(Value::as_str) {
-                dir.clone_into(&mut data_dir.lock().expect("lock poisoned"));
-            }
-            if let Some(started) = params.get("startedFor").and_then(Value::as_str) {
-                let locale = params.get("locale").and_then(Value::as_str).unwrap_or("none");
-                format!("{started}, in {locale}").clone_into(&mut started_for.lock().expect("lock poisoned"));
-            }
+            hello(params, data_dir, started_for);
             Ok(manifest(asked))
         }
         // A search it does not take: its reason, as a test sees it.
@@ -538,7 +559,8 @@ fn answer(
             {"id": "c1", "title": "Lin", "subtitle": "Can the release move to Thursday?", "time": LIN_ASKED, "unread": true,
              "tags": [{"text": "release", "color": "red"}], "waiting": "you"},
             {"id": "c2", "title": "Ops", "subtitle": "The download page is back", "time": OPS_SAID, "unread": true},
-            {"id": "c3", "title": "Alex", "subtitle": "I will read it and answer", "time": ALEX_SAID}
+            {"id": "c3", "title": format!("{}Alex", std::env::var("FAKE_PLUGIN_ICONS").unwrap_or_default()),
+             "subtitle": "I will read it and answer", "time": ALEX_SAID}
         ]})),
         "thread/get" => Ok(thread(params)),
         "file/get" => {

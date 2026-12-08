@@ -247,11 +247,14 @@ fn rules_line(rules: &std::collections::BTreeMap<String, unifyterm_plugin::manif
     format!("\nrules    {}\n", each.join(", "))
 }
 
+/// What `ut plugin check` says of `host.nerdFont` (0.36): the window tells it, this does not look.
+const FONT_SAID: &str = "font     host.nerdFont: told by the window, from its font's glyphs (not by ut)\n";
+
 /// What a look says, as `ut plugin check` prints it.
 pub(crate) fn describe(name: &str, looked: &Looked) -> String {
     let m = &looked.manifest;
     let mut text = format!(
-        "plugin   {name}: {} {} \"{}\"  protocol {}  icon {}{}\nhello    {} ms\n",
+        "plugin   {name}: {} {} \"{}\"  protocol {}  icon {}{}\nhello    {} ms\n{FONT_SAID}",
         m.name,
         m.version,
         m.title,
@@ -972,10 +975,9 @@ mod tests {
         let text = keys_in_use(&config, "fake", &m);
         assert!(text.contains("chats        ctrl-alt-f     opens it (the plugin's)"), "{text}");
         assert!(text.contains("agenda       ctrl-alt-e     not given: keys.explain has it"), "{text}");
-        assert!(
-            describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 })
-                .contains("keys: ctrl-alt-f")
-        );
+        let said = describe("fake", &Looked { manifest: m, left_out: vec![], said: vec![], millis: 1 });
+        assert!(said.contains("keys: ctrl-alt-f"), "{said}");
+        assert!(said.contains("font     host.nerdFont: told by the window"), "where the font is told: {said}");
         let none = Config::parse("[plugins.fake]\ncommand = [\"x\"]").expect("settings");
         assert_eq!(keys_in_use(&none, "fake", &manifest()), "", "no keys: nothing said");
         // As `ut plugin check NAME` prints it.

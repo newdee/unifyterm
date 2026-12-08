@@ -52,7 +52,12 @@ impl InitializeParams {
         let proxy = proxy.trim();
         Self {
             protocol: crate::PROTOCOL,
-            host: HostInfo { name: "UnifyTerm".into(), version: version.into(), os: std::env::consts::OS.into() },
+            host: HostInfo {
+                name: "UnifyTerm".into(),
+                version: version.into(),
+                os: std::env::consts::OS.into(),
+                nerd_font: None,
+            },
             data_dir,
             settings,
             proxy: (!proxy.is_empty()).then(|| proxy.to_owned()),
@@ -69,6 +74,12 @@ pub struct HostInfo {
     pub version: String,
     /// `windows`, `macos` or `linux`.
     pub os: String,
+    /// Whether the font the window draws text in (`font.family`, or one of `font.fallbacks`) has
+    /// Nerd Font icons: the window looks for the glyphs, not at the font's name (0.36). Told by
+    /// the window only; a plugin started by `ut mcp` or `ut plugin check`, and older hosts, are
+    /// not told: read that as no. Another font in the settings starts the plugins again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nerd_font: Option<bool>,
 }
 
 /// `items/list`: a page of a view's list.
@@ -1104,7 +1115,7 @@ mod tests {
     fn fields_are_camel_case_and_what_is_absent_is_left_out() {
         let params = InitializeParams {
             protocol: crate::PROTOCOL,
-            host: HostInfo { name: "UnifyTerm".into(), version: "1.0.0".into(), os: "macos".into() },
+            host: HostInfo { name: "UnifyTerm".into(), version: "1.0.0".into(), os: "macos".into(), nerd_font: None },
             data_dir: PathBuf::from("/data/plugins/feishu"),
             settings: serde_json::json!({"app_id": "x"}),
             proxy: None,

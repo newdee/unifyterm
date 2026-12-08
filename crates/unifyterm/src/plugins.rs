@@ -229,11 +229,19 @@ pub(crate) struct Given {
     pub(crate) key_command: Vec<String>,
     /// The language they are told (`language.shown`, as [`unifyterm_config::Language::tag`] says it).
     pub(crate) locale: String,
+    /// Whether the settings' font draws Nerd Font icons (`host.nerdFont`, 0.36): the window looks
+    /// at the font's glyphs ([`crate::nerd_font`]).
+    pub(crate) nerd_font: bool,
 }
 
 impl Given {
-    pub(crate) fn of(config: &unifyterm_config::Config) -> Self {
-        Self { key_command: config.secrets.key_command.clone(), locale: config.language.shown.tag() }
+    /// What the settings give every plugin; `nerd_font` as the window found it in their font.
+    pub(crate) fn of(config: &unifyterm_config::Config, nerd_font: crate::NerdFont) -> Self {
+        Self {
+            key_command: config.secrets.key_command.clone(),
+            locale: config.language.shown.tag(),
+            nerd_font: nerd_font == crate::NerdFont::Drawn,
+        }
     }
 }
 
@@ -311,6 +319,11 @@ impl Plugins {
         self.settings = plugins.clone();
     }
 
+    /// What every plugin was started with.
+    pub(crate) fn given(&self) -> &Given {
+        &self.given
+    }
+
     /// The plugin `name` as its button first shows it; started, when it starts with the window.
     fn begin(&mut self, name: &str, plugin: &Plugin) -> Shown {
         let mut one = Shown::new(name, plugin);
@@ -326,13 +339,14 @@ impl Plugins {
             one.state = State::Down { why: "no data directory".into(), again_at: Instant::now() };
             return;
         };
-        let params = InitializeParams::from_host(
+        let mut params = InitializeParams::from_host(
             &self.version,
             unifyterm_plugin::folder(&data, name),
             plugin.settings_json(),
             &plugin.proxy,
             &self.given.locale,
         );
+        params.host.nerd_font = Some(self.given.nerd_font);
         // Its secrets: sealed in the data directory's, under its name in the settings.
         let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &self.given.key_command);
         let spec = Spec {
@@ -896,7 +910,7 @@ mod tests {
         let data = tempfile::tempdir().expect("a folder");
         let tiny = tiny_plugin(data.path());
         let text = format!("[plugins.a]\ncommand = [\"{tiny}\"]\nbackground = true");
-        let english = Given { key_command: vec![], locale: "en".into() };
+        let english = Given { key_command: vec![], locale: "en".into(), nerd_font: false };
         let mut plugins = Plugins::start(&settings(&text), &english, Some(data.path()), "test");
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until && plugins.one("a").is_some_and(|one| one.state != State::Up) {
@@ -908,11 +922,14 @@ mod tests {
         plugins.update(&settings(&text), &english);
         assert!(stop_of(&plugins, "a").is_some_and(|now| Arc::ptr_eq(&now, &first)), "the same: runs on");
         assert!(!first.stopped());
-        plugins.update(&settings(&text), &Given { locale: "zh-CN".into(), ..english });
+        plugins.update(&settings(&text), &Given { locale: "zh-CN".into(), ..english.clone() });
         assert!(first.stopped(), "another language: the run is ended");
         assert!(stop_of(&plugins, "a").is_some_and(|now| !Arc::ptr_eq(&now, &first)), "and started again");
         assert_eq!(plugins.one("a").map(|one| one.state.clone()), Some(State::Starting));
         assert_eq!(plugins.given.locale, "zh-CN");
+        let first = stop_of(&plugins, "a").expect("a runs");
+        plugins.update(&settings(&text), &Given { locale: "zh-CN".into(), nerd_font: true, ..english.clone() });
+        assert!(first.stopped(), "a font with Nerd Font icons now: the run is ended, to be told so");
         plugins.stop();
     }
 

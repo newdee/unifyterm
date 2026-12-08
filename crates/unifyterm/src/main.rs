@@ -675,7 +675,7 @@ impl Workspace {
         let mail_view = cx.new(|cx| mailbox::MailView::new(Arc::clone(&settings), settings_path.clone(), cx));
         let mail_events = cx.subscribe_in(&mail_view, window, Self::mail_event);
         let mail_sync = mailbox::start_syncs(&settings.config);
-        let plugins = start_plugins(&settings.config);
+        let plugins = start_plugins(&settings.config, cx.text_system());
         let side = cx.new(|cx| plugin_side::PluginSide::new(Arc::clone(&settings), cx));
         let side_events = cx.subscribe_in(&side, window, Self::side_event);
         let panel = cx.new(|cx| plugin_panel::PluginPanel::new(Arc::clone(&settings), cx));
@@ -1264,9 +1264,9 @@ impl Workspace {
             config.keys != self.settings.config.keys || plugin_keys(&config) != plugin_keys(&self.settings.config);
         // Another plugin, or other settings of one: that one starts (again); the others run on.
         // What all are started with changed (the key command, the language): all start again.
-        let given = plugins::Given::of(&config);
-        let other_language = given.locale != plugins::Given::of(&self.settings.config).locale;
-        if config.plugins != self.settings.config.plugins || given != plugins::Given::of(&self.settings.config) {
+        let given = plugins::Given::of(&config, nerd_font(cx.text_system(), &config.font));
+        let other_language = given.locale != self.plugins.given().locale;
+        if config.plugins != self.settings.config.plugins || given != *self.plugins.given() {
             self.plugins.update(&config.plugins, &given);
         }
         // The setting changed: it is what holds again, not what the key asked before.
@@ -2362,10 +2362,45 @@ pub(crate) fn window_bindings(config: &Config, shared: &[unifyterm_config::ViewK
     bindings
 }
 
-/// The plugins of `config`, the ones that start with the window started.
-fn start_plugins(config: &Config) -> plugins::Plugins {
+/// The plugins of `config`, the ones that start with the window started; `text` finds whether
+/// the settings' font draws Nerd Font icons.
+fn start_plugins(config: &Config, text: &gpui::TextSystem) -> plugins::Plugins {
     let data = unifyterm_history::data_directory().inspect_err(|error| log::warn!("plugins: {error:#}")).ok();
-    plugins::Plugins::start(&config.plugins, &plugins::Given::of(config), data.as_deref(), env!("CARGO_PKG_VERSION"))
+    let given = plugins::Given::of(config, nerd_font(text, &config.font));
+    plugins::Plugins::start(&config.plugins, &given, data.as_deref(), env!("CARGO_PKG_VERSION"))
+}
+
+/// Whether a font draws Nerd Font icons, as the window finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NerdFont {
+    Drawn,
+    NotDrawn,
+}
+
+/// Two of the Nerd Font icons (a folder, a file): a font that has both draws them.
+const NERD_ICONS: [char; 2] = ['\u{f07b}', '\u{f15b}'];
+/// A character no font has (the last of a private plane): what a font draws for a glyph it lacks.
+const NO_GLYPH: char = '\u{10fffd}';
+
+/// Whether `font.family`, or one of `font.fallbacks`, has the Nerd Font icons' glyphs: the glyphs
+/// are looked for, not the font's name ("Maple Mono NF CN" has them, "Maple Mono CN" has not; a
+/// plain font with "Symbols Nerd Font Mono" among its fallbacks draws them too). A family the
+/// system does not have is passed over (names as the system matches them, case aside): GPUI would
+/// draw another font in its place.
+pub(crate) fn nerd_font(text: &gpui::TextSystem, font: &unifyterm_config::FontConfig) -> NerdFont {
+    let installed = text.all_font_names();
+    let families = std::iter::once(&font.family).chain(&font.fallbacks);
+    let drawn =
+        families.filter(|family| installed.iter().any(|name| name.eq_ignore_ascii_case(family))).any(|family| {
+            let id = text.resolve_font(&gpui::font(SharedString::from(family.clone())));
+            // A glyph the font lacks is an error on macOS and Linux; on Windows GPUI gives the font's
+            // ".notdef" box for it (glyph 0) as if found, so the icon must not be drawn as that box is.
+            let lacking = text.typographic_bounds(id, px(16.), NO_GLYPH).ok();
+            NERD_ICONS
+                .iter()
+                .all(|icon| text.typographic_bounds(id, px(16.), *icon).is_ok_and(|drawn| Some(drawn) != lacking))
+        });
+    if drawn { NerdFont::Drawn } else { NerdFont::NotDrawn }
 }
 
 /// Lets a release build print to the console it was started from. It is a

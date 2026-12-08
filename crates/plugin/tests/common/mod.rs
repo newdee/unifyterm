@@ -28,7 +28,12 @@ pub(crate) fn example(name: &str, args: &[&str]) -> Vec<String> {
 pub(crate) fn hello(data_dir: PathBuf) -> InitializeParams {
     InitializeParams {
         protocol: unifyterm_plugin::PROTOCOL,
-        host: HostInfo { name: "UnifyTerm".into(), version: "test".into(), os: std::env::consts::OS.into() },
+        host: HostInfo {
+            name: "UnifyTerm".into(),
+            version: "test".into(),
+            os: std::env::consts::OS.into(),
+            nerd_font: None,
+        },
         data_dir,
         settings: serde_json::json!({}),
         proxy: None,
