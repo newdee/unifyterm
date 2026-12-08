@@ -6,9 +6,10 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::time::Instant;
 
-use gpui::{Hsla, ScrollHandle, SharedString, div, prelude::*, px, relative};
+use gpui::{Hsla, SharedString, div, prelude::*, px, relative};
 use unifyterm_plugin::manifest::Rule;
 use unifyterm_plugin::types::{MOMENT_LAST, SEGMENTS_MOST, SPAN_ROWS_MOST, SpanRow, SpansList};
 
@@ -19,9 +20,10 @@ use crate::theme::Theme;
 
 /// How many steps the time axis is crossed in by the cursor of time.
 pub(crate) const TIME_STEPS: i64 = 60;
-/// The width of the rows' labels, and the height of a row.
+/// The width of the rows' labels, and the height of a row: every row is this high, so the list
+/// draws only the rows in sight.
 const LABEL_WIDTH: f32 = 230.;
-const ROW_HEIGHT: f32 = 24.;
+pub(crate) const ROW_HEIGHT: f32 = 24.;
 
 /// What a key on the timeline asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +394,42 @@ pub(crate) struct Look<'a> {
     pub(crate) font: &'a str,
 }
 
+/// What a timeline is drawn with in one frame, owned: the list that draws only the rows in sight
+/// asks for them after the window has drawn the rest.
+pub(crate) struct Frame {
+    pub(crate) shown: Vec<usize>,
+    pub(crate) outline: Vec<Outline>,
+    pub(crate) drawn: Vec<Vec<Drawn>>,
+    pub(crate) span: (i64, i64),
+    pub(crate) now: i64,
+    pub(crate) focused: bool,
+}
+
+impl Frame {
+    /// How the timeline is drawn in this frame.
+    pub(crate) fn look<'a>(
+        &'a self,
+        timeline: &'a Timeline,
+        states: Option<&'a Rule>,
+        (title, note): (&'a str, Option<(String, Hsla)>),
+        font: &'a str,
+    ) -> Look<'a> {
+        Look {
+            timeline,
+            shown: &self.shown,
+            outline: &self.outline,
+            drawn: &self.drawn,
+            span: self.span,
+            states,
+            now: self.now,
+            title,
+            note,
+            focused: self.focused,
+            font,
+        }
+    }
+}
+
 /// Whether a row's segments are its own, or the rows under it summed up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Whose {
@@ -485,10 +523,24 @@ fn axis(theme: &Theme, look: &Look<'_>) -> gpui::Div {
         .child(div().flex_1().relative().mr(px(16.)).children(ticks))
 }
 
-/// The row `row_at` drawn at `place` among those shown: its label set in by depth, its segments.
-fn row_line(theme: &Theme, look: &Look<'_>, place: usize, row_at: usize) -> gpui::Stateful<gpui::Div> {
+/// The rows at `places` among those shown, for the list that draws the rows in sight.
+pub(crate) fn lines(theme: &Theme, look: &Look<'_>, places: Range<usize>) -> Vec<gpui::AnyElement> {
+    let at = look.timeline.at(look.shown);
+    places
+        .map(|place| match look.shown.get(place) {
+            Some(row_at) => row_line(theme, look, (place, at), *row_at),
+            None => div().w_full().h(px(ROW_HEIGHT)).into_any_element(),
+        })
+        .collect()
+}
+
+/// The row `row_at` drawn at `place` among those shown (the cursor at `at`): its label set in by
+/// depth, its segments.
+fn row_line(theme: &Theme, look: &Look<'_>, (place, at): (usize, usize), row_at: usize) -> gpui::AnyElement {
     let colors = Colors::of(theme);
-    let row = &look.timeline.rows[row_at];
+    let (Some(row), Some(segments)) = (look.timeline.rows.get(row_at), look.drawn.get(row_at)) else {
+        return div().w_full().h(px(ROW_HEIGHT)).into_any_element();
+    };
     let outline = look.outline.get(place).copied().unwrap_or(Outline { depth: 0, fold: Fold::Leaf });
     let depth = u16::try_from(outline.depth).map_or(f32::MAX, f32::from);
     let (marker, folded) = match outline.fold {
@@ -515,17 +567,18 @@ fn row_line(theme: &Theme, look: &Look<'_>, place: usize, row_at: usize) -> gpui
         .children(folded.map(|under| {
             div().flex_none().ml_1().text_size(px(11.5)).text_color(colors.muted).child(format!("+{under}"))
         }));
-    let at = look.timeline.at(look.shown);
     div()
         .id(("timeline-row", place))
         .flex()
+        .w_full()
         .h(px(ROW_HEIGHT))
         .text_size(px(12.5))
         .pr(px(16.))
         .when(place == at, |line| line.bg(colors.well))
         .when(place == at && look.focused, |line| line.border_l_2().border_color(colors.accent))
         .child(label)
-        .child(bars(theme, look, &look.drawn[row_at], whose))
+        .child(bars(theme, look, segments, whose))
+        .into_any_element()
 }
 
 /// The states the rows have, in the order of the rule (those it does not name after), each with
@@ -565,8 +618,9 @@ fn legend(theme: &Theme, look: &Look<'_>) -> gpui::Div {
         }))
 }
 
-/// The timeline: its head, the time axis, the rows, what the cursor reads, and what the colors are.
-pub(crate) fn timeline(theme: &Theme, look: &Look<'_>, scroll: &ScrollHandle) -> gpui::Div {
+/// The timeline: its head, the time axis, the rows (`rows`, the list that draws those in sight
+/// with [`lines`]), what the cursor reads, and what the colors are.
+pub(crate) fn timeline(theme: &Theme, look: &Look<'_>, rows: gpui::UniformList) -> gpui::Div {
     let colors = Colors::of(theme);
     let head = div()
         .flex()
@@ -592,11 +646,20 @@ pub(crate) fn timeline(theme: &Theme, look: &Look<'_>, scroll: &ScrollHandle) ->
         .children(look.note.clone().map(|(text, color)| {
             div().ml_auto().min_w_0().truncate().text_size(px(12.)).text_color(color).child(SharedString::from(text))
         }));
-    let rows = look.shown.iter().enumerate().map(|(place, row_at)| row_line(theme, look, place, *row_at));
-    let empty = look.shown.is_empty().then(|| {
+    let body = if look.shown.is_empty() {
         let words = if look.timeline.rows.is_empty() { "No rows." } else { "No row has these words." };
-        div().px_3().py_4().text_size(px(12.5)).text_color(colors.muted).child(words)
-    });
+        div()
+            .flex_1()
+            .min_h_0()
+            .px_3()
+            .py_4()
+            .text_size(px(12.5))
+            .text_color(colors.muted)
+            .child(words)
+            .into_any_element()
+    } else {
+        rows.flex_1().min_h_0().into_any_element()
+    };
     let readout = div()
         .flex_none()
         .px_3()
@@ -616,16 +679,7 @@ pub(crate) fn timeline(theme: &Theme, look: &Look<'_>, scroll: &ScrollHandle) ->
         .flex_col()
         .child(head)
         .child(axis(theme, look))
-        .child(
-            div()
-                .id("timeline-rows")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .children(rows)
-                .children(empty),
-        )
+        .child(body)
         .child(readout)
         .child(legend(theme, look))
 }

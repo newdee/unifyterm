@@ -30,7 +30,8 @@ use std::time::Duration;
 
 use gpui::{
     ClipboardItem, Context, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, ListAlignment, ListScrollEvent,
-    ListState, MouseButton, ScrollHandle, SharedString, Window, div, prelude::*, px,
+    ListState, MouseButton, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, WeakEntity, Window,
+    div, prelude::*, px, uniform_list,
 };
 use unifyterm_plugin::manifest::Input;
 use unifyterm_plugin::manifest::{Action, Manifest, Scope, View, ViewKind};
@@ -47,11 +48,20 @@ use crate::plugins::{Shown, State};
 use crate::terminal::{Backdrop, Settings};
 use crate::{seen_through, solid};
 
-/// The longest the view waits for an answer before it says there is none: longer than the plugin
-/// is given, so that what the plugin's thread says of it (stuck, maybe done) is what is shown.
 /// No rules: a plugin's views before it says hello, or a plugin with none (0.26).
 static NO_RULES: std::collections::BTreeMap<String, unifyterm_plugin::manifest::Rule> =
     std::collections::BTreeMap::new();
+
+/// Scrolls a list of lines `height` high the least that brings line `at` into sight: up to it
+/// when it is above what shows, down to it when below, not at all when it shows.
+fn reveal(scroll: &UniformListScrollHandle, at: usize, height: f32) {
+    let top = -scroll.0.borrow().base_handle.offset().y;
+    let strategy = if px(height) * at < top { ScrollStrategy::Top } else { ScrollStrategy::Bottom };
+    scroll.scroll_to_item(at, strategy);
+}
+
+/// The longest the view waits for an answer before it says there is none: longer than the plugin
+/// is given, so that what the plugin's thread says of it (stuck, maybe done) is what is shown.
 const ANSWER_MOST: Duration = Duration::from_secs(30);
 const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runtime::ACTION_WAIT.as_secs() + 15);
 
@@ -260,7 +270,8 @@ pub(crate) struct PluginView {
     /// The agents' proposals it last listed, waiting for the person.
     proposals: Vec<unifyterm_plugin::types::Proposal>,
     entries_asked: u64,
-    table_scroll: ScrollHandle,
+    /// Where a table's or a timeline's rows are scrolled to: one of them shows at a time.
+    rows_scroll: UniformListScrollHandle,
     /// The log, when the view shown is one; the numbers of the lines its list shows (fixed while
     /// it is stopped), and the list, which keeps to the newest line while it follows.
     log: log::Log,
@@ -332,7 +343,7 @@ impl PluginView {
             sources: Vec::new(),
             proposals: Vec::new(),
             entries_asked: 0,
-            table_scroll: ScrollHandle::new(),
+            rows_scroll: UniformListScrollHandle::new(),
             log: log::Log::default(),
             log_rows: Vec::new(),
             log_list: Self::log_list(cx),
@@ -939,6 +950,9 @@ impl PluginView {
         let now = unifyterm_history::now_ms();
         let span = timeline::span_of(&self.timeline.drawn(self.timeline_states(), now), now);
         self.timeline.take(asked, &shown, span);
+        // The cursor kept in sight: a fold may have changed which rows show.
+        let at = self.timeline.at(&self.timeline_shown());
+        reveal(&self.rows_scroll, at, timeline::ROW_HEIGHT);
         true
     }
 
@@ -1063,7 +1077,7 @@ impl PluginView {
                 let shown = this.table_shown();
                 let at = this.table.cursor_place(&shown).unwrap_or(before);
                 this.table.put(&shown, at);
-                this.table_scroll.scroll_to_item(at);
+                reveal(&this.rows_scroll, at, table::ROW_HEIGHT);
                 this.read_details(cx);
                 if this.chart_below() == Some(unifyterm_plugin::manifest::Follows::Row) {
                     this.read_chart_below(cx);
@@ -1091,7 +1105,7 @@ impl PluginView {
                 let shown = this.table_shown();
                 let at = this.table.cursor_place(&shown).unwrap_or(before);
                 this.table.put(&shown, at);
-                this.table_scroll.scroll_to_item(at);
+                reveal(&this.rows_scroll, at, table::ROW_HEIGHT);
             }
         });
     }
@@ -1162,7 +1176,7 @@ impl PluginView {
             Some(sources::Asked::Move(step)) => {
                 self.table.step(step, &shown);
                 let at = self.table.at(&shown);
-                self.table_scroll.scroll_to_item(at);
+                reveal(&self.rows_scroll, at, table::ROW_HEIGHT);
             }
             Some(sources::Asked::Add) => {
                 let (fields, _) = self.source_fields();
@@ -1559,7 +1573,7 @@ impl PluginView {
         let shown = self.table_shown();
         let at = self.table.at(&shown);
         self.table.put(&shown, at);
-        self.table_scroll.scroll_to_item(at);
+        reveal(&self.rows_scroll, at, table::ROW_HEIGHT);
         if self.table.current(&shown).map(|row| row.id.clone()) != was {
             self.read_details(cx);
             self.read_chart_below(cx);
@@ -2986,39 +3000,15 @@ impl PluginView {
             .child(self.side(cx))
     }
 
-    /// A table's body: the side, the table, and the details of the row at the cursor when the view
-    /// has them and they show.
-    fn table_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
-        let theme = &self.settings.theme;
-        let colors = self.colors();
-        let Some(view) = self.current_view().cloned() else { return div().flex_1() };
-        let shown = self.table_shown();
-        let with_details = view.details && self.table.open == table::Open::Shown;
-        // The column at the left only with a chart under the table: its series are listed there.
-        let side = if self.chart_below().is_some() { self.widths.side() } else { 0. };
-        let left = side + if with_details { table::DETAILS_WIDTH } else { 0. };
-        let query = self.query();
-        // A sources view's columns are made of its fields.
-        let columns = self.table_columns();
-        let note = self
-            .note
-            .as_ref()
-            .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
-        let outline = self.table.as_tree(self.table_rows()).then(|| self.table.outline(&shown, &query));
-        let look = table::Look {
-            outline: outline.as_deref(),
-            columns: &columns,
-            shown: &shown,
-            query: &query,
-            now_ms: unifyterm_history::now_ms(),
-            width: (self.widths.window - left).max(0.),
-            focused: self.nav.zone == Zone::List,
-            marked: &self.table.marked,
-            note,
-            rules: self.manifest.as_ref().map_or(&NO_RULES, |manifest| &manifest.rules),
-        };
-        let entity = cx.entity().downgrade();
-        let click = move |place: usize| -> agenda::Click {
+    /// The manifest's rules (none before the plugin says hello).
+    fn rules(&self) -> &std::collections::BTreeMap<String, unifyterm_plugin::manifest::Rule> {
+        self.manifest.as_ref().map_or(&NO_RULES, |manifest| &manifest.rules)
+    }
+
+    /// What a click on the table's row at `place` does: the keys come to the rows, the cursor to
+    /// that row, and what follows the row is read.
+    fn row_click(entity: WeakEntity<Self>) -> impl Fn(usize) -> agenda::Click + 'static {
+        move |place| {
             let entity = entity.clone();
             Box::new(move |_, window, cx| {
                 let _ = entity.update(cx, |this, cx| {
@@ -3032,11 +3022,55 @@ impl PluginView {
                     cx.notify();
                 });
             })
-        };
-        let main = table::table(theme, &self.table, &view.title, &look, &click, &self.table_scroll);
+        }
+    }
+
+    /// A table's body: the side, the table, and the details of the row at the cursor when the view
+    /// has them and they show.
+    fn table_body(&self, cx: &mut Context<'_, Self>) -> gpui::Div {
+        let theme = &self.settings.theme;
+        let colors = self.colors();
+        let Some(view) = self.current_view().cloned() else { return div().flex_1() };
+        let shown = self.table_shown();
+        let with_details = view.details && self.table.open == table::Open::Shown;
+        // The column at the left only with a chart under the table: its series are listed there.
+        let side = if self.chart_below().is_some() { self.widths.side() } else { 0. };
+        let room = (self.widths.window - side).max(0.);
+        let details_width = if with_details { table::details_width(room) } else { 0. };
+        let query = self.query();
+        let note = self
+            .note
+            .as_ref()
+            .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
+        let outline = self.table.as_tree(self.table_rows()).then(|| self.table.outline(&shown, &query));
         let current = self.table.current(&shown).map(|row| row.id.clone());
+        let frame = Rc::new(table::Frame {
+            // A sources view's columns are made of its fields.
+            columns: self.table_columns(),
+            shown,
+            query,
+            outline,
+            now_ms: unifyterm_history::now_ms(),
+            width: room - details_width,
+            focused: self.nav.zone == Zone::List,
+        });
+        let look = frame.look(&self.table.marked, self.rules(), note);
+        let entity = cx.entity().downgrade();
+        let rows = {
+            let frame = Rc::clone(&frame);
+            let click = Self::row_click(entity.clone());
+            uniform_list("table-rows", table::line_count(&self.table, &look), move |places, _, cx| {
+                let Some(view) = entity.upgrade() else { return Vec::new() };
+                let this = view.read(cx);
+                let look = frame.look(&this.table.marked, this.rules(), None);
+                table::lines(&this.settings.theme, &this.table, &look, places, &click)
+            })
+            .track_scroll(self.rows_scroll.clone())
+        };
+        let main = table::table(theme, &self.table, &view.title, &look, rows);
         let font = self.settings.config.font.family.clone();
-        let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font));
+        let details =
+            with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font, details_width));
         let rows = div().flex_1().min_w_0().min_h_0().flex().child(main).children(details);
         let Some(spec) = self.chart_spec().cloned().filter(|_| self.chart_below().is_some()) else {
             return self.under_strip(rows, cx);
@@ -3130,28 +3164,29 @@ impl PluginView {
         let shown = self.timeline_shown();
         let outline = self.timeline.outline(&shown, &query);
         let now = unifyterm_history::now_ms();
-        let states = self.timeline_states();
-        let drawn = self.timeline.drawn(states, now);
+        let drawn = self.timeline.drawn(self.timeline_states(), now);
         let span = timeline::span_of(&drawn, now);
         let title = self.current_view().map(|view| view.title.clone()).unwrap_or_default();
         let note = self
             .note
             .as_ref()
             .map(|(text, tone)| (text.clone(), if *tone == Tone::Wrong { colors.wrong } else { colors.muted }));
-        let look = timeline::Look {
-            timeline: &self.timeline,
-            shown: &shown,
-            outline: &outline,
-            drawn: &drawn,
-            span,
-            states,
-            now,
-            title: &title,
-            note,
-            focused: self.nav.zone == Zone::List,
-            font: &self.settings.config.font.family,
+        let frame = Rc::new(timeline::Frame { shown, outline, drawn, span, now, focused: self.nav.zone == Zone::List });
+        let font = &self.settings.config.font.family;
+        let look = frame.look(&self.timeline, self.timeline_states(), (&title, note), font);
+        let rows = {
+            let frame = Rc::clone(&frame);
+            let entity = cx.entity().downgrade();
+            uniform_list("timeline-rows", frame.shown.len(), move |places, _, cx| {
+                let Some(view) = entity.upgrade() else { return Vec::new() };
+                let this = view.read(cx);
+                let font = &this.settings.config.font.family;
+                let look = frame.look(&this.timeline, this.timeline_states(), ("", None), font);
+                timeline::lines(&this.settings.theme, &look, places)
+            })
+            .track_scroll(self.rows_scroll.clone())
         };
-        let main = timeline::timeline(theme, &look, &self.table_scroll);
+        let main = timeline::timeline(theme, &look, rows);
         self.under_strip(main, cx)
     }
 
@@ -3593,7 +3628,7 @@ impl PluginView {
             } else {
                 "Choose one on the left.".to_owned()
             };
-            return div().flex_1().flex().items_center().justify_center().text_color(colors.muted).child(text);
+            return look::centered(&colors, text);
         };
         let head = div()
             .flex_none()
@@ -4254,7 +4289,7 @@ impl Render for PluginView {
                 theme,
                 self.stats_shown(),
                 unifyterm_history::now_ms(),
-                self.manifest.as_ref().map_or(&NO_RULES, |manifest| &manifest.rules),
+                self.rules(),
                 &self.stats.trends,
             ))
             .child(body)
@@ -4273,6 +4308,23 @@ fn listed_at(views: &[View], shown: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_out_of_sight_is_scrolled_to_the_least_up_or_down_and_one_in_sight_not_at_all() {
+        let strategy_after = |top_line: f32, at: usize| {
+            let scroll = UniformListScrollHandle::new();
+            scroll.0.borrow().base_handle.set_offset(gpui::point(px(0.), px(-32. * top_line)));
+            reveal(&scroll, at, 32.);
+            let asked = scroll.0.borrow().deferred_scroll_to_item.expect("a scroll asked for");
+            (asked.item_index, asked.strategy, asked.scroll_strict)
+        };
+        // The list shows from line 10: a line above goes to the top, one below to the bottom.
+        assert_eq!(strategy_after(10., 3), (3, ScrollStrategy::Top, false));
+        assert_eq!(strategy_after(10., 40), (40, ScrollStrategy::Bottom, false));
+        // At the top, or in sight: not strict, so GPUI scrolls only when it does not show.
+        assert_eq!(strategy_after(10., 10), (10, ScrollStrategy::Bottom, false));
+        assert_eq!(strategy_after(0., 0), (0, ScrollStrategy::Bottom, false));
+    }
 
     #[test]
     fn a_read_takes_only_its_own_kind_of_answer_and_says_why_not() {

@@ -7,7 +7,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use gpui::{FontWeight, Hsla, ScrollHandle, SharedString, div, prelude::*, px};
+use std::ops::Range;
+
+use gpui::{FontWeight, Hsla, SharedString, div, prelude::*, px};
 use serde_json::Value;
 use unifyterm_plugin::manifest::{Column, ColumnKind, Rule};
 use unifyterm_plugin::types::{Color, RowDetails, RowTone, RowsList, TREND_MOST, Tag};
@@ -17,8 +19,13 @@ use crate::inbox::keys::Key;
 use crate::inbox::look::Colors;
 use crate::theme::Theme;
 
-/// The width the details take beside the table.
+/// The widest the details are beside the table.
 pub(crate) const DETAILS_WIDTH: f32 = 300.;
+/// The most of the room the details take: in a narrow window the table keeps the other half.
+const DETAILS_SHARE: f32 = 0.5;
+/// A row's height: a line of 13 px words, the cells' padding and the rule under it. Every row is
+/// this high, so the list draws only the rows in sight.
+pub(crate) const ROW_HEIGHT: f32 = 32.;
 /// The width a character takes in the table, about.
 const CHAR_WIDTH: f32 = 7.5;
 /// What a cell takes beside its words: its padding.
@@ -776,6 +783,12 @@ pub(crate) fn fitting(columns: &[Column], width: f32) -> (Vec<usize>, usize) {
     (kept, hidden)
 }
 
+/// The width the details take beside a table that has `room` pixels with them: at most
+/// [`DETAILS_WIDTH`], at most half the room.
+pub(crate) fn details_width(room: f32) -> f32 {
+    DETAILS_WIDTH.min(room * DETAILS_SHARE).max(0.)
+}
+
 /// A row of a table in the side column: its first cell, its first tag, how it is marked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SideRow {
@@ -827,6 +840,41 @@ pub(crate) struct Look<'a> {
     pub(crate) outline: Option<&'a [Outline]>,
     /// The manifest's rules, which columns name (0.26).
     pub(crate) rules: &'a BTreeMap<String, Rule>,
+}
+
+/// What a table is drawn with in one frame, owned: the list that draws only the rows in sight
+/// asks for them after the window has drawn the rest.
+pub(crate) struct Frame {
+    pub(crate) columns: Vec<Column>,
+    pub(crate) shown: Vec<usize>,
+    pub(crate) query: String,
+    pub(crate) outline: Option<Vec<Outline>>,
+    pub(crate) now_ms: i64,
+    pub(crate) width: f32,
+    pub(crate) focused: bool,
+}
+
+impl Frame {
+    /// How the table is drawn in this frame.
+    pub(crate) fn look<'a>(
+        &'a self,
+        marked: &'a BTreeSet<String>,
+        rules: &'a BTreeMap<String, Rule>,
+        note: Option<(String, Hsla)>,
+    ) -> Look<'a> {
+        Look {
+            columns: &self.columns,
+            shown: &self.shown,
+            query: &self.query,
+            now_ms: self.now_ms,
+            width: self.width,
+            focused: self.focused,
+            marked,
+            note,
+            outline: self.outline.as_deref(),
+            rules,
+        }
+    }
 }
 
 impl Look<'_> {
@@ -983,20 +1031,78 @@ fn cell(
     }
 }
 
-/// The table: its head (the view's title, how many rows, the sort, what is hidden), the columns'
-/// titles, then the rows.
-pub(crate) fn table(
+/// How many lines the table's list has: the rows shown, then a line when more rows can be read.
+pub(crate) fn line_count(table: &Table, look: &Look<'_>) -> usize {
+    look.shown.len() + usize::from(table.next.is_some())
+}
+
+/// The lines at `places` of the table's list ([`line_count`]): the rows there, and after the
+/// rows the line that says more can be read.
+pub(crate) fn lines(
     theme: &Theme,
     table: &Table,
-    title: &str,
     look: &Look<'_>,
+    places: Range<usize>,
     click: &dyn Fn(usize) -> Click,
-    scroll: &ScrollHandle,
-) -> gpui::Div {
-    let colors = Colors::of(theme);
+) -> Vec<gpui::AnyElement> {
     let (kept, _) = fitting(look.columns, look.width);
     let grows = growing(look.columns);
     let at = table.at(look.shown);
+    places
+        .map(|place| match look.shown.get(place) {
+            Some(row_at) => match table.rows.get(*row_at) {
+                Some(row) => row_line(theme, look, row, (place, at), (&kept, grows), click).into_any_element(),
+                None => div().w_full().h(px(ROW_HEIGHT)).into_any_element(),
+            },
+            None => more_line(theme).into_any_element(),
+        })
+        .collect()
+}
+
+/// The row `row` at `place` among those shown (the cursor at `at`), its `kept` columns drawn.
+fn row_line(
+    theme: &Theme,
+    look: &Look<'_>,
+    row: &unifyterm_plugin::types::Row,
+    (place, at): (usize, usize),
+    (kept, grows): (&[usize], usize),
+    click: &dyn Fn(usize) -> Click,
+) -> gpui::Stateful<gpui::Div> {
+    let colors = Colors::of(theme);
+    let outline = look.outline.and_then(|outline| outline.get(place)).copied();
+    div()
+        .id(("table-row", place))
+        .flex()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .border_b_1()
+        .border_color(colors.rule.opacity(0.5))
+        .when(place == at, |line| line.bg(colors.well))
+        .when(place == at && look.focused, |line| line.border_l_2().border_color(colors.accent))
+        .when(row.tone == Some(RowTone::Faint), |line| line.opacity(0.5))
+        .on_click(click(place))
+        .children(kept.iter().map(|column| cell(theme, look, row, (*column, grows), outline)))
+}
+
+/// The line after the rows when the plugin has more.
+fn more_line(theme: &Theme) -> gpui::Div {
+    div()
+        .w_full()
+        .h(px(ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .px_3()
+        .text_size(px(12.))
+        .text_color(Colors::of(theme).muted)
+        .child("More rows: the last row asks for them.")
+}
+
+/// The table: its head (the view's title, how many rows, the sort, what is hidden), the columns'
+/// titles, then the rows: `rows`, the list that draws those in sight with [`lines`].
+pub(crate) fn table(theme: &Theme, table: &Table, title: &str, look: &Look<'_>, rows: gpui::UniformList) -> gpui::Div {
+    let colors = Colors::of(theme);
+    let (kept, _) = fitting(look.columns, look.width);
+    let grows = growing(look.columns);
     let head = div()
         .flex()
         .flex_none()
@@ -1032,50 +1138,36 @@ pub(crate) fn table(
             .child(SharedString::from(format!("{}{arrow}", look.columns[*column].title)))
     });
     let title_row = div().flex().flex_none().border_b_1().border_color(colors.rule).children(titles);
-    let rows = look.shown.iter().enumerate().map(|(place, row_at)| {
-        let row = &table.rows[*row_at];
-        div()
-            .id(("table-row", place))
-            .flex()
-            .border_b_1()
-            .border_color(colors.rule.opacity(0.5))
-            .when(place == at, |line| line.bg(colors.well))
-            .when(place == at && look.focused, |line| line.border_l_2().border_color(colors.accent))
-            .when(row.tone == Some(RowTone::Faint), |line| line.opacity(0.5))
-            .on_click(click(place))
-            .children(kept.iter().map(|column| {
-                let outline = look.outline.and_then(|outline| outline.get(place)).copied();
-                cell(theme, look, row, (*column, grows), outline)
-            }))
-    });
-    let empty = look.shown.is_empty().then(|| {
+    let edge = if look.focused { colors.accent.opacity(0.5) } else { gpui::transparent_black() };
+    let body = if look.shown.is_empty() {
         let words = if table.rows.is_empty() {
             "No rows.".to_owned()
         } else {
             format!("No row has “{}”.", look.query.trim())
         };
-        div().px_3().py_4().text_size(px(12.5)).text_color(colors.muted).child(SharedString::from(words))
-    });
-    let more = table.next.is_some().then(|| {
-        div().px_3().py_2().text_size(px(12.)).text_color(colors.muted).child("More rows: the last row asks for them.")
-    });
-    div().flex_1().min_w_0().min_h_0().flex().flex_col().child(head).child(title_row).child(
         div()
-            .id("table-rows")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(scroll)
             .border_1()
-            .border_color(if look.focused { colors.accent.opacity(0.5) } else { gpui::transparent_black() })
-            .children(rows)
-            .children(empty)
-            .children(more),
-    )
+            .border_color(edge)
+            .child(div().px_3().py_4().text_size(px(12.5)).text_color(colors.muted).child(SharedString::from(words)))
+            .children(table.next.is_some().then(|| more_line(theme)))
+            .into_any_element()
+    } else {
+        rows.flex_1().min_h_0().border_1().border_color(edge).into_any_element()
+    };
+    // A row wider than the table is cut at its edge, not drawn under the details.
+    div().flex_1().min_w_0().min_h_0().overflow_hidden().flex().flex_col().child(head).child(title_row).child(body)
 }
 
-/// The details of the row at the cursor, beside the table: its fields, its text.
-pub(crate) fn details(theme: &Theme, table: &Table, current: Option<&str>, font: &str) -> gpui::Stateful<gpui::Div> {
+/// The details of the row at the cursor, beside the table, `width` wide: its fields, its text.
+pub(crate) fn details(
+    theme: &Theme,
+    table: &Table,
+    current: Option<&str>,
+    font: &str,
+    width: f32,
+) -> gpui::Stateful<gpui::Div> {
     let colors = Colors::of(theme);
     let shown = table.details.as_ref().filter(|(id, _)| Some(id.as_str()) == current).map(|(_, details)| details);
     let body = match shown {
@@ -1122,7 +1214,7 @@ pub(crate) fn details(theme: &Theme, table: &Table, current: Option<&str>, font:
     };
     div()
         .id("table-details")
-        .w(px(DETAILS_WIDTH))
+        .w(px(width))
         .flex_none()
         .h_full()
         .p_3()

@@ -852,7 +852,7 @@ impl MailView {
         let colors = self.colors();
         let Some(thread) = &self.thread else {
             let text = if self.threads.is_empty() { "No mail yet." } else { "Choose a conversation on the left." };
-            return div().flex_1().flex().items_center().justify_center().text_color(colors.muted).child(text);
+            return look::centered(&colors, text);
         };
         let people: Vec<String> = {
             let mut seen: Vec<String> = Vec::new();

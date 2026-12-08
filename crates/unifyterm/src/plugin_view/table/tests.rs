@@ -564,3 +564,39 @@ fn a_trend_is_its_numbers_shown_as_a_line_sorted_and_read_by_its_last_and_colore
     assert_eq!(colored(ColumnKind::Share, Some("gone"), json!(0.9)), None);
     assert_eq!(colored(ColumnKind::Share, Some("load"), json!("high")), None);
 }
+
+#[test]
+fn the_list_draws_only_the_lines_asked_for_and_after_the_rows_one_that_says_more_can_be_read() {
+    let theme = crate::theme::Theme::default();
+    let mut table = table_of((0..5000).map(|at| row(&format!("r{at}"), 0, 1, "up")).collect());
+    let frame = Frame {
+        columns: columns(),
+        shown: (0..5000).collect(),
+        query: String::new(),
+        outline: None,
+        now_ms: NOW,
+        width: 800.,
+        focused: true,
+    };
+    let (marked, rules) = (BTreeSet::new(), BTreeMap::new());
+    let click = |_: usize| -> Click { Box::new(|_, _, _| {}) };
+    let look = frame.look(&marked, &rules, None);
+    assert_eq!(line_count(&table, &look), 5000);
+    assert_eq!(lines(&theme, &table, &look, 4990..5000, &click).len(), 10, "ten of 5000 asked, ten drawn");
+    table.next = Some("page 2".into());
+    assert_eq!(line_count(&table, &look), 5001, "and the line that says more");
+    assert_eq!(lines(&theme, &table, &look, 4995..5001, &click).len(), 6);
+    // A place among those shown that the rows no longer have: an empty line, not a panic.
+    let gone = Frame { shown: vec![0, 9999], ..frame };
+    let look = gone.look(&marked, &rules, None);
+    assert_eq!(lines(&theme, &table, &look, 0..3, &click).len(), 3);
+}
+
+#[test]
+fn the_details_take_at_most_their_width_and_at_most_half_the_room() {
+    assert!((details_width(1200.) - DETAILS_WIDTH).abs() < f32::EPSILON, "a wide window: as before");
+    assert!((details_width(600.) - DETAILS_WIDTH).abs() < f32::EPSILON, "half is exactly the width");
+    assert!((details_width(360.) - 180.).abs() < f32::EPSILON, "a narrow window: half for the table");
+    assert!(details_width(0.).abs() < f32::EPSILON);
+    assert!(details_width(-50.).abs() < f32::EPSILON, "no room: none, not less");
+}

@@ -257,6 +257,19 @@ pub(crate) fn filters(
     )
 }
 
+/// Words in the middle of an empty conversation, muted: long ones wrap inside its edges.
+pub(crate) fn centered(colors: &Colors, words: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_4()
+        .text_color(colors.muted)
+        .child(div().min_w_0().max_w_full().text_center().child(words.into()))
+}
+
 /// The filters as joined chips in a strip, each as wide as its name and its count: a narrow
 /// window wraps them onto another line and never cuts one. Each does `click` with its place.
 pub(crate) fn filter_chips(

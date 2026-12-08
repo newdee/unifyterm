@@ -25,7 +25,8 @@
 //! the CPU chart its steps, the logs their volume (and the last twenty minutes' lines at once), and
 //! a timeline, History, the containers' states over the last hour (`c` its row's CPU);
 //! `FAKE_CONTAINERS_LATE` (0.26.2): History's first read refused while it is being read, and the view
-//! said changed 2 seconds later, as a plugin does that reads slowly.
+//! said changed 2 seconds later, as a plugin does that reads slowly; `FAKE_CONTAINERS_MANY=N` (0.33):
+//! N running batch containers more, in the table and in History, for a long list.
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -220,16 +221,26 @@ fn spans() -> Value {
     }
     worker.push(segment(55, Some(59), "running"));
     worker.push(segment(59, None, "restarting"));
-    json!({"rows": [
+    let mut rows = vec![
         row(SHOP, "shop (compose)", None, vec![]),
         row("a1f3", "shop-api-1", Some(SHOP), vec![segment(0, None, "running")]),
         row("a2c7", "shop-api-2", Some(SHOP), vec![segment(0, None, "running")]),
-        row("a3d9", "shop-api-3", Some(SHOP),
-            vec![segment(0, Some(56), "running"), segment(56, Some(58), "restarting"), segment(58, None, "running")]),
+        row(
+            "a3d9",
+            "shop-api-3",
+            Some(SHOP),
+            vec![segment(0, Some(56), "running"), segment(56, Some(58), "restarting"), segment(58, None, "running")],
+        ),
         row("c9d0", "shop-worker-1", Some(SHOP), worker),
         row("d4e8", "postgres", None, vec![segment(0, None, "running")]),
-        row("f0a1", "migrate-0412", None, vec![segment(0, Some(4), "running"), segment(4, None, "exited")])
-    ]})
+        row("f0a1", "migrate-0412", None, vec![segment(0, Some(4), "running"), segment(4, None, "exited")]),
+    ];
+    // `FAKE_CONTAINERS_MANY`: the batch containers, each started a minute after the one before.
+    rows.extend((0..many()).map(|at| {
+        let from = i64::try_from(at % 60).unwrap_or(0);
+        row(&format!("m{at}"), &format!("batch-{at:04}"), None, vec![segment(from, None, "running")])
+    }));
+    json!({"rows": rows})
 }
 
 /// How many times the rows were read: the CPU changes with it.
@@ -281,6 +292,22 @@ fn rows(params: &Value, removed: &Mutex<Vec<String>>) -> Value {
         })
         .collect();
     let mut rows = rows;
+    // `FAKE_CONTAINERS_MANY`: as many running batch containers more, for a long table.
+    let batch = |at: usize| format!("batch-{at:04}");
+    if filter != "Stopped" {
+        let up = |at: usize| now - i64::try_from(at).unwrap_or(0) * 1000;
+        rows.extend(
+            (0..many()).map(batch).enumerate().filter(|(_, name)| query.is_empty() || name.contains(&query)).map(
+                |(at, name)| {
+                    let cpu = 0.01 * f64::from(u8::try_from(at % 10).unwrap_or(0));
+                    json!({"id": format!("m{at}"), "cells": {
+                        "name": name, "image": "batch:1", "state": {"text": "running", "color": "green"},
+                        "cpu": cpu, "memory": 64 * MIB, "up": up(at)
+                    }})
+                },
+            ),
+        );
+    }
     // A search gives the rows found and the rows above them, as a tree's plugin does.
     let shop_found = rows.iter().any(|row| row["parent"] == SHOP);
     if asked("--tree", "FAKE_CONTAINERS_TREE").is_some() && (query.is_empty() || shop_found) {
@@ -290,7 +317,13 @@ fn rows(params: &Value, removed: &Mutex<Vec<String>>) -> Value {
     let kept: Vec<&str> =
         CONTAINERS.iter().filter(|(id, ..)| !removed.iter().any(|gone| gone == id)).map(|row| row.3).collect();
     let running = kept.iter().filter(|state| **state == "running").count();
-    json!({"rows": rows, "counts": {"All": kept.len(), "Running": running, "Stopped": kept.len() - running}})
+    let (all, running) = (kept.len() + many(), running + many());
+    json!({"rows": rows, "counts": {"All": all, "Running": running, "Stopped": all - running}})
+}
+
+/// How many batch containers more `FAKE_CONTAINERS_MANY` asks for: none unless it says.
+fn many() -> usize {
+    std::env::var("FAKE_CONTAINERS_MANY").ok().and_then(|count| count.parse().ok()).unwrap_or(0)
 }
 
 /// What `flag` (on the command line: `--tree`, or `--stats row`) or else `env` asks; a flag with no

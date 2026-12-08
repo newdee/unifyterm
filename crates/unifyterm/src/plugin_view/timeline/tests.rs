@@ -253,3 +253,27 @@ fn a_segment_out_of_1970_to_9999_is_not_drawn_and_none_overflows() {
     shown.take(Asked::Time(-10), &rows, span);
     assert!(shown.time.is_some_and(|time| (span.0..=span.1).contains(&time)));
 }
+
+#[test]
+fn the_list_draws_only_the_rows_asked_for() {
+    let theme = crate::theme::Theme::default();
+    let rows: Vec<SpanRow> =
+        (0..2000).map(|at| row(&format!("step {at}"), None, &[(0, Some(MIN), "success")])).collect();
+    let timeline = timeline(rows);
+    let now = 10 * MIN;
+    let drawn = timeline.drawn(None, now);
+    let frame = Frame {
+        shown: (0..2000).collect(),
+        outline: Vec::new(),
+        span: span_of(&drawn, now),
+        drawn,
+        now,
+        focused: true,
+    };
+    let look = frame.look(&timeline, None, ("", None), "mono");
+    assert_eq!(lines(&theme, &look, 100..130).len(), 30, "thirty of 2000 asked, thirty drawn");
+    // A place the rows no longer have: an empty line, not a panic.
+    let gone = Frame { shown: vec![0, 5000], ..frame };
+    let look = gone.look(&timeline, None, ("", None), "mono");
+    assert_eq!(lines(&theme, &look, 0..2).len(), 2);
+}
