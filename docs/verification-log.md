@@ -1,5 +1,33 @@
 # 验收记录
 
+## 2026-12-08 · 插件的文字用设置的字体；`h` 是向左，列表里交给插件；`host.nerdFont`（0.36.0）
+
+ut-plugins 提了三件（#344–#347），我们的用户定：`h` 是"向左"（"H键应该是向左跳转"）；插件定义了 `h` 就以插件为先；Nerd Font 由窗口查字形，改字体时重启插件。
+
+定性：
+- 字体：结构缺陷，共性。插件的视图从来没指定字体，GPUI 就用给窗口的默认字体；只有详情正文等几处自己写了 `font_family`，而且都没有 `fallbacks`。files 的 Nerd Font 图标在列表里画成方块，在详情里正常，就是这个原因。改法：从终端的 `font()` 抽出共用的 `terminal::font_of`（family、fallbacks、ligatures），在插件视图、插件侧栏、插件页的根元素上设一次，下面所有文字都继承；原来各处的 `font_family` 只换字体名，`fallbacks` 照样继承。
+- `h`：结构问题。`keys::EVERYWHERE` 把 `h` 定成"到列表"，在列表本身这一键什么也不做，又挡住了插件。改成"向左"：`EVERYWHERE` 去掉 `h`，新的 `LEFT` 只放在视图列表、会话区和表格下的图表。窗口这边，表格、日志、条目的行通过 `host_takes`（读 `EVERYWHERE`）自动把 `h` 交出去；收件箱的列表在共用的 `inbox::take` 里加了 `nav.zone != Zone::List` 的条件。
+- `host.nerdFont`：新协议字段，`HostInfo.nerd_font: Option<bool>`，只有窗口发。`plugins::Given` 加 `nerd_font`，和语言一样，值变了就重启所有插件。
+
+会不会引入新 bug：
+- `inbox::take` 邮件也用。邮件列表里的 `h` 现在和其他没有绑定的字母一样（交给 `list_key`，没有就不处理），原来是什么也不做。
+- 窗口启动和每次读设置都会查一次字体，读设置本来就很少。
+- `EVERYWHERE` 从 12 个变 11 个，是公开常量：写进发布说明。
+
+0. 写的过程中（不计）：fake 插件的 `answer` 超过 100 行，抽出 `hello_said`、`hello`；测试里 `english` 被部分移动，加了 `clone`。
+1. 有发现（不计数）：实机测字体检测，"Maple Mono"（没有 Nerd 图标，用 .NET 读字体文件确认 F07B、F15B 都不在）也报 `true`。原因是 GPUI 在 Windows 上把缺的字形当成 glyph 0（.notdef 方框）返回，不报缺。改成和一个所有字体都没有的字符（U+10FFFD）比字形边界，一样就算缺；macOS 和 Linux 缺字形时本来就报错。改后三个字体分别是 false、true、true。
+2. 有发现（不计数）：workspace 的 clippy 抓到 fake 插件的函数又超过 100 行（单包 clippy 时没带 `--examples`），抽出 `hello()`。review 看出字体名按大小写精确比较，系统是忽略大小写的，写 "maple mono nf" 会画对却报 `false`，改成 `eq_ignore_ascii_case`，实机确认报 `true`。
+3. 静态（干净 1）：fmt 通过；整个 workspace（含 examples）clippy 0 条；plugin、ut、unifyterm 共 614 个测试通过；`docs-check` 0 项失败；`plan-plugins.md` 改了握手示例、`host.nerdFont` 说明、"不做的"里的字体、第 529 行（ut-plugins 指出它和 `keys.rs` 不一致）、键的清单。按键清单的测试 `the_list_as_released` 的新值和我事先算的完全一样。
+4. 机制通路（干净 2）：把收件箱的条件去掉、让表格的行留住 `h`，两个变异各让 1 个测试失败，还原后通过。窗口运行中把设置里的字体从 "Maple Mono" 改成 "Maple Mono NF"，插件被重启，`hello.json` 里的 `nerdFont` 从 false 变成 true。小写字体名也报 true。
+5. 边界与可复现（干净 3）：系统没有的字体 → false；没有的字体加 NF 的 fallback → true；fallbacks 为空 → false。假插件用 `FAKE_PLUGIN_ICONS` 在 Alex 前放 U+F07B、U+F15B：NF 字体画出文件夹和文件图标，普通 Maple Mono 是方块，Cascadia Mono 加 NF fallback 也画出图标。同样的检查跑两次，截图逐字节相同（2/2）。没有残留进程。
+
+第 3、4、5 轮连续三轮干净，验收通过。遗留：
+
+- 实机只在 Windows 上看过；macOS、Linux 的缺字形判断走 GPUI 的报错，没有实测。
+- 字体是开着窗口时新装的，要等下一次改设置才重新查。
+- 用 `shot.ps1` 往窗口里输入 Nerd 图标时，图标变成了 `?`：这是检查脚本的问题，改用假插件的环境变量来放图标。
+- `h` 在窗口里交给插件这一步，用的是"窗口的键和清单逐键一致"的测试加变异，没有真实插件的 `h` 动作来实测（files 要在 0.36.0 之后才发）。
+
 ## 2026-12-08 · 用键移动光标时，列表跟着滚动，让光标所在的行留在视野里（0.35.1）
 
 用户报告：插件页里插件多到超过窗口时，光标移到窗口外的那一行，列表不滚动。
