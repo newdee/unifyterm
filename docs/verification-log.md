@@ -1,5 +1,25 @@
 # 验收记录
 
+## 2026-12-08 · 插件给用户打开的程序可以离开插件的作业（0.34.0）
+
+ut-plugins 问：files 插件的 `x`（用系统打开）、`e`（编辑器）、`T`（终端）启动的程序，停插件时会不会一起结束。用户定：宿主的作业允许程序离开，协议不变。
+
+先查事实（临时测试，跑完删掉）：插件用 `ShellExecute`（PowerShell 的 `Start-Process`）打开的程序，停插件时被结束：0.33 的作业，运行中 1 个，停止后 0 个；以前的 `taskkill /T`，同样是 1 个变 0 个。所以这个问题从插件第一期就有，不是 0.33 引入的。停插件的时候有：关 UnifyTerm、改设置、重启或更新插件。
+
+定性：结构缺陷。宿主分不出插件启动的程序里，哪些是插件自己的帮手，哪些是开给用户的；只有插件知道。Unix 上插件今天就能把程序放到组外（`setsid`、`process_group(0)`）；Windows 上作业不允许离开，插件没有办法。改法：作业设上 `JOB_OBJECT_LIMIT_BREAKAWAY_OK`，插件给用户开程序时带 `CREATE_BREAKAWAY_FROM_JOB`。没带这个标志的程序照旧一起结束；插件要离开得自己明确去做，这和 Unix 上一样。规则写进 `plan-plugins.md` 第四节，包括 Windows 拒绝时去掉标志再启动、`ShellExecute` 经一个带标志的中间程序。
+
+会不会引入新 bug：`Job::new` 有 4 处调用方（插件、AI 命令、`mail.on_new`、问登录 shell 的 `PATH`），都只多了"可以离开"这一项。设不上时照旧是一个作业，只是程序离开时被拒绝。
+
+0. 写的过程中（不计）：新测试一开始就失败，启动的程序被拒绝（5，拒绝访问）。查明 `BREAKAWAY_OK` 是扩展限制，用基本限制的结构去设，Windows 回答"参数错误"（87），什么也没设上。改用 `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`。clippy 又报辅助测试启动的程序没有等待（`zombie_processes`）：那个程序就是要比插件活得久，用 `expect` 写明原因。
+1. 机制通路（干净 1）：新测试 `what_a_program_starts_apart_stays_when_it_is_stopped` 把测试程序自己当作插件，让它带标志启动一个两秒后写文件的程序，再停止插件。把标志改成 0，新测试失败；还原后 process 12 个测试通过。原来的"连同它启动的程序一起停止"测试照样通过。
+2. 静态（干净 2）：Windows 和 Linux（WSL）上整个 workspace 的 clippy 都是 0 条，fmt 通过；process 里 7 个 `unsafe` 各有一条 SAFETY 说明；Linux 上 process 14 个测试通过（Unix 那边离开用 `process_group(0)`）。文档写的"0.34 起宿主的作业允许"与代码一致。
+3. 可复现、原行为不变（干净 3）：新测试连跑 10 次，10 次通过；assist 23、plugin 64/17/12/9、窗口的 plugins 和 agents 21 个通过。
+
+第 1、2、3 轮连续三轮干净，验收通过。遗留：
+
+- `ShellExecute` 本身不能带这个标志，文档写的"经一个带标志的中间程序（`cmd /c start`）去打开"是按 Windows 的规则推的，没有实测；ut-plugins 改 files 时实测。
+- UnifyTerm 本身在一个不允许离开的作业里时（某些启动器会这样），插件离开会被拒绝，打开的程序照旧和插件一起结束。
+
 ## 2026-12-08 · Windows 上用作业对象结束程序树；工具链 1.100.1（0.33.0）
 
 0.33.0 第一次 CI 的 Windows 任务失败：`a_plugin_started_again_is_a_new_run_and_one_ending_is_not_started_meanwhile` 在等插件结束后发现机器锁还没放。用户定："根治后再发"。
