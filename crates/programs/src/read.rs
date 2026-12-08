@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(root.options.len(), 1);
         assert_eq!(root.options[0].aliases, ["-o"]);
         assert_eq!(root.options[0].arguments[0].accepted, ["a"]);
-        assert!(root.commands[0].aliases.is_empty());
+        assert_eq!(root.commands[0].aliases, Vec::<String>::new());
         assert_eq!(root.commands[0].description, "a[31mb", "control characters are taken out of what is shown");
     }
 

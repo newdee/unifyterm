@@ -207,7 +207,7 @@ pub(crate) fn hours(events: &[Event]) -> (u32, u32) {
 
 /// A time of day, as `11:00`.
 fn clock(ms: i64) -> String {
-    Local.timestamp_millis_opt(ms).single().map(|at| at.format("%H:%M").to_string()).unwrap_or_default()
+    Local.timestamp_millis_opt(ms).single().map_or_default(|at| at.format("%H:%M").to_string())
 }
 
 /// Hours into the day `day` that `ms` is, as a fraction.
@@ -749,7 +749,7 @@ mod tests {
             ["trip", "holiday", "late", "tomorrow"],
             "whole days first; one past midnight is on both days; one ending at it is not"
         );
-        assert!(ids(date(2026, 12, 4)).is_empty());
+        assert_eq!(ids(date(2026, 12, 4)), Vec::<&str>::new());
     }
 
     #[test]

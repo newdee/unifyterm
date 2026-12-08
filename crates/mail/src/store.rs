@@ -621,7 +621,7 @@ impl Store {
             unread,
             waiting: newest.as_ref().is_some_and(|mail| !mail.outgoing),
             draft_by,
-            snippet: newest.map(|mail| message::snippet(&mail.text, SNIPPET_CHARS)).unwrap_or_default(),
+            snippet: newest.map_or_default(|mail| message::snippet(&mail.text, SNIPPET_CHARS)),
             archived,
         })
     }
@@ -647,7 +647,7 @@ impl Store {
             })
             .optional()?;
         let to: Vec<Address> = to.map(|json| serde_json::from_str(&json)).transpose()?.unwrap_or_default();
-        Ok(to.first().map(|address| address.shown().to_owned()).unwrap_or_default())
+        Ok(to.first().map_or_default(|address| address.shown().to_owned()))
     }
 
     /// A conversation with its mails and its draft; `None` when there is no such one.
@@ -1021,7 +1021,7 @@ mod tests {
     fn mail(id: &str, from: &str, subject: &str, answers: &[&str], at: i64) -> Parsed {
         Parsed {
             message_id: (!id.is_empty()).then(|| id.to_owned()),
-            in_reply_to: answers.last().map(|id| vec![(*id).to_owned()]).unwrap_or_default(),
+            in_reply_to: answers.last().map_or_default(|id| vec![(*id).to_owned()]),
             references: answers.iter().map(|id| (*id).to_owned()).collect(),
             from: Some(Address::new("", from)),
             to: vec![Address::new("", if from == "me@example.com" { "lin@example.com" } else { "me@example.com" })],
@@ -1203,7 +1203,7 @@ mod tests {
         assert_eq!(store.search("lin@", 5, None).expect("search").len(), 1, "by sender");
         assert!(store.search("100%", 5, None).expect("search").is_empty(), "% is a character, not a pattern");
         store.archive(thread).expect("archive");
-        assert!(store.threads(5, Filter::Inbox, None).expect("list").is_empty());
+        assert_eq!(store.threads(5, Filter::Inbox, None).expect("list"), []);
         assert_eq!(store.threads(5, Filter::All, None).expect("list").len(), 1);
         add(&mut store, "INBOX", 2, &mail("a2", "lin@example.com", "Re: 发布计划", &["a1"], 2000));
         assert_eq!(store.threads(5, Filter::Inbox, None).expect("list").len(), 1, "a new mail brings it back");
@@ -1248,9 +1248,9 @@ mod tests {
         store.server_seen(ME, "INBOX", 7, &[1], &[1]).expect("the server still says read");
         assert_eq!(store.unread(None).expect("unread"), 1, "not undone before the server is told");
         store.told(&[untold[0].id]).expect("told");
-        assert!(store.untold(ME).expect("untold").is_empty());
+        assert_eq!(store.untold(ME).expect("untold"), []);
         store.archive(thread).expect("archive");
-        assert!(store.threads(5, Filter::Inbox, None).expect("list").is_empty());
+        assert_eq!(store.threads(5, Filter::Inbox, None).expect("list"), []);
         store.unarchive(thread).expect("back");
         assert_eq!(store.threads(5, Filter::Inbox, None).expect("list").len(), 1);
         let message = store.thread(thread).expect("read").expect("there").mails[0].id;

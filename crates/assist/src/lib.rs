@@ -232,7 +232,7 @@ pub fn explain(provider: &dyn Provider, command: &str, shell: &str, help: Option
         parts: Vec<Part>,
     }
     let command = clean(command);
-    let help = help.map(|help| format!("\nThe program's help:\n{}", clean(help))).unwrap_or_default();
+    let help = help.map_or_default(|help| format!("\nThe program's help:\n{}", clean(help)));
     let request = Request {
         system: format!(
             "Explain a command line for a terminal user; the shell is {shell}. Split it into its parts \

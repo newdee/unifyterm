@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!(b.fields["on"], SourceValue::Text("true".into()));
         assert_eq!(b.fields["key"], SourceValue::Secret { secret: "k".into() });
         let empty: SourcesList = serde_json::from_value(serde_json::json!({})).expect("read");
-        assert!(empty.sources.is_empty());
+        assert_eq!(empty.sources, []);
         // What UnifyTerm sends is as before: words, or a secret's name.
         assert_eq!(serde_json::to_value(&b.fields["key"]).expect("written"), serde_json::json!({"secret": "k"}));
         assert_eq!(serde_json::to_value(&b.fields["port"]).expect("written"), serde_json::json!("8080"));
@@ -1246,7 +1246,7 @@ mod tests {
         assert!(list.series[1].points.is_empty() && list.series[1].title.is_empty(), "fewest fields");
         assert_eq!((list.categories.len(), list.marks[0].text.as_str(), list.marks[0].color), (1, "deploy", None));
         let empty: SeriesList = serde_json::from_str("{}").expect("nothing at all");
-        assert!(empty.series.is_empty());
+        assert_eq!(empty.series, []);
         let points: ChartPoints =
             serde_json::from_str(r#"{"view":"cpu","series":[{"id":"a","points":[[3,0.3]]}]}"#).expect("points");
         assert_eq!(points.series[0].points, [[3., 0.3]]);

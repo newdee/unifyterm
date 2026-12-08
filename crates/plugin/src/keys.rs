@@ -476,7 +476,7 @@ mod tests {
         let log = taken(ViewKind::Log, Scope::Item);
         assert_eq!(log.iter().find(|taken| taken.key == 'f').map(|taken| taken.does), Some("only the lines found"));
         assert!(taken(ViewKind::Table, Scope::Thread).is_empty(), "never offered in a table");
-        assert!(taken(ViewKind::Unknown, Scope::Item).is_empty());
+        assert_eq!(taken(ViewKind::Unknown, Scope::Item), []);
     }
 
     #[test]

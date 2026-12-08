@@ -515,5 +515,5 @@ fn a_key_is_written_as_the_settings_write_keys_and_marked_by_where_it_came_from(
     let marks: Vec<Mark> = KeyMark::of(&shared, "a", "chats").into_iter().map(|one| one.mark).collect();
     assert_eq!(marks, [Mark::Plugin, Mark::Taken("plugins.b".into())]);
     assert_eq!(KeyMark::of(&shared, "a", "agenda")[0].mark, Mark::Changed);
-    assert!(KeyMark::of(&shared, "b", "chats").is_empty());
+    assert_eq!(KeyMark::of(&shared, "b", "chats"), []);
 }

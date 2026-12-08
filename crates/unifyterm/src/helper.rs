@@ -201,8 +201,7 @@ impl Helper {
             ut,
             known,
             programs: unifyterm_history::data_directory()
-                .map(|data| Programs::in_directory(unifyterm_programs::directory_in(&data)))
-                .unwrap_or_default(),
+                .map_or_default(|data| Programs::in_directory(unifyterm_programs::directory_in(&data))),
         };
         (helper, told)
     }
@@ -367,7 +366,7 @@ impl Helper {
             return None;
         }
         // UnifyTerm's commands are in every tab's PATH: the model may use them on any system.
-        let programs = self.ut.as_ref().map(|(_, names)| names.clone()).unwrap_or_default();
+        let programs = self.ut.as_ref().map_or_default(|(_, names)| names.clone());
         // The lists of the programs the sentence or the last commands name: the model need not guess their commands.
         let mentions: Vec<&str> =
             std::iter::once(words.as_str()).chain(recent.iter().take(5).map(String::as_str)).collect();
@@ -482,7 +481,7 @@ mod tests {
             "telling what a line means sends nothing: not a setting's matter"
         );
         let none = Helper::new(&AiConfig::default(), None, None).0.with_programs(Programs::default());
-        assert!(none.offers_for("panes sp").is_empty());
+        assert_eq!(none.offers_for("panes sp"), []);
         assert_eq!(none.list_fix("panes splt-window", Some(1)), None);
         assert_eq!(none.told("panes split-window"), None);
         assert_eq!(none.doubt("panes frobnicate"), None);
@@ -491,7 +490,7 @@ mod tests {
     #[test]
     fn with_no_model_there_is_the_local_fix_and_nothing_is_asked() {
         let (helper, told) = Helper::new(&AiConfig::default(), None, None);
-        assert!(told.is_empty());
+        assert_eq!(told, Vec::<String>::new());
         for feature in [Feature::Suggest, Feature::Fix, Feature::Explain, Feature::Ask] {
             assert!(!helper.offers(feature));
         }

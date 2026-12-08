@@ -205,7 +205,7 @@ mod tests {
     }
 
     fn shown(list: &Candidates) -> Vec<String> {
-        list.visible().map(|(rows, _, _)| rows.iter().map(|row| row.text().to_owned()).collect()).unwrap_or_default()
+        list.visible().map_or_default(|(rows, _, _)| rows.iter().map(|row| row.text().to_owned()).collect())
     }
 
     #[test]

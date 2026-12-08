@@ -487,7 +487,7 @@ mod tests {
         let found = history.search(&query("commit")).unwrap();
         assert_eq!(found.len(), 2, "three characters or more: anywhere");
         assert!(texts(&history.search(&query("git l")).unwrap()).contains(&"Git Log"), "case aside");
-        assert!(history.search(&query("zzz")).unwrap().is_empty());
+        assert_eq!(history.search(&query("zzz")).unwrap(), Vec::<Candidate>::new());
         assert!(history.search(&query("\"; DROP")).unwrap().is_empty(), "quotes are text, not query syntax");
         assert_eq!(history.search(&query("")).unwrap().len(), 4, "nothing typed: all of them, ranked");
     }

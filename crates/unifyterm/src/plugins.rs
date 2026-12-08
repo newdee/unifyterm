@@ -77,7 +77,7 @@ pub(crate) struct Shown {
 
 impl Shown {
     fn new(name: &str, plugin: &Plugin) -> Self {
-        let icon = name.chars().next().map(|first| first.to_uppercase().collect()).unwrap_or_default();
+        let icon = name.chars().next().map_or_default(|first| first.to_uppercase().collect());
         Self {
             name: name.to_owned(),
             icon,
@@ -133,7 +133,7 @@ impl Shown {
     pub(crate) fn status(&self, now: Instant) -> String {
         match &self.state {
             State::Up => {
-                let said = self.status.as_ref().map(|said| format!(" · {said}")).unwrap_or_default();
+                let said = self.status.as_ref().map_or_default(|said| format!(" · {said}"));
                 format!("running · {} unread{said}", self.unread())
             }
             State::Starting => "starting…".to_owned(),
@@ -151,7 +151,7 @@ impl Shown {
 impl Shown {
     /// Its button's tip: what it is, how it is, its key.
     pub(crate) fn tip(&self, now: Instant) -> String {
-        let keys = self.keys.first().map(|key| format!(" · {key}")).unwrap_or_default();
+        let keys = self.keys.first().map_or_default(|key| format!(" · {key}"));
         format!("{} · {}{keys}", self.title, self.status(now))
     }
 }

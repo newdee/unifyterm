@@ -114,7 +114,7 @@ pub fn write(answer: &Answer, message_id: &str) -> Result<lettre::Message> {
 /// MAIL, RCPT for each one it goes to, DATA.
 pub fn send(account: &Account, credential: &Credential, mail: &lettre::Message) -> Result<()> {
     let envelope = mail.envelope();
-    let from = envelope.from().map(ToString::to_string).unwrap_or_default();
+    let from = envelope.from().map_or_default(ToString::to_string);
     let to: Vec<String> = envelope.to().iter().map(ToString::to_string).collect();
     let mut smtp = logged_in(account, credential)?;
     smtp.say(&format!("MAIL FROM:<{from}>"), 250)?;

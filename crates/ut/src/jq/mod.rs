@@ -95,13 +95,10 @@ impl Cli {
     }
 
     fn styles(&self) -> Styles {
-        self.color_output()
-            .then(Styles::ansi)
-            .map(|c| match std::env::var("JQ_COLORS") {
-                Err(_) => c,
-                Ok(s) => c.parse(&s),
-            })
-            .unwrap_or_default()
+        self.color_output().then(Styles::ansi).map_or_default(|c| match std::env::var("JQ_COLORS") {
+            Err(_) => c,
+            Ok(s) => c.parse(&s),
+        })
     }
 }
 

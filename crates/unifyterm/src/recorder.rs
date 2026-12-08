@@ -101,7 +101,7 @@ mod tests {
         let texts: Vec<&str> = found.iter().map(|candidate| candidate.text.as_str()).collect();
         assert_eq!(texts, ["git status", "git push"], "the failed push ranks below; the secret was not kept");
         let none = smol::block_on(recorder.search("password", "C:/work", 8).recv()).unwrap();
-        assert!(none.is_empty());
+        assert_eq!(none, []);
     }
 
     #[test]

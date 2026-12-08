@@ -405,11 +405,10 @@ fn text_marked(
         .selected
         .as_ref()
         .filter(|selected| selected.start < range.end && range.start < selected.end)
-        .map(|selected| {
+        .map_or_default(|selected| {
             let part = selected.start.max(range.start) - range.start..selected.end.min(range.end) - range.start;
             vec![(part, selection(how.theme))]
-        })
-        .unwrap_or_default();
+        });
     let styled = StyledText::new(words).with_highlights(gpui::combine_highlights(marked, selected).collect::<Vec<_>>());
     let links: Vec<(Range<usize>, String)> = spans
         .iter()
@@ -503,7 +502,7 @@ mod tests {
             );
             assert_eq!(flat.text, words, "copied as it came");
         }
-        assert!(diff_marks("", &unifyterm_rich::diff_lines(""), &theme).is_empty());
+        assert_eq!(diff_marks("", &unifyterm_rich::diff_lines(""), &theme), []);
     }
 
     #[test]

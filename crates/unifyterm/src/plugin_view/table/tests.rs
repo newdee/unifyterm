@@ -128,7 +128,7 @@ fn a_search_keeps_the_rows_with_it_in_any_cell_as_shown() {
     assert_eq!(ids(&table, &table.shown(&columns, "14", NOW, Rows::Flat)), ["worker"], "a number as shown");
     assert_eq!(ids(&table, &table.shown(&columns, "1m", NOW, Rows::Flat)), ["worker"], "a time as shown");
     assert_eq!(ids(&table, &table.shown(&columns, "  ", NOW, Rows::Flat)).len(), 3, "spaces alone: every row");
-    assert!(table.shown(&columns, "nothing", NOW, Rows::Flat).is_empty());
+    assert_eq!(table.shown(&columns, "nothing", NOW, Rows::Flat), Vec::<usize>::new());
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn folding_hides_the_rows_under_and_survives_a_refresh_and_a_search_opens_it() {
     flat.fold_all(&shown);
     assert_eq!(flat.shown(&columns, "", NOW, Rows::Tree).len(), 2);
     let none = table_of(Vec::new());
-    assert!(none.shown(&columns, "", NOW, Rows::Tree).is_empty());
+    assert_eq!(none.shown(&columns, "", NOW, Rows::Tree), Vec::<usize>::new());
 }
 
 #[test]

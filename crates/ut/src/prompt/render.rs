@@ -386,7 +386,7 @@ mod tests {
             Some(palette().ansi[2]),
             "the mark is green after a command that went well"
         );
-        assert!(rendered.right.is_empty());
+        assert_eq!(rendered.right, []);
     }
 
     #[test]

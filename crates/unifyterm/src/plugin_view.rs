@@ -752,8 +752,7 @@ impl PluginView {
     fn source_fields(&self) -> (Vec<unifyterm_plugin::manifest::Field>, Vec<String>) {
         self.current_view()
             .and_then(View::sources)
-            .map(|(fields, editable)| (fields.to_vec(), editable.to_vec()))
-            .unwrap_or_default()
+            .map_or_default(|(fields, editable)| (fields.to_vec(), editable.to_vec()))
     }
 
     /// The columns of the table shown: a table's own, a sources view's made of its fields.
@@ -761,7 +760,7 @@ impl PluginView {
         if self.is_sources() {
             return sources::columns(&self.source_fields().0);
         }
-        self.current_view().map(|view| view.columns.clone()).unwrap_or_default()
+        self.current_view().map_or_default(|view| view.columns.clone())
     }
 
     /// Whether the view shown is a log.
@@ -1890,20 +1889,16 @@ impl PluginView {
             return;
         }
         let listed: Vec<String> = self.items.iter().map(|item| item.id.clone()).collect();
-        let texts: Vec<String> = self
-            .thread
-            .as_ref()
-            .map(|thread| {
-                thread
-                    .messages
-                    .iter()
-                    .map(|message| {
-                        let open = if self.quotes_open.contains(&message.id) { Open::Yes } else { Open::No };
-                        self.body_of(message).shown(open).text.clone()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let texts: Vec<String> = self.thread.as_ref().map_or_default(|thread| {
+            thread
+                .messages
+                .iter()
+                .map(|message| {
+                    let open = if self.quotes_open.contains(&message.id) { Open::Yes } else { Open::No };
+                    self.body_of(message).shown(open).text.clone()
+                })
+                .collect()
+        });
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_message().map_or(0, |message| message.files.len());
         let chosen = self.chosen.clone();
@@ -2693,11 +2688,7 @@ fn clock(time: i64) -> String {
     if time <= 0 {
         return String::new();
     }
-    chrono::Local
-        .timestamp_millis_opt(time)
-        .single()
-        .map(|at| at.format("%H:%M:%S%.3f").to_string())
-        .unwrap_or_default()
+    chrono::Local.timestamp_millis_opt(time).single().map_or_default(|at| at.format("%H:%M:%S%.3f").to_string())
 }
 
 /// How a log line's words are drawn, piece by piece and none over another: its ANSI colors as the
@@ -2780,21 +2771,17 @@ impl PluginView {
     /// plugin said (0.32).
     fn side_filters(&self) -> Vec<look::Filter> {
         let counts = if self.is_table() { Some(&self.table.counts) } else { None };
-        self.current_view()
-            .map(|view| {
-                view.filters
-                    .iter()
-                    .enumerate()
-                    .map(|(at, label)| look::Filter {
-                        label: label.clone().into(),
-                        count: counts
-                            .and_then(|counts| counts.get(label))
-                            .and_then(|count| usize::try_from(*count).ok()),
-                        on: at == self.filter,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.current_view().map_or_default(|view| {
+            view.filters
+                .iter()
+                .enumerate()
+                .map(|(at, label)| look::Filter {
+                    label: label.clone().into(),
+                    count: counts.and_then(|counts| counts.get(label)).and_then(|count| usize::try_from(*count).ok()),
+                    on: at == self.filter,
+                })
+                .collect()
+        })
     }
 
     /// What a filter pressed does: that filter in use.
@@ -3166,7 +3153,7 @@ impl PluginView {
         let now = unifyterm_history::now_ms();
         let drawn = self.timeline.drawn(self.timeline_states(), now);
         let span = timeline::span_of(&drawn, now);
-        let title = self.current_view().map(|view| view.title.clone()).unwrap_or_default();
+        let title = self.current_view().map_or_default(|view| view.title.clone());
         let note = self
             .note
             .as_ref()
@@ -3218,7 +3205,7 @@ impl PluginView {
         let theme = &self.settings.theme;
         let colors = self.colors();
         let spec = spec.clone();
-        let title = self.current_view().map(|view| view.title.clone()).unwrap_or_default();
+        let title = self.current_view().map_or_default(|view| view.title.clone());
         let (shown, places) = self.chart_now();
         let at = self.chart.at(&places);
         let span = chart::span_of(&spec, &self.chart, &places, unifyterm_history::now_ms());
@@ -3247,7 +3234,7 @@ impl PluginView {
             let on = at == self.chart.range;
             chip(range.clone(), if on { colors.ink } else { colors.muted }, on)
         });
-        let of = self.chart.item.clone().map(|item| format!("of {item}")).unwrap_or_default();
+        let of = self.chart.item.clone().map_or_default(|item| format!("of {item}"));
         let head = div()
             .flex()
             .flex_none()
@@ -3319,7 +3306,7 @@ impl PluginView {
         let theme = &self.settings.theme;
         let colors = self.colors();
         let title = if self.log.title.is_empty() {
-            self.current_view().map(|view| view.title.clone()).unwrap_or_default()
+            self.current_view().map_or_default(|view| view.title.clone())
         } else {
             self.log.title.clone()
         };
@@ -3711,7 +3698,7 @@ impl PluginView {
             {
                 ::log::warn!("{}: a message's format {word:?} is not one this version knows: shown as text", self.name);
             }
-            let quoted = message.quoted.as_deref().map(unifyterm_rich::Doc::text).unwrap_or_default();
+            let quoted = message.quoted.as_deref().map_or_default(unifyterm_rich::Doc::text);
             Body::of(message.read().doc, quoted)
         })
     }
@@ -4082,8 +4069,7 @@ impl PluginView {
         let overlay = self.nav.overlay.as_ref()?;
         let files: Vec<(String, u64)> = self
             .current_message()
-            .map(|message| message.files.iter().map(|file| (file.name.clone(), file.bytes)).collect())
-            .unwrap_or_default();
+            .map_or_default(|message| message.files.iter().map(|file| (file.name.clone(), file.bytes)).collect());
         let help = self.help();
         let shown = match overlay {
             inbox::Overlay::Help => look::Card::Help(&help),
@@ -4373,7 +4359,7 @@ mod tests {
         assert_eq!(listed_at(&views, 0), [0, 2], "the log not shown: not listed");
         assert_eq!(listed_at(&views, 1), [0, 1, 2], "shown: listed, in its place");
         assert_eq!(listed_at(&views, 9), [0, 2], "no view shown there: those opened directly");
-        assert!(listed_at(&[], 0).is_empty());
+        assert_eq!(listed_at(&[], 0), Vec::<usize>::new());
     }
 
     fn manifest() -> Manifest {
@@ -4405,7 +4391,7 @@ mod tests {
             ["reply"],
             "pin is for chats only"
         );
-        assert!(actions_for(Some(&manifest), "chats", Zone::Compose).is_empty());
+        assert_eq!(actions_for(Some(&manifest), "chats", Zone::Compose), Vec::<&Action>::new());
         assert!(actions_for(None, "chats", Zone::List).is_empty(), "no manifest yet: no actions");
     }
 

@@ -68,19 +68,18 @@ pub fn parse(raw: &[u8]) -> Parsed {
             .and_then(|mailbox| mailbox.address().map(|addr| Address::new(mailbox.name().unwrap_or_default(), addr)))
     };
     let all = |list: Option<mail_parser::AddressList<'_>>| -> Vec<Address> {
-        list.map(|list| {
+        list.map_or_default(|list| {
             list.mailboxes()
                 .filter_map(|mailbox| {
                     mailbox.address().map(|addr| Address::new(mailbox.name().unwrap_or_default(), addr))
                 })
                 .collect()
         })
-        .unwrap_or_default()
     };
     let ids = |list: Option<mail_parser::TextList<'_>>| -> Vec<String> {
-        list.map(|list| list.iter().map(bare_id).filter(|id| !id.is_empty()).collect()).unwrap_or_default()
+        list.map_or_default(|list| list.iter().map(bare_id).filter(|id| !id.is_empty()).collect())
     };
-    let text = message.body_text(0).map(std::borrow::Cow::into_owned).unwrap_or_default();
+    let text = message.body_text(0).map_or_default(std::borrow::Cow::into_owned);
     let html: Vec<String> = message
         .html_body()
         .filter(|part| matches!(part.kind(), mail_parser::PartKind::Html))

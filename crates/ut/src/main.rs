@@ -422,7 +422,7 @@ fn main() {
         // SAFETY: no other thread runs yet, so none reads the environment while it changes.
         unsafe { std::env::set_var(expand::AS_GIVEN, "1") };
     }
-    let name = args.first().map(invoked_as).unwrap_or_default();
+    let name = args.first().map_or_default(invoked_as);
     // The command, whichever way it was named: `pwd`, or `ut pwd`.
     let named = if lookup(&name).is_some() { Some(name.as_str()) } else { args.get(1).and_then(|arg| arg.to_str()) };
     if slash::wanted() && named.is_some_and(|command| slash::PRINT_PATHS.contains(&command)) {

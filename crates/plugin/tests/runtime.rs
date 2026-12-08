@@ -397,7 +397,7 @@ fn an_agent_s_proposal_shows_in_the_window_s_run_and_is_taken_or_declined_there(
     let decline =
         || Ask::SourceDecline(unifyterm_plugin::types::SourceDeclineParams { view: "feeds".into(), id: "p2".into() });
     assert!(matches!(plugin.ask(decline()), Ok(Answer::SourceDeclined(_))));
-    assert!(proposals(&plugin).is_empty());
+    assert_eq!(proposals(&plugin), Vec::<(String, String)>::new());
     assert!(plugin.ask(decline()).is_err());
     let _ = plugin.stop();
 }

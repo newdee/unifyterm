@@ -300,7 +300,7 @@ impl Workspace {
         let shared = self.shared_view_keys();
         let data = unifyterm_history::data_directory().ok();
         // What agents sent, read once for every plugin.
-        let sent = data.as_deref().map(|data| unifyterm_plugin::sent::Journal::at(data).all()).unwrap_or_default();
+        let sent = data.as_deref().map_or_default(|data| unifyterm_plugin::sent::Journal::at(data).all());
         let now = unifyterm_history::now_ms();
         let mut installed = Vec::new();
         if !config.mail.mailboxes().is_empty() {

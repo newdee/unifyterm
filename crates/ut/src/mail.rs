@@ -168,8 +168,7 @@ fn search(text: &str, rest: &[&str]) -> Result<()> {
 /// A time as a list shows it: local, to the minute.
 fn when(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
-        .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
+        .map_or_default(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// The name of the mailbox at `address`, or the address when the settings no longer name it.
@@ -195,7 +194,7 @@ fn print_list(config: &Config, threads: &[Summary], form: Form) -> Result<()> {
     let several = config.mail.mailboxes().len() > 1;
     for thread in threads {
         let unread = if thread.unread > 0 { format!("{} new", thread.unread) } else { String::new() };
-        let draft = thread.draft_by.as_ref().map(|by| format!("  [draft by {by}]")).unwrap_or_default();
+        let draft = thread.draft_by.as_ref().map_or_default(|by| format!("  [draft by {by}]"));
         let from = if several { format!("{}  ", cut(&name_of(config, &thread.account), 8)) } else { String::new() };
         writeln!(
             out,

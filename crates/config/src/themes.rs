@@ -478,7 +478,7 @@ mod tests {
         let mut named = passed_over(&later);
         named.sort();
         assert_eq!(named, ["[meta]", "cursr", "shadow"], "a misspelt key is named with them");
-        assert!(passed_over(OWN).is_empty());
+        assert_eq!(passed_over(OWN), Vec::<String>::new());
         assert!(passed_over("not toml [").is_empty(), "what cannot be read names nothing: reading it says why");
         for (name, text) in BUILT_IN {
             assert!(passed_over(text).is_empty(), "{name}: every key is known");

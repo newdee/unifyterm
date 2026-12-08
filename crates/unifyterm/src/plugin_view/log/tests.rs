@@ -41,7 +41,7 @@ fn ansi_colors_become_the_theme_s_and_every_other_escape_goes() {
     );
     assert_eq!(words(&spans("tab\there\r\u{7}\u{0}")), [("tab\there", None, false)], "a tab stays; other controls go");
     assert_eq!(words(&spans("cut\u{1b}[3")), [("cut", None, false)], "a sequence cut short goes");
-    assert!(spans("").is_empty());
+    assert_eq!(spans(""), []);
 }
 
 #[test]

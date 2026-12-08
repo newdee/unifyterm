@@ -585,8 +585,7 @@ fn row_line(theme: &Theme, look: &Look<'_>, (place, at): (usize, usize), row_at:
 /// its color.
 pub(crate) fn legend_states<'a>(drawn: &'a [Vec<Drawn>], states: Option<&'a Rule>) -> Vec<&'a str> {
     let seen: BTreeSet<&str> = drawn.iter().flatten().map(|segment| segment.state.as_str()).collect();
-    let named: Vec<&str> =
-        states.map(|rule| rule.states.iter().map(|named| named.state.as_str()).collect()).unwrap_or_default();
+    let named: Vec<&str> = states.map_or_default(|rule| rule.states.iter().map(|named| named.state.as_str()).collect());
     named
         .iter()
         .copied()

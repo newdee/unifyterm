@@ -105,20 +105,16 @@ impl MailView {
     pub(super) fn take_key(&mut self, keys: &Keystroke, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         let key = Key::of(keys);
         let listed: Vec<i64> = self.listed().iter().map(|summary| summary.id).collect();
-        let texts: Vec<String> = self
-            .thread
-            .as_ref()
-            .map(|thread| {
-                thread
-                    .mails
-                    .iter()
-                    .map(|mail| {
-                        let open = if self.quotes_open.contains(&mail.id) { Open::Yes } else { Open::No };
-                        self.body_of(mail).shown(open).text.clone()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let texts: Vec<String> = self.thread.as_ref().map_or_default(|thread| {
+            thread
+                .mails
+                .iter()
+                .map(|mail| {
+                    let open = if self.quotes_open.contains(&mail.id) { Open::Yes } else { Open::No };
+                    self.body_of(mail).shown(open).text.clone()
+                })
+                .collect()
+        });
         let messages: Vec<&str> = texts.iter().map(String::as_str).collect();
         let files = self.current_mail().map_or(0, |mail| mail.attachments.len());
         let chosen = self.chosen;
@@ -398,7 +394,7 @@ impl MailView {
     /// background, then opened, saved to Downloads, or shown.
     fn attachment(&mut self, index: usize, then: Use, cx: &mut Context<'_, Self>) {
         let Some(mail) = self.current_mail() else { return };
-        let (id, name) = (mail.id, mail.attachments.get(index).map(|file| file.name.clone()).unwrap_or_default());
+        let (id, name) = (mail.id, mail.attachments.get(index).map_or_default(|file| file.name.clone()));
         let plans: Vec<Plan> = self.plans.iter().filter_map(|(_, plan)| plan.as_ref().ok().cloned()).collect();
         self.note = Some((format!("fetching {name}…"), Tone::Fine));
         cx.spawn(async move |this, cx| {
@@ -518,15 +514,12 @@ impl MailView {
     /// What is over the mail, when something is.
     pub(super) fn overlay_card(&self) -> Option<gpui::AnyElement> {
         let overlay = self.nav.overlay.as_ref()?;
-        let files: Vec<(String, u64)> = self
-            .current_mail()
-            .map(|mail| {
-                mail.attachments
-                    .iter()
-                    .map(|file| (file.name.clone(), u64::try_from(file.bytes).unwrap_or(u64::MAX)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let files: Vec<(String, u64)> = self.current_mail().map_or_default(|mail| {
+            mail.attachments
+                .iter()
+                .map(|file| (file.name.clone(), u64::try_from(file.bytes).unwrap_or(u64::MAX)))
+                .collect()
+        });
         let help: Vec<look::Group> = HELP
             .iter()
             .map(|(title, keys)| {

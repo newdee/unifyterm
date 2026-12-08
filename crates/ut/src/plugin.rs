@@ -167,7 +167,7 @@ fn view_more(view: &unifyterm_plugin::manifest::View, ids: usize) -> String {
         let ranges =
             if chart.ranges.is_empty() { String::new() } else { format!("  ranges: {}", chart.ranges.join(", ")) };
         let stacked = if chart.stacked { "  stacked" } else { "" };
-        let rule = chart.y.rule.as_deref().map(|rule| format!("  rule: {rule}")).unwrap_or_default();
+        let rule = chart.y.rule.as_deref().map_or_default(|rule| format!("  rule: {rule}"));
         let _ = writeln!(
             text,
             "  {:<ids$} {:?} of {:?} by {:?}{stacked}{ranges}{rule}",
@@ -180,12 +180,12 @@ fn view_more(view: &unifyterm_plugin::manifest::View, ids: usize) -> String {
             .iter()
             .map(|column| {
                 let trend = if column.kind == ColumnKind::Trend { " (trend)" } else { "" };
-                let rule = column.rule.as_deref().map(|rule| format!(" (rule: {rule})")).unwrap_or_default();
+                let rule = column.rule.as_deref().map_or_default(|rule| format!(" (rule: {rule})"));
                 format!("{}{trend}{rule}", column.title)
             })
             .collect();
         let details = if view.details { "  details" } else { "" };
-        let refresh = view.refresh.map(|every| format!("  read each {every} s")).unwrap_or_default();
+        let refresh = view.refresh.map_or_default(|every| format!("  read each {every} s"));
         let _ = writeln!(text, "  {:<ids$} columns: {}{details}{refresh}", "", columns.join(", "));
     }
     text
@@ -257,12 +257,10 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         m.title,
         m.protocol,
         m.icon,
-        m.accent
-            .map(|accent| format!(
-                "  accent {}",
-                serde_json::to_value(accent).unwrap_or_default().as_str().unwrap_or("?")
-            ))
-            .unwrap_or_default(),
+        m.accent.map_or_default(|accent| format!(
+            "  accent {}",
+            serde_json::to_value(accent).unwrap_or_default().as_str().unwrap_or("?")
+        )),
         looked.millis
     );
     text.push_str("\nviews\n");
@@ -303,7 +301,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             Scope::Message => "message",
         };
         let key = action.key.as_deref().unwrap_or("-");
-        let asks = action.confirm.as_ref().map(|ask| format!("  asks \"{ask}\"")).unwrap_or_default();
+        let asks = action.confirm.as_ref().map_or_default(|ask| format!("  asks \"{ask}\""));
         let sends = if action.sends { "  sends" } else { "" };
         let many = if action.many { "  on every row marked" } else { "" };
         let input = match &action.input {
@@ -459,7 +457,7 @@ pub(crate) fn run(
             // A program not in the settings has no folder of its own: a passing one, gone after.
             let scratch = std::env::temp_dir().join(format!("unifyterm-plugin-check-{}", std::process::id()));
             // Nor secrets: it keeps none. The language is the settings' when they can be read.
-            let locale = Config::load(settings).map(|config| config.language.shown).unwrap_or_default().tag();
+            let locale = Config::load(settings).map_or_default(|config| config.language.shown).tag();
             let looked = look("check", &command, &Plugin::default(), &scratch, &locale, Host::new("check", None));
             let _ = std::fs::remove_dir_all(&scratch);
             let looked = looked?;
@@ -948,7 +946,7 @@ mod tests {
         assert!(!data.join(source::PROGRAMS).join("pretend").exists(), "its program goes with it");
         let (code, _) = ran(&["source", "remove", &list], &settings, &data);
         assert_eq!(code.expect("taken away"), 0);
-        assert!(source::sources(&data).expect("read").is_empty());
+        assert_eq!(source::sources(&data).expect("read"), Vec::<String>::new());
         let (code, out) = ran(&["search"], &settings, &data);
         assert_eq!(code.expect("said"), TROUBLE);
         assert!(out.contains("there are no sources") && out.contains(source::DEFAULT), "{out}");

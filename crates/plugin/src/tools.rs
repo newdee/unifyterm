@@ -148,7 +148,7 @@ impl Toolbox {
                     let sent = journal.send(&owner, &self.by, most, &now_ms, &about, || {
                         let done = client.call_waiting::<CallTool>(&asked, wait)?;
                         if done.is_error {
-                            let why = done.content.first().map(|piece| piece.text.clone()).unwrap_or_default();
+                            let why = done.content.first().map_or_default(|piece| piece.text.clone());
                             if done.maybe_sent {
                                 return Err(crate::sent::MaybeSent { why }.into());
                             }

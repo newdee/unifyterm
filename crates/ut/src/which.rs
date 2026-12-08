@@ -104,8 +104,7 @@ pub(crate) fn main(args: Vec<OsString>) -> i32 {
         let _ = writeln!(err, "{USAGE}");
         return USAGE_ERROR;
     }
-    let path: Vec<PathBuf> =
-        std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    let path: Vec<PathBuf> = std::env::var_os("PATH").map_or_default(|path| std::env::split_paths(&path).collect());
     let extensions = if cfg!(windows) {
         extensions(&std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_EXTENSIONS.into()))
     } else {
@@ -164,7 +163,7 @@ mod tests {
     #[test]
     fn what_is_not_there_or_not_a_program_is_not_found() {
         let (root, dirs, _) = scratch("missing");
-        assert!(find(OsStr::new("no-such-tool"), &dirs, &windows_extensions()).is_empty());
+        assert_eq!(find(OsStr::new("no-such-tool"), &dirs, &windows_extensions()), Vec::<PathBuf>::new());
         assert!(find(OsStr::new("tool"), &[], &windows_extensions()).is_empty(), "an empty PATH");
         // On Unix a file that may not be executed is not a command.
         #[cfg(unix)]
@@ -183,6 +182,6 @@ mod tests {
     #[test]
     fn pathext_is_a_list() {
         assert_eq!(extensions(".COM;.EXE;;.BAT"), [".COM", ".EXE", ".BAT"]);
-        assert!(extensions("").is_empty());
+        assert_eq!(extensions(""), Vec::<String>::new());
     }
 }

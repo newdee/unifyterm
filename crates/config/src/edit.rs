@@ -125,13 +125,12 @@ impl File {
             .and_then(|mail| mail.get("accounts"))
             .and_then(|accounts| accounts.get(name))
             .and_then(Item::as_table_like)
-            .map(|old| {
+            .map_or_default(|old| {
                 ["days", "agents"]
                     .iter()
                     .filter_map(|field| old.get(field).map(|item| ((*field).to_owned(), item.clone())))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if self.first_mailbox().as_deref() == Some(name) {
             self.clear_first_mailbox();
         }
@@ -349,7 +348,7 @@ impl File {
     /// each said as the window says it: to tell the person what a change did besides itself.
     #[must_use]
     pub fn keys_given_way(&self) -> Vec<String> {
-        Config::parse(&self.text()).map(|config| config.keys_given_way).unwrap_or_default()
+        Config::parse(&self.text()).map_or_default(|config| config.keys_given_way)
     }
 
     /// The file's text as it will be saved.
@@ -401,8 +400,7 @@ pub fn default_of(key: &Key) -> String {
         .ok()
         .and_then(|all| all.get(key.section())?.get(key.field()).cloned())
         .and_then(|value| value.to_string().parse::<Value>().ok())
-        .map(|value| shown(&value))
-        .unwrap_or_default()
+        .map_or_default(|value| shown(&value))
 }
 
 /// A value as a person writes it: text without its quotes, a list with commas.
@@ -848,7 +846,7 @@ mod tests {
         file.set_view_keys("a", "agenda", Some(&[])).expect("none");
         let config = Config::parse(&file.text()).expect("settings");
         assert_eq!(config.plugins["a"].view_keys["chats"], ["f8"]);
-        assert!(config.plugins["a"].view_keys["agenda"].is_empty());
+        assert_eq!(config.plugins["a"].view_keys["agenda"], Vec::<String>::new());
         assert!(file.text().contains("[plugins.a.view_keys]"), "{}", file.text());
         let before = file.text();
         let refused =

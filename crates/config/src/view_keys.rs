@@ -149,6 +149,6 @@ mod tests {
         // Before its hello: the settings' keys only.
         assert_eq!(config.view_keys(&|_| None).len(), 1);
         // Nothing to share: nothing.
-        assert!(settings("").view_keys(&|_| None).is_empty());
+        assert_eq!(settings("").view_keys(&|_| None), []);
     }
 }

@@ -1671,7 +1671,7 @@ mod tests {
         // A chart with nothing to draw by is left out with its view, as a chart view always was.
         let mut json = feishu();
         json["views"] = serde_json::json!([{"id": "cpu", "title": "CPU", "components": [{"type": "chart"}]}]);
-        assert!(checked(json).expect("used").0.views.is_empty());
+        assert_eq!(checked(json).expect("used").0.views, []);
     }
 
     #[test]

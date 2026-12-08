@@ -160,7 +160,7 @@ pub(crate) fn circle(theme: &Theme, who: &str) -> Rgb {
 
 /// The first letter of a name, for its circle.
 pub(crate) fn initial(who: &str) -> SharedString {
-    who.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default().into()
+    who.chars().find(|c| c.is_alphanumeric()).map_or_default(|c| c.to_uppercase().collect::<String>()).into()
 }
 
 /// A person's circle: the first letter of the name, in the name's color.

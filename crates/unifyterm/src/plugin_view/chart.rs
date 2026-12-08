@@ -417,11 +417,7 @@ pub(crate) fn x_text(kind: XKind, x: f64, categories: &[String], step: f64) -> S
     match kind {
         XKind::Time => {
             let format = if step < 1000. { "%m-%d %H:%M:%S%.3f" } else { "%m-%d %H:%M:%S" };
-            chrono::Local
-                .timestamp_millis_opt(millis(x))
-                .single()
-                .map(|at| at.format(format).to_string())
-                .unwrap_or_default()
+            chrono::Local.timestamp_millis_opt(millis(x)).single().map_or_default(|at| at.format(format).to_string())
         }
         XKind::Category => {
             usize::try_from(millis(x)).ok().and_then(|at| categories.get(at)).cloned().unwrap_or_default()

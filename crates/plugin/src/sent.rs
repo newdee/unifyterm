@@ -229,7 +229,7 @@ mod tests {
         let failed =
             journal.send("plugin:x", "a", 5, &now, "x", || -> Result<((), String)> { bail!("the service said no") });
         assert!(format!("{:#}", failed.expect_err("failed")).contains("the service said no"));
-        assert!(journal.all().is_empty());
+        assert_eq!(journal.all(), []);
         std::fs::write(journal.path(), "not json\n").expect("a bad line");
         journal.send("plugin:x", "a", 5, &now, "x", || Ok(((), "sent".to_owned()))).expect("sent");
         assert_eq!(journal.all().len(), 1, "the bad line passed over");

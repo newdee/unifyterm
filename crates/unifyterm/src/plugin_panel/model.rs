@@ -442,7 +442,7 @@ impl Asked {
             name: one.name.clone(),
             title: one.title.clone(),
             version: latest.to_owned(),
-            about: offered.map(|offered| offered.description.clone()).unwrap_or_default(),
+            about: offered.map_or_default(|offered| offered.description.clone()),
             icon: one.icon.clone(),
             accent: one.accent,
             facts: source_facts(offered, source),
@@ -452,7 +452,7 @@ impl Asked {
 
 /// The first letter of `title`, as a mark.
 pub(crate) fn initial(title: &str) -> String {
-    title.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default()
+    title.chars().next().map_or_default(|first| first.to_uppercase().to_string())
 }
 
 /// A question asked before something is changed, or a source's address being typed.
@@ -980,8 +980,7 @@ impl Panel {
                     .installed
                     .iter()
                     .find(|one| one.name == name)
-                    .map(|one| one.listed().into_iter().map(|view| view.id.clone()).collect())
-                    .unwrap_or_default();
+                    .map_or_default(|one| one.listed().into_iter().map(|view| view.id.clone()).collect());
                 let at =
                     stroke.key.parse::<usize>().ok().filter(|_| stroke.plain).and_then(|number| number.checked_sub(1));
                 if let Some(view) = at.and_then(|at| views.get(at).cloned()) {

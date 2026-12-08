@@ -100,8 +100,8 @@ mod tests {
     fn what_is_not_a_web_address_is_not_found() {
         assert!(found("https:// alone").is_empty(), "a scheme with nothing after it");
         assert!(found("ftp://x.org file:///c/x mailto:a@b.c").is_empty(), "only the web's");
-        assert!(found("no address here").is_empty());
-        assert!(found("").is_empty());
+        assert_eq!(found("no address here"), Vec::<String>::new());
+        assert_eq!(found(""), Vec::<String>::new());
         assert!(found("https://.").is_empty(), "nothing left once trimmed");
     }
 

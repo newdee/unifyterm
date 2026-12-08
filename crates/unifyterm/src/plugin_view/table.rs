@@ -717,17 +717,15 @@ fn number_text(number: f64) -> String {
 /// A cell as the words shown: what cannot be read as its column's kind, nothing.
 pub(crate) fn cell_text(kind: ColumnKind, cell: &Value, now_ms: i64) -> String {
     match kind {
-        ColumnKind::Number => number_of(cell).map(number_text).unwrap_or_default(),
-        ColumnKind::Time => millis_of(cell).map(|then| ago(then, now_ms)).unwrap_or_default(),
-        ColumnKind::Bytes => number_of(cell).map(size).unwrap_or_default(),
-        ColumnKind::Share => {
-            number_of(cell).map(|share| format!("{:.0}%", share.clamp(0., 1.) * 100.)).unwrap_or_default()
-        }
-        ColumnKind::Tag => tag_of(cell).map(|tag| tag.text).unwrap_or_default(),
-        ColumnKind::Trend => ruled_number(kind, cell).map(number_text).unwrap_or_default(),
+        ColumnKind::Number => number_of(cell).map_or_default(number_text),
+        ColumnKind::Time => millis_of(cell).map_or_default(|then| ago(then, now_ms)),
+        ColumnKind::Bytes => number_of(cell).map_or_default(size),
+        ColumnKind::Share => number_of(cell).map_or_default(|share| format!("{:.0}%", share.clamp(0., 1.) * 100.)),
+        ColumnKind::Tag => tag_of(cell).map_or_default(|tag| tag.text),
+        ColumnKind::Trend => ruled_number(kind, cell).map_or_default(number_text),
         ColumnKind::Text | ColumnKind::Unknown => match cell {
             Value::String(text) => text.clone(),
-            Value::Number(number) => number.as_f64().map(number_text).unwrap_or_default(),
+            Value::Number(number) => number.as_f64().map_or_default(number_text),
             Value::Bool(yes) => yes.to_string(),
             Value::Null | Value::Array(_) | Value::Object(_) => String::new(),
         },
@@ -806,10 +804,9 @@ pub(crate) fn side_rows(rows: &[unifyterm_plugin::types::Row], columns: &[Column
         .iter()
         .map(|row| SideRow {
             id: row.id.clone(),
-            first: columns
-                .first()
-                .map(|column| cell_text(column.kind, row.cells.get(&column.id).unwrap_or(&Value::Null), now_ms))
-                .unwrap_or_default(),
+            first: columns.first().map_or_default(|column| {
+                cell_text(column.kind, row.cells.get(&column.id).unwrap_or(&Value::Null), now_ms)
+            }),
             tag: tag_column.and_then(|column| row.cells.get(&column.id)).and_then(tag_of),
             tone: row.tone,
         })

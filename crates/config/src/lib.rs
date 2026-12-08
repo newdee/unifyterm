@@ -1097,11 +1097,8 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         let mut config: Self = toml::from_str(text)?;
         let table: toml::Table = toml::from_str(text)?;
-        let written: Vec<String> = table
-            .get("keys")
-            .and_then(toml::Value::as_table)
-            .map(|keys| keys.keys().cloned().collect())
-            .unwrap_or_default();
+        let written: Vec<String> =
+            table.get("keys").and_then(toml::Value::as_table).map_or_default(|keys| keys.keys().cloned().collect());
         let plugin_keys: Vec<(String, String)> = config
             .plugins
             .iter()
@@ -1288,7 +1285,7 @@ mod tests {
     fn keys_are_checked_when_the_settings_are_read() {
         let keys = |text: &str| Config::parse(text).map(|config| config.keys);
         assert_eq!(keys("[keys]\nagents = [\"ctrl-alt-g\", \"f9\"]").expect("settings").agents, ["ctrl-alt-g", "f9"]);
-        assert!(keys("[keys]\nexplain = []").expect("no key").explain.is_empty());
+        assert_eq!(keys("[keys]\nexplain = []").expect("no key").explain, Vec::<String>::new());
         let said = |text: &str| format!("{:#}", keys(text).expect_err("refused"));
         assert!(
             said("[keys]\nagents = [\"Ctrl+Alt+G\"]").contains("write it \"ctrl-alt-g\""),
@@ -1325,7 +1322,7 @@ mod tests {
         // What was right before is as it was.
         assert!(Config::parse("").expect("defaults").keys_given_way.is_empty(), "no file: nothing given way");
         let same = format!("[keys]\nselect_all = [\"{new}\"]");
-        assert!(Config::parse(&same).expect("its own default").keys_given_way.is_empty());
+        assert_eq!(Config::parse(&same).expect("its own default").keys_given_way, Vec::<String>::new());
         // Two keys the person wrote are still a mistake to name.
         let both = format!("[keys]\nselect_all = [\"{new}\"]\nagents = [\"{new}\"]");
         let refused = format!("{:#}", Config::parse(&both).expect_err("refused"));
@@ -1499,7 +1496,7 @@ mod tests {
         // Only named ones, and none at all.
         let only_named = Config::parse("[mail.accounts.a]\naddress = \"a@example.com\"").expect("settings").mail;
         assert_eq!(only_named.mailboxes().len(), 1);
-        assert!(Config::default().mail.mailboxes().is_empty());
+        assert_eq!(Config::default().mail.mailboxes(), []);
         let said = |text: &str| format!("{:#}", Config::parse(text).expect_err("refused"));
         assert!(said("[mail.accounts.Work]\naddress = \"a@example.com\"").contains("small letters"));
         assert!(said("[mail.accounts.a]\nimap = \"x:1\"").contains("has no address"));
@@ -1537,7 +1534,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "a size read from text is the same bits as the literal it is compared with")]
     fn set_keys_replace_the_defaults() {
         let config = Config::parse(
             r##"

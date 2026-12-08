@@ -85,7 +85,7 @@ The macOS builds are signed with a Developer ID, so the system keychain's "Alway
 
 Uninstalling keeps your settings, history and log (see [Where things are](#where-things-are)).
 
-From source: `cargo build --release` with Rust 1.93 or later; on Windows run `pwsh tools/fetch-conpty.ps1` first. On Linux GPUI needs `libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev libfontconfig-dev`.
+From source: `cargo build --release` with Rust 1.100 or later; on Windows run `pwsh tools/fetch-conpty.ps1` first. On Linux GPUI needs `libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libvulkan-dev libfontconfig-dev`.
 
 ## Keys
 

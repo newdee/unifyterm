@@ -81,19 +81,16 @@ pub fn list(plugin: &str, manifest: &Manifest) -> Vec<Value> {
         let views: Vec<String> = proposed
             .iter()
             .map(|view| {
-                let fields: Vec<String> = view
-                    .sources()
-                    .map(|(fields, _)| {
-                        fields
-                            .iter()
-                            .filter(|field| field.kind != FieldKind::Secret)
-                            .map(|field| {
-                                let needed = if field.required { ", needed" } else { "" };
-                                format!("{} ({}{needed})", field.id, field.label)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let fields: Vec<String> = view.sources().map_or_default(|(fields, _)| {
+                    fields
+                        .iter()
+                        .filter(|field| field.kind != FieldKind::Secret)
+                        .map(|field| {
+                            let needed = if field.required { ", needed" } else { "" };
+                            format!("{} ({}{needed})", field.id, field.label)
+                        })
+                        .collect()
+                });
                 format!("{}: {}", view.id, fields.join(", "))
             })
             .collect();
@@ -196,7 +193,7 @@ fn read(client: &mut Client, arguments: &Value) -> Result<String, String> {
             row_text(&client.call::<GetRow>(&RowGetParams { view: view.id.clone(), id }).map_err(failed)?)
         }
         (ViewKind::Sources, None) => {
-            let fields = view.sources().map(|(fields, _)| fields.to_vec()).unwrap_or_default();
+            let fields = view.sources().map_or_default(|(fields, _)| fields.to_vec());
             let list = client.call::<ListSources>(&SourcesListParams { view: view.id.clone() }).map_err(failed)?;
             sources_text(&fields, &list.sources, &list.proposals, limit)
         }
@@ -240,7 +237,7 @@ fn stats_text(stats: &[Stat]) -> String {
 fn propose(client: &mut Client, arguments: &Value, by: &str) -> Result<String, String> {
     let manifest = client.manifest.clone();
     let view = view_of(&manifest, arguments, View::proposals)?;
-    let fields = view.sources().map(|(fields, _)| fields).unwrap_or_default();
+    let fields = view.sources().map_or_default(|(fields, _)| fields);
     let given = arguments.get("fields").and_then(Value::as_object).ok_or("give the entry's fields: fields")?;
     let mut taken = BTreeMap::new();
     for (id, value) in given {
@@ -353,7 +350,7 @@ fn cell_words(cell: &Value) -> String {
     match cell {
         Value::String(text) => one_line(text),
         Value::Null => String::new(),
-        Value::Object(tag) => tag.get("text").and_then(Value::as_str).map(one_line).unwrap_or_default(),
+        Value::Object(tag) => tag.get("text").and_then(Value::as_str).map_or_default(one_line),
         other => one_line(&other.to_string()),
     }
 }
@@ -361,7 +358,7 @@ fn cell_words(cell: &Value) -> String {
 /// A cell as words: a trend's last number (0.26), else as [`cell_words`].
 fn column_words(kind: ColumnKind, cell: &Value) -> String {
     match (kind, cell) {
-        (ColumnKind::Trend, Value::Array(numbers)) => numbers.last().map(cell_words).unwrap_or_default(),
+        (ColumnKind::Trend, Value::Array(numbers)) => numbers.last().map_or_default(cell_words),
         _ => cell_words(cell),
     }
 }
@@ -383,7 +380,7 @@ fn spans_text(list: &SpansList, limit: usize) -> String {
                 }
             })
             .collect();
-        let parent = row.parent.as_deref().map(|parent| format!(" · parent: {}", one_line(parent))).unwrap_or_default();
+        let parent = row.parent.as_deref().map_or_default(|parent| format!(" · parent: {}", one_line(parent)));
         let shown = if segments.is_empty() { "(as the rows under it)".to_owned() } else { segments.join("; ") };
         let _ = writeln!(text, "- {} · {}{parent} · {shown}", one_line(&row.id), one_line(&row.label));
     }
@@ -407,7 +404,7 @@ fn rows_text(columns: &[Column], list: &RowsList, limit: usize) -> String {
                 )
             })
             .collect();
-        let parent = row.parent.as_deref().map(|parent| format!(" · parent: {}", one_line(parent))).unwrap_or_default();
+        let parent = row.parent.as_deref().map_or_default(|parent| format!(" · parent: {}", one_line(parent)));
         let _ = writeln!(text, "- {} · {}{parent}", one_line(&row.id), cells.join(" · "));
     }
     if list.rows.is_empty() {
@@ -448,9 +445,9 @@ fn sources_text(fields: &[crate::manifest::Field], sources: &[Source], proposals
     let mut text = String::new();
     for source in sources.iter().take(limit) {
         let from = if source.from == crate::types::SourceFrom::Here { "added here" } else { "in the settings" };
-        let state = source.state.as_ref().map(|state| format!(" · {}", one_line(&state.text))).unwrap_or_default();
-        let read = source.read.map(|read| format!(" · read {}", time(read))).unwrap_or_default();
-        let count = source.count.map(|count| format!(" · {count} held")).unwrap_or_default();
+        let state = source.state.as_ref().map_or_default(|state| format!(" · {}", one_line(&state.text)));
+        let read = source.read.map_or_default(|read| format!(" · read {}", time(read)));
+        let count = source.count.map_or_default(|count| format!(" · {count} held"));
         let _ = writeln!(
             text,
             "- {} · {} · {from}{state}{read}{count}",
@@ -479,7 +476,7 @@ fn events_text(list: &EventsList, limit: usize) -> String {
     for event in list.events.iter().take(limit) {
         let place =
             if event.place.trim().is_empty() { String::new() } else { format!(" · at {}", one_line(&event.place)) };
-        let calendar = event.calendar.as_ref().map(|tag| format!(" · {}", one_line(&tag.text))).unwrap_or_default();
+        let calendar = event.calendar.as_ref().map_or_default(|tag| format!(" · {}", one_line(&tag.text)));
         let span = if event.all_day {
             format!("{} all day", &time(event.start)[..10])
         } else {

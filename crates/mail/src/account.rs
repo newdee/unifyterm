@@ -78,7 +78,7 @@ impl Proxy {
             ProxyKind::Socks5 => "socks5",
             ProxyKind::Http => "http",
         };
-        let login = self.login.as_ref().map(|(name, password)| format!("{name}:{password}@")).unwrap_or_default();
+        let login = self.login.as_ref().map_or_default(|(name, password)| format!("{name}:{password}@"));
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
         format!("{scheme}://{login}{host}:{}", self.port)
     }

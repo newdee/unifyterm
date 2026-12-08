@@ -1370,7 +1370,7 @@ impl Workspace {
             Some(file) => command.env(unifyterm_config::FILE_VARIABLE, file),
             None => command.env_remove(unifyterm_config::FILE_VARIABLE),
         }
-        let name = command.get_argv().first().map(|program| tab_name(&program.to_string_lossy())).unwrap_or_default();
+        let name = command.get_argv().first().map_or_default(|program| tab_name(&program.to_string_lossy()));
         Ok((TerminalView::start(command, &self.settings)?, name))
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1949,7 +1949,7 @@ impl Workspace {
             .filter(|one| self.settings.config.plugins.get(&one.name).is_none_or(|plugin| !plugin.pinned))
             .map(plugins::Shown::unread)
             .sum();
-        let key = self.settings.config.keys.plugins.first().map(|key| format!(" · {key}")).unwrap_or_default();
+        let key = self.settings.config.keys.plugins.first().map_or_default(|key| format!(" · {key}"));
         let later = &self.sources.later;
         let out = if later.is_empty() {
             String::new()

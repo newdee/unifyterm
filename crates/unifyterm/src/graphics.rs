@@ -182,7 +182,7 @@ impl Graphics {
             match base64::engine::general_purpose::STANDARD.decode(command.data.trim()) {
                 Ok(bytes) if arriving.data.len() + bytes.len() <= MOST_RECEIVED => arriving.data.extend(bytes),
                 _ => {
-                    let first = self.arriving.take().map(|arriving| arriving.first).unwrap_or_default();
+                    let first = self.arriving.take().map_or_default(|arriving| arriving.first);
                     return Self::answer(&first, Err(refusal("EINVAL", "bad or too much data")));
                 }
             }
@@ -466,7 +466,7 @@ mod tests {
         let mut graphics = Graphics::default();
         let asked = graphics.command(&format!("Ga=q,f=100,i=31;{}", b64(&png(2, 2))), CELL);
         assert_eq!(asked, [Effect::Reply("\x1b_Gi=31;OK\x1b\\".into())]);
-        assert!(graphics.numbers().is_empty());
+        assert_eq!(graphics.numbers(), Vec::<u32>::new());
     }
 
     #[test]
@@ -490,7 +490,7 @@ mod tests {
         graphics.command("Ga=d,d=i,i=1", CELL);
         assert_eq!(graphics.numbers(), [2]);
         graphics.command("Ga=d", CELL);
-        assert!(graphics.numbers().is_empty());
+        assert_eq!(graphics.numbers(), Vec::<u32>::new());
         // Raw images of 48 MiB each: the fifth pushes the total past 256 MiB, the oldest goes.
         let side = 3584_u32; // 3584 × 3584 × 4 = 49 MiB
         let pixels = b64(&vec![0; usize::try_from(side * side * 4).unwrap()]);

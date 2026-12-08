@@ -72,7 +72,7 @@ fn agents_see_the_tools_that_read_or_draft_and_never_one_that_sends() {
 fn a_plugin_that_does_not_start_has_no_tools_and_one_that_ended_starts_again() {
     let data = tempfile::tempdir().expect("a folder");
     let mut none = toolbox(data.path(), "gone", vec!["unifyterm-no-such-plugin".into()]);
-    assert!(none.list().is_empty());
+    assert_eq!(none.list(), Vec::<serde_json::Value>::new());
     assert!(none.said().iter().any(|line| line.starts_with("plugins.gone:") && line.contains("not found")));
     let refused = none.call("gone_chats", &json!({})).expect("its name is known");
     assert_eq!(refused["isError"], true, "{refused}");
@@ -118,7 +118,7 @@ fn where_the_person_lets_agents_send_a_tool_that_sends_is_given_counted_and_writ
     let mut drafting = toolbox(other.path(), "chat", fake(&[]));
     let refused = drafting.call("chat_send", &json!({})).expect("a plugin's name");
     assert_eq!(refused["isError"], true, "draft: not given");
-    assert!(Journal::at(other.path()).all().is_empty());
+    assert_eq!(Journal::at(other.path()).all(), Vec::<unifyterm_plugin::sent::Sent>::new());
     drafting.shutdown();
 }
 
@@ -214,7 +214,7 @@ fn a_send_the_plugin_says_may_have_gone_is_counted_and_said_so() {
     let mut refusing = asking_toolbox(other.path(), Some((Answer::No, std::time::Duration::ZERO)), &asked);
     let refused = refusing.call("chat_delete", &json!({"broken": true})).expect("a plugin's tool");
     assert!(text_of(&refused).contains("did not send"), "{refused}");
-    assert!(Journal::at(other.path()).all().is_empty());
+    assert_eq!(Journal::at(other.path()).all(), Vec::<unifyterm_plugin::sent::Sent>::new());
     tools.shutdown();
     refusing.shutdown();
 }

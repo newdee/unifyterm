@@ -1,5 +1,3 @@
-#![expect(clippy::float_cmp, reason = "the points and values compared are those given, not ones worked out")]
-
 use unifyterm_plugin::manifest::{XKind, YAxis, YKind};
 use unifyterm_plugin::types::{ChartMark, Series, SeriesList, SeriesPoints};
 
@@ -53,7 +51,7 @@ fn the_places_are_every_x_of_the_series_shown_once_and_a_category_s_are_its_name
     assert_eq!(chart.shown("A-TI"), [0], "found by title, case aside");
     chart.categories = vec!["GET /cart".into(), "GET /items".into()];
     assert_eq!(chart.places(XKind::Category, &[]), [0., 1.]);
-    assert!(Chart::default().places(XKind::Time, &[]).is_empty());
+    assert_eq!(Chart::default().places(XKind::Time, &[]), Vec::<f64>::new());
 }
 
 #[test]

@@ -1104,15 +1104,14 @@ impl PluginPanel {
                     .installed
                     .iter()
                     .find(|one| &one.name == name)
-                    .map(|one| {
+                    .map_or_default(|one| {
                         one.listed()
                             .iter()
                             .enumerate()
                             .map(|(at, view)| format!("{} {}", at + 1, view.title))
                             .collect::<Vec<_>>()
                             .join(" · ")
-                    })
-                    .unwrap_or_default();
+                    });
                 format!("Which view of {name}? {views} · Esc: none")
             }
             Choosing::Key { name, view } => format!(
