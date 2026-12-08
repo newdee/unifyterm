@@ -11970,17 +11970,17 @@ SOFTWARE.
 ====================================================================
 MIT License (MIT)
 Used by:
-  unifyterm-assist 0.35.1
-  unifyterm-config 0.35.1
-  unifyterm-history 0.35.1
-  unifyterm-mail 0.35.1
-  unifyterm-plugin 0.35.1
-  unifyterm-process 0.35.1
-  unifyterm-programs 0.35.1
-  unifyterm-rich 0.35.1
-  unifyterm-secrets 0.35.1
-  unifyterm 0.35.1
-  ut 0.35.1
+  unifyterm-assist 0.36.0
+  unifyterm-config 0.36.0
+  unifyterm-history 0.36.0
+  unifyterm-mail 0.36.0
+  unifyterm-plugin 0.36.0
+  unifyterm-process 0.36.0
+  unifyterm-programs 0.36.0
+  unifyterm-rich 0.36.0
+  unifyterm-secrets 0.36.0
+  unifyterm 0.36.0
+  ut 0.36.0
   base64-simd 0.8.0  https://github.com/Nugine/simd
   blade-graphics 0.7.1  https://github.com/kvark/blade
   blade-macros 0.3.0  https://github.com/kvark/blade
