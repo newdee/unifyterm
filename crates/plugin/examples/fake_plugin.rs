@@ -28,6 +28,8 @@
 //! --long             write a line longer than a message may be before each answer
 //! --deaf             read nothing more after the hello (and end a minute later)
 //! --till-eof         answer shutdown but end only when its standard input closes
+//! --open-path PATH   "Sign in" asks UnifyTerm to open this file or folder (`host/open {path}`, 0.35)
+//!                    in place of the sign-in page
 //!
 //! `FAKE_PLUGIN_SLOW=MS` in its environment is `--slow MS`. `FAKE_PLUGIN_IMAGE=URL` puts the image of
 //! Alex's article at that address. `FAKE_PLUGIN_DIFF` adds a change, as a diff, to Alex's
@@ -69,6 +71,7 @@ struct Asked {
     notify_every: Option<u64>,
     change_every: Option<u64>,
     manifest_change: Option<u64>,
+    open_path: Option<String>,
     wrong: Vec<Wrong>,
 }
 
@@ -93,6 +96,7 @@ fn asked() -> Asked {
             "--notify-every" => asked.notify_every = number(),
             "--change-every" => asked.change_every = number(),
             "--manifest-change" => asked.manifest_change = number(),
+            "--open-path" => asked.open_path = args.next(),
             "--garbage" => asked.wrong.push(Wrong::Garbage),
             "--stderr" => asked.wrong.push(Wrong::Stderr),
             "--sloppy" => asked.wrong.push(Wrong::Sloppy),
@@ -373,7 +377,12 @@ fn said(outcome: Result<Value, String>) -> String {
 }
 
 /// What an action does: a note of it (UnifyTerm's secrets and browser asked for on the way).
-fn run(params: &Value, out: &Mutex<std::io::Stdout>, lines: &mut Lines<'_>) -> Result<Value, (i64, String)> {
+fn run(
+    params: &Value,
+    asked: &Asked,
+    out: &Mutex<std::io::Stdout>,
+    lines: &mut Lines<'_>,
+) -> Result<Value, (i64, String)> {
     match params.get("action").and_then(Value::as_str) {
         Some("reply") => {
             let body = params.pointer("/compose/body").and_then(Value::as_str).unwrap_or_default();
@@ -384,7 +393,11 @@ fn run(params: &Value, out: &Mutex<std::io::Stdout>, lines: &mut Lines<'_>) -> R
         Some("jump") => Ok(json!({"note": "there", "open": {"view": "mentions", "item": "m1"}})),
         Some("login") => {
             let kept = said(ask_host(out, lines, "secret/set", &json!({"name": "token", "value": "fake-token-1"})));
-            let opened = said(ask_host(out, lines, "host/open", &json!({"url": "https://example.com/fake-sign-in"})));
+            let open = asked
+                .open_path
+                .as_ref()
+                .map_or_else(|| json!({"url": "https://example.com/fake-sign-in"}), |path| json!({"path": path}));
+            let opened = said(ask_host(out, lines, "host/open", &open));
             Ok(json!({"note": format!("token kept: {kept}; sign-in page: {opened}")}))
         }
         Some("whoami") => {
@@ -539,7 +552,7 @@ fn answer(
                 .map_err(|error| (1, error.to_string()))?;
             Ok(json!({"path": path}))
         }
-        "action/run" => run(params, out, lines),
+        "action/run" => run(params, asked, out, lines),
         "events/list" => Ok(events(params)),
         method if method.starts_with("sources/") => {
             let folder = data_dir.lock().expect("lock poisoned").clone();

@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use unifyterm_config::Plugin;
-use unifyterm_plugin::host::Host;
+use unifyterm_plugin::host::{Host, Open};
 use unifyterm_plugin::manifest::Manifest;
 use unifyterm_plugin::runtime::{self, Event, Request, Restart, Spec, Stop};
 use unifyterm_plugin::types::Color;
@@ -192,8 +192,9 @@ pub(crate) struct Came {
     pub(crate) note: Option<Note>,
     /// The views whose items changed.
     pub(crate) views_changed: Vec<Changed>,
-    /// Addresses to open in the browser: a plugin asked, just after the person ran its action.
-    pub(crate) opens: Vec<String>,
+    /// What to open (an address in the browser, a file with the system): a plugin asked, just after
+    /// the person ran its action.
+    pub(crate) opens: Vec<Open>,
     /// What the plugins said to their open views (a log's lines, a chart's points), in order: the
     /// plugin, and what it said.
     pub(crate) logs: Vec<(String, ViewNotice)>,
@@ -448,7 +449,7 @@ impl Plugins {
                     one.keep_line(line);
                     came.logged = true;
                 }
-                Told::Event(Event::Open(url)) => came.opens.push(url),
+                Told::Event(Event::Open(open)) => came.opens.push(open),
                 Told::Event(Event::Notice(notice)) => match notice {
                     Notice::Badge(badge) => {
                         came.changed |= one.counts.insert(badge.view, badge.count) != Some(badge.count);
@@ -674,11 +675,15 @@ mod tests {
             Plugins::start(&settings("[plugins.feishu]\ncommand = [\"x\"]"), &Given::default(), None, "test");
         let (send, told) = mpsc::channel();
         plugins.told = told;
-        let open = |url: &str| ("feishu".to_owned(), Told::Event(Event::Open(url.into())));
-        send.send(open("https://example.com/a")).expect("sent");
-        send.send(open("https://example.com/b")).expect("sent");
+        let open = |open: Open| ("feishu".to_owned(), Told::Event(Event::Open(open)));
+        send.send(open(Open::Url("https://example.com/a".into()))).expect("sent");
+        send.send(open(Open::Path("/a/file.txt".into()))).expect("sent");
         let came = plugins.take(Instant::now());
-        assert_eq!(came.opens, ["https://example.com/a", "https://example.com/b"], "in the order asked");
+        assert_eq!(
+            came.opens,
+            [Open::Url("https://example.com/a".into()), Open::Path("/a/file.txt".into())],
+            "in the order asked"
+        );
         assert!(!came.changed && came.note.is_none(), "nothing else changes");
         assert!(plugins.take(Instant::now()).opens.is_empty(), "given once");
     }

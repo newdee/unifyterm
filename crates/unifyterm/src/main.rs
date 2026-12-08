@@ -907,9 +907,13 @@ impl Workspace {
                             side.view_changed(&changed.plugin, &changed.view, cx);
                         }
                     });
-                    // A sign-in page a plugin asked for, just after the person ran its action.
-                    for url in &came.opens {
-                        cx.open_url(url);
+                    // A sign-in page, or a file, a plugin asked for just after the person ran its
+                    // action. Started by the window, so it stays when the plugin is stopped.
+                    for open in &came.opens {
+                        match open {
+                            unifyterm_plugin::host::Open::Url(url) => cx.open_url(url),
+                            unifyterm_plugin::host::Open::Path(path) => cx.open_with_system(path),
+                        }
                     }
                     if came.changed {
                         // A plugin that said hello gives its views keys: bound now.

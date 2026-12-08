@@ -9,7 +9,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::client::{Client, NoAnswer};
-use crate::host::Host;
+use crate::host::{Host, Open};
 use crate::manifest::Manifest;
 use crate::types::{
     ActionDone, ActionRunParams, EventsList, EventsListParams, FileGetParams, FileGot, InitializeParams, ItemsList,
@@ -104,8 +104,9 @@ pub enum Event {
     Log(String),
     /// It is not running: why, and how long until it is started again (`None`: it was stopped).
     Down { why: String, again_in: Option<Duration> },
-    /// An address to open in the system's browser: asked just after the person ran an action.
-    Open(String),
+    /// An address for the system's browser, or a file or folder for the program the system opens it
+    /// with: asked just after the person ran an action.
+    Open(Open),
 }
 
 /// What the window asks of a plugin.
@@ -296,8 +297,8 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
             let slow = matches!(request.ask, Ask::Action(_) | Ask::SourceSave(_) | Ask::SourceRemove { .. });
             let within = if slow { spec.act_within } else { spec.answer_within };
             let asked = ask(&mut client, &spec.host, request.ask, within);
-            for url in spec.host.opens() {
-                tell(Event::Open(url));
+            for open in spec.host.opens() {
+                tell(Event::Open(open));
             }
             match asked {
                 Ok(answer) => {
@@ -329,8 +330,8 @@ fn listen(mut client: Client, spec: &Spec, stop: &Stop, asks: &Receiver<Request>
         for line in client.said() {
             tell(Event::Log(line));
         }
-        for url in spec.host.opens() {
-            tell(Event::Open(url));
+        for open in spec.host.opens() {
+            tell(Event::Open(open));
         }
         if stop.stopped() {
             client.shutdown();

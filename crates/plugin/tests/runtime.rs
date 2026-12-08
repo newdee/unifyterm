@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{fake, hello, host};
 use unifyterm_plugin::entries::{Edit, Entered, Saved};
+use unifyterm_plugin::host::Open;
 use unifyterm_plugin::runtime::{self, Answer, Ask, Event, Request, Restart, Spec, Stop};
 use unifyterm_plugin::types::{ActionRunParams, ItemsListParams, SourceFrom, SourceValue, SourcesListParams};
 use unifyterm_plugin::wire::Notice;
@@ -247,10 +248,31 @@ fn a_plugin_keeps_its_token_and_opens_the_browser_while_it_runs_an_action() {
     assert_eq!(note(plugin.ask(run("login"))), "token kept: done; sign-in page: done", "asked while it was waited for");
     let seen = plugin.until(|events| events.iter().any(|event| matches!(event, Event::Open(_))));
     let opened: Vec<&Event> = seen.iter().filter(|event| matches!(event, Event::Open(_))).collect();
-    assert_eq!(opened, [&Event::Open("https://example.com/fake-sign-in".into())], "{seen:?}");
+    assert_eq!(opened, [&Event::Open(Open::Url("https://example.com/fake-sign-in".into()))], "{seen:?}");
     assert_eq!(note(plugin.ask(run("whoami"))), "signed in with fake-token-1");
     assert_eq!(note(plugin.ask(run("logout"))), "signed out: done");
     assert_eq!(note(plugin.ask(run("whoami"))), "not signed in");
+    let _ = plugin.stop();
+}
+
+#[test]
+fn a_plugin_has_a_file_it_names_opened_by_the_host_while_it_runs_an_action() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("notes.txt");
+    std::fs::write(&file, "x").expect("a file");
+    let path = file.to_string_lossy().into_owned();
+    let plugin = running(fake(&["--open-path", &path]));
+    plugin.until(|events| ups(events) == 1);
+    assert_eq!(note(plugin.ask(run("login"))), "token kept: done; sign-in page: done");
+    let seen = plugin.until(|events| events.iter().any(|event| matches!(event, Event::Open(_))));
+    let opened: Vec<&Event> = seen.iter().filter(|event| matches!(event, Event::Open(_))).collect();
+    assert_eq!(opened, [&Event::Open(Open::Path(file))], "{seen:?}");
+    let _ = plugin.stop();
+    let gone = folder.path().join("gone.txt").to_string_lossy().into_owned();
+    let plugin = running(fake(&["--open-path", &gone]));
+    plugin.until(|events| ups(events) == 1);
+    let said = note(plugin.ask(run("login")));
+    assert!(said.ends_with(&format!("sign-in page: refused: there is nothing at {gone} (-32000)")), "{said}");
     let _ = plugin.stop();
 }
 

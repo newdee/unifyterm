@@ -1,13 +1,15 @@
 //! What a plugin may ask of UnifyTerm (`docs/plan-plugins.md`, section 8), and the rules each ask
 //! keeps to: its own secrets (`secret/get`, `secret/set`, `secret/delete`: sealed in UnifyTerm's
-//! secrets, apart from every other plugin's and the mail's), and the system's browser
-//! (`host/open`: only an `http` or `https` address, and only within [`OPEN_WITHIN`] of the person
-//! running one of its actions, once for each), and asking the person whether to go on
+//! secrets, apart from every other plugin's and the mail's), the system's browser or the program
+//! the system opens a file with (`host/open`: an `http` or `https` address, or a file or folder
+//! that is there, given whole; only within [`OPEN_WITHIN`] of the person running one of its
+//! actions, once for each), and asking the person whether to go on
 //! (`person/confirm`: only from a tool, where the agent's program can ask; [`crate::confirm`]).
 //!
 //! Asked while UnifyTerm waits for one of its answers too: a plugin that needs its token to answer
 //! asks for it first.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,19 +22,28 @@ use crate::confirm::{Answered, Asked, Confirm};
 use crate::types::{HostOpen, SecretGot, SecretName, SecretSet};
 use crate::wire::{INVALID_PARAMS, METHOD_NOT_FOUND, RpcError};
 
-/// How long after the person ran one of its actions a plugin may open the browser.
+/// How long after the person ran one of its actions a plugin may open the browser, or a file.
 pub const OPEN_WITHIN: Duration = Duration::from_secs(10);
 /// JSON-RPC's code for an ask UnifyTerm understood and refused, or could not do.
 pub const REFUSED: i64 = -32000;
-/// The longest address opened.
+/// The longest address, or path, opened.
 const URL_MOST: usize = 8 * 1024;
 
+/// What a plugin asked UnifyTerm to open, and was let.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Open {
+    /// An address, for the system's browser.
+    Url(String),
+    /// A file or folder, for the program the system opens it with (a folder: its file manager).
+    Path(PathBuf),
+}
+
 /// What is shared with the side that runs the plugin: when the person last ran one of its
-/// actions, and the addresses to open.
+/// actions, and what to open.
 #[derive(Debug, Default)]
 struct Shared {
     acted: Option<Instant>,
-    opens: Vec<String>,
+    opens: Vec<Open>,
 }
 
 /// Answers a plugin's asks.
@@ -72,14 +83,14 @@ impl Host {
         &self.confirm
     }
 
-    /// The person ran one of its actions now: it may open the browser for a moment.
+    /// The person ran one of its actions now: it may open the browser, or a file, for a moment.
     pub fn acted(&self) {
         self.shared().acted = Some(Instant::now());
     }
 
-    /// The addresses it asked to open, and was let, since the last time.
+    /// What it asked to open, and was let, since the last time.
     #[must_use]
-    pub fn opens(&self) -> Vec<String> {
+    pub fn opens(&self) -> Vec<Open> {
         std::mem::take(&mut self.shared().opens)
     }
 
@@ -107,7 +118,17 @@ impl Host {
             }
             "host/open" => {
                 let asked: HostOpen = read(method, params)?;
-                self.open(asked.url)?;
+                let open = match (asked.url, asked.path) {
+                    (Some(url), None) => web(url)?,
+                    (None, Some(path)) => there(path)?,
+                    _ => {
+                        return Err(RpcError {
+                            code: INVALID_PARAMS,
+                            message: "host/open: give exactly one of url and path".to_owned(),
+                        });
+                    }
+                };
+                self.open(open)?;
                 Ok(Value::Null)
             }
             "person/confirm" => {
@@ -144,24 +165,42 @@ impl Host {
         work(&secrets, &self.owner).map_err(|error| refused(&format!("{error:#}")))
     }
 
-    /// Lets `url` be opened when it is a web address and the person ran an action just now; the
-    /// action lets one address be opened.
-    fn open(&self, url: String) -> Result<(), RpcError> {
-        let lower = url.to_ascii_lowercase();
-        let web = (lower.starts_with("https://") || lower.starts_with("http://"))
-            && url.len() <= URL_MOST
-            && !url.chars().any(char::is_control);
-        if !web {
-            return Err(refused("only an http or https address is opened"));
-        }
+    /// Lets `open` be opened when the person ran an action just now; the action lets one thing be
+    /// opened.
+    fn open(&self, open: Open) -> Result<(), RpcError> {
         let mut shared = self.shared();
         if shared.acted.is_none_or(|acted| acted.elapsed() > OPEN_WITHIN) {
-            return Err(refused("the browser is opened only just after the person runs one of the plugin's actions"));
+            return Err(refused("it is opened only just after the person runs one of the plugin's actions"));
         }
         shared.acted = None;
-        shared.opens.push(url);
+        shared.opens.push(open);
         Ok(())
     }
+}
+
+/// `url` to open, when it is a web address.
+fn web(url: String) -> Result<Open, RpcError> {
+    let lower = url.to_ascii_lowercase();
+    let web = (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() <= URL_MOST
+        && !url.chars().any(char::is_control);
+    if web { Ok(Open::Url(url)) } else { Err(refused("only an http or https address is opened")) }
+}
+
+/// `path` to open, when it is a whole path to a file or folder that is there. It is given to the
+/// system as a path, never in a shell's words.
+fn there(path: String) -> Result<Open, RpcError> {
+    if path.len() > URL_MOST || path.chars().any(char::is_control) {
+        return Err(refused("a path is opened only when it is a path"));
+    }
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err(refused(&format!("{} is not a whole path (from the top of a drive)", path.display())));
+    }
+    if !Path::exists(&path) {
+        return Err(refused(&format!("there is nothing at {}", path.display())));
+    }
+    Ok(Open::Path(path))
 }
 
 fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
@@ -217,6 +256,7 @@ mod tests {
         assert_eq!(code("secret/set", json!({"name": "x", "value": 5})), INVALID_PARAMS, "a value not text");
         assert_eq!(code("secret/get", Value::Null), INVALID_PARAMS, "no params at all");
         assert_eq!(code("host/open", json!({"url": ["https://x.com"]})), INVALID_PARAMS);
+        assert_eq!(code("host/open", json!({"path": 5})), INVALID_PARAMS, "a path not text");
         assert_eq!(code("person/confirm", json!({})), INVALID_PARAMS, "no message");
         assert_eq!(
             host.serve("person/confirm", json!({"message": "Delete?"})),
@@ -241,12 +281,44 @@ mod tests {
         assert_eq!(open(&format!("{longest}a")).expect_err("too long").code, REFUSED, "one byte too long");
         assert_eq!(open("HTTPS://example.com/login"), Ok(Value::Null), "after an action");
         assert_eq!(open("https://example.com/again").expect_err("once").code, REFUSED, "one address an action");
-        assert_eq!(host.opens(), ["HTTPS://example.com/login"]);
+        assert_eq!(host.opens(), [Open::Url("HTTPS://example.com/login".into())]);
         assert!(host.opens().is_empty(), "given once");
         host.acted();
         assert_eq!(open(&longest), Ok(Value::Null), "the longest address");
-        assert_eq!(host.opens()[0].len(), URL_MOST);
+        assert_eq!(host.opens(), [Open::Url(longest)]);
         host.shared().acted = Some(Instant::now().checked_sub(OPEN_WITHIN + Duration::from_secs(1)).expect("then"));
         assert_eq!(open("https://example.com/late").expect_err("too late").code, REFUSED);
+    }
+
+    #[test]
+    fn a_file_or_folder_that_is_there_opens_once_just_after_an_action() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("notes.txt");
+        std::fs::write(&file, "x").expect("a file");
+        let host = Host::new("files", None);
+        let open = |path: &Path| host.serve("host/open", json!({"path": path}));
+        assert_eq!(open(&file).expect_err("no action yet").code, REFUSED);
+        host.acted();
+        let missing = folder.path().join("gone.txt");
+        let said = open(&missing).expect_err("not there");
+        assert_eq!((said.code, said.message), (REFUSED, format!("there is nothing at {}", missing.display())));
+        for bad in [Path::new("notes.txt"), Path::new("./notes.txt"), Path::new("")] {
+            assert_eq!(open(bad).expect_err("not whole").code, REFUSED, "{}", bad.display());
+        }
+        #[cfg(windows)]
+        assert_eq!(open(Path::new("/Windows")).expect_err("no drive").code, REFUSED, "a path from no drive's top");
+        let broken = format!("{}\n", file.display());
+        assert_eq!(host.serve("host/open", json!({"path": broken})).expect_err("a line end").code, REFUSED);
+        assert_eq!(open(&file), Ok(Value::Null), "after an action");
+        assert_eq!(open(folder.path()).expect_err("once").code, REFUSED, "one thing an action, a file or an address");
+        assert_eq!(host.opens(), [Open::Path(file.clone())]);
+        host.acted();
+        assert_eq!(open(folder.path()), Ok(Value::Null), "a folder");
+        assert_eq!(host.opens(), [Open::Path(folder.path().to_path_buf())]);
+        host.acted();
+        let both = host.serve("host/open", json!({"url": "https://example.com", "path": file}));
+        assert_eq!(both.expect_err("both").code, INVALID_PARAMS, "exactly one");
+        assert_eq!(host.serve("host/open", json!({})).expect_err("neither").code, INVALID_PARAMS);
+        assert_eq!(open(&file), Ok(Value::Null), "the action is not used up by an ask it refused");
     }
 }

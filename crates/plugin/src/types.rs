@@ -1060,12 +1060,16 @@ pub struct SecretSet {
     pub value: String,
 }
 
-/// `host/open`: an address for the system's browser (a sign-in page), shortly after the person
-/// ran one of the plugin's actions.
+/// `host/open`, shortly after the person ran one of the plugin's actions: exactly one of an
+/// address for the system's browser (a sign-in page) and, since 0.35, a file or folder for the
+/// program the system opens it with (UnifyTerm starts it, so it stays when the plugin stops).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HostOpen {
-    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[cfg(test)]
