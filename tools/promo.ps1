@@ -4,13 +4,17 @@
 # with ffmpeg. Nothing is mocked up, and nothing touches the user's own data:
 # every scene has a throwaway data directory and settings file.
 #
-#   pwsh tools/promo.ps1 [-Cut first|fifth] [-Exe target/release/unifyterm.exe] [-Out docs/media] [-Stills site/img] [-Narrate] [-Only s2,s3]
+#   pwsh tools/promo.ps1 [-Cut first|fifth|sixth] [-Exe target/release/unifyterm.exe] [-Out docs/media] [-Stills site/img] [-Narrate] [-Only s2,s3]
 #
 # Two videos. `first` (0.2.4: the commands, the history, pictures, a model's explanation, the agents,
 # the settings) is the README's GIF; its voice is edge-tts. `fifth` (0.20: each plugin of ut-plugins,
 # its plugins from PROMO_PLUGINS) is the site's video; its voice is VoiceStudio's on this machine
 # (tools/voicestudio.ps1), with a quiet pad made here under it (tools/promo/music.ps1). The videos
-# made for 0.3 to 0.14 were taken out of this script on 2026-12-02 (git history has them).
+# made for 0.3 to 0.14 were taken out of this script on 2026-12-02 (git history has them). `sixth` (0.37:
+# every plugin of ut-plugins, each shown in full) is the full video: its cards and captions in each
+# language, its voice VoiceStudio's a little slower (-Speed 0.85), a short crossfade between scenes;
+# it writes OUT/unifyterm-promo-6-zh.mp4 and -en.mp4 (always with -Narrate) and a short English cut for
+# X (OUT/unifyterm-promo-6-x.mp4, at most 2:20) with its GIF.
 # Writes OUT/unifyterm-promo.mp4 and OUT/unifyterm-promo.gif (the first: no sound); the fifth video's
 # files are named unifyterm-promo-5, its mp4 with the pad. With -Narrate also OUT/<name>-zh.mp4 and
 # -en.mp4. With -Stills (first video), also one picture of the window for each scene (the site's
@@ -18,7 +22,7 @@
 # media.png, explain.png, agents.png, settings.png. Needs ffmpeg and Microsoft Edge (for the cards).
 # -Only records the scenes named and joins them alone, without the cards: for trying a scene out.
 param(
-    [ValidateSet('first', 'fifth')][string]$Cut = 'first',
+    [ValidateSet('first', 'fifth', 'sixth')][string]$Cut = 'first',
     [string]$Exe = (Join-Path (Split-Path $PSScriptRoot) 'target/release/unifyterm.exe'),
     [string]$Out = (Join-Path (Split-Path $PSScriptRoot) 'docs/media'),
     [string]$Stills = '',
@@ -27,6 +31,8 @@ param(
     [string[]]$Only = @()
 )
 $ErrorActionPreference = 'Stop'
+# The sixth video is its voices: always narrated.
+if ($Cut -eq 'sixth') { $Narrate = $true }
 # -Only a,b through pwsh -File comes as one word: the scenes are the parts between its commas.
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $root = Split-Path $PSScriptRoot
@@ -72,7 +78,11 @@ try {
     # Larger letters than the default: the window is shown smaller in the video and the GIF.
     $big = "[font]`nsize = 20`n"
     # The words on the cards, one line a scene (written by an agent from the README, checked against it).
-    $caption = if ($Cut -eq 'fifth') { @{
+    # The sixth video's words (tools/promo/sixth-words.json): the line over each scene and what is said, in each
+    # language. Its scenes are joined once for each language, with that language's cards and captions.
+    $words6 = if ($Cut -eq 'sixth') { Get-Content (Join-Path $PSScriptRoot 'promo/sixth-words.json') -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable } else { $null }
+    $captions6 = if ($words6) { [ordered]@{ en = $words6.captions.en; zh = $words6.captions.zh } } else { [ordered]@{} }
+    $caption = if ($Cut -eq 'sixth') { $captions6.en } elseif ($Cut -eq 'fifth') { @{
         # The fifth video's words: one line for each plugin, written from the plugins' READMEs.
         subtitle = 'Six plugins, used in the terminal'
         points   = 'Docker &middot; Processes &middot; GitHub &middot; Calendars &middot; RSS &middot; Feishu'
@@ -100,7 +110,16 @@ try {
     # What is said over each part, one line a part, in each language (written by an agent from the README).
     # With -Narrate each language's lines are spoken (edge-tts: the words go to Microsoft's speech service)
     # and each part lasts until its longest line is said; OUT/unifyterm-promo-<language>.mp4 has that voice.
-    $narration = if ($Cut -eq 'fifth') { [ordered]@{
+    # The voice of a language's lines: VoiceStudio's saved voice, and how fast (the sixth video a little slower than the fifth: it spoke too fast).
+    function Get-Spoken([string]$voice, [hashtable]$lines) {
+        $all = @{ engine = 'voicestudio'; voice = $voice; speed = 0.85 }
+        foreach ($key in $lines.Keys) { $all[$key] = $lines[$key] }
+        $all
+    }
+    $narration = if ($Cut -eq 'sixth') { [ordered]@{
+        zh = Get-Spoken 'UnifyTerm 中文旁白' $words6.narration.zh
+        en = Get-Spoken 'UnifyTerm English narrator' $words6.narration.en
+    } } elseif ($Cut -eq 'fifth') { [ordered]@{
         zh = @{
             engine = 'voicestudio'
             voice  = 'UnifyTerm 中文旁白'
@@ -160,12 +179,13 @@ try {
     if ($Narrate) {
         foreach ($language in $narration.Keys) {
             $lines = $narration[$language]
-            foreach ($part in $lines.Keys | Where-Object { $_ -notin 'voice', 'engine' }) {
+            # With -Only, the lines of the scenes named alone (and none of the cards).
+            foreach ($part in $lines.Keys | Where-Object { $_ -notin 'voice', 'engine', 'speed' -and (-not $Only -or $_ -in $Only) }) {
                 $spoken = 0
                 if ($lines.engine -eq 'voicestudio') {
                     # VoiceStudio on this machine, in the voice the owner chose: nothing goes over the network.
                     $wav = Join-Path $work "say-$language-$part.wav"
-                    pwsh -NoProfile -File (Join-Path $PSScriptRoot 'voicestudio.ps1') -Voice $lines.voice -Text $lines[$part] -Out $wav -Language $language | Out-Null
+                    pwsh -NoProfile -File (Join-Path $PSScriptRoot 'voicestudio.ps1') -Voice $lines.voice -Text $lines[$part] -Out $wav -Language $language -Speed ($lines.speed ?? 1.0) | Out-Null
                     if (Test-Path $wav) { $spoken = [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $wav 2>$null) }
                     if ($spoken -le 0) { throw "promo: VoiceStudio said nothing for $language $part" }
                 } else {
@@ -178,7 +198,8 @@ try {
                     }
                     if ($spoken -le 0) { throw "promo: edge-tts said nothing for $language $part" }
                 }
-                $seconds = $spoken + 0.9
+                # The sixth video's parts overlap by its crossfade (0.5 s): a line is said before its part fades out.
+                $seconds = $spoken + 0.9 + $(if ($Cut -eq 'sixth') { 0.5 } else { 0 })
                 $least[$part] = [math]::Max($seconds, ($least[$part] ?? 0))
             }
         }
@@ -233,7 +254,8 @@ try {
         finally { Pop-Location; Remove-Item Env:UNIFYTERM_DATA_DIR -ErrorAction SilentlyContinue }
     }
     # One scene as video: its frames on its backdrop, the last held for $hold seconds.
-    function Join-Scene([string]$scene, [string]$backdrop, [double]$hold) {
+    # With -Fit the window's picture (a window of another size than the others) is scaled into the place, not cut to it.
+    function Join-Scene([string]$scene, [string]$backdrop, [double]$hold, [switch]$Fit) {
         $frames = @(Get-ChildItem $work -Filter "$scene-0*.png" | Sort-Object Name)
         if (-not $frames) { throw "promo: no pictures for $scene" }
         $hold = [math]::Max($hold, ($least[$scene] ?? 0) - $frames.Count / $fps)
@@ -242,7 +264,8 @@ try {
         $lines += "file '$($frames[-1].FullName -replace '\\', '/')'"; $lines += "duration $hold"; $lines += "file '$($frames[-1].FullName -replace '\\', '/')'"
         [IO.File]::WriteAllLines($list, $lines)
         $clip = Join-Path $work "$scene.mp4"
-        ffmpeg -v error -y -i $backdrop -f concat -safe 0 -i $list -filter_complex "[1:v]crop=960:620:8:31,fps=$fps[w];[0:v][w]overlay=160:72,format=yuv420p,fade=t=in:st=0:d=0.3[v]" -map '[v]' -r $fps $clip
+        $cut = if ($Fit) { 'crop=iw-16:ih-39:8:31,scale=960:620:force_original_aspect_ratio=decrease,pad=960:620:(ow-iw)/2:(oh-ih)/2:color=0x121211' } else { 'crop=960:620:8:31' }
+        ffmpeg -v error -y -i $backdrop -f concat -safe 0 -i $list -filter_complex "[1:v]$cut,fps=$fps[w];[0:v][w]overlay=160:72,format=yuv420p,fade=t=in:st=0:d=0.3[v]" -map '[v]' -r $fps $clip
         $clip
     }
     # The window's own picture at one moment of a scene (the last frame unless told which), without the frame around it.
@@ -284,8 +307,8 @@ try {
     }
 
     $clips = @()
-    # 1. The name and what it is.
-    if (-not $Only) {
+    # 1. The name and what it is (the sixth video's cards are made for each language, after its scenes).
+    if (-not $Only -and $Cut -ne 'sixth') {
         $title = Save-Card 'title' "<div style='height:720px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px'><div style='width:200px;height:200px'>$mark</div><div style='font-size:76px;font-weight:700;letter-spacing:-2px;color:#ece7dc'>Unify<b>Term</b></div><div style='font-size:30px;opacity:.9'>$($caption.subtitle)</div><div style='font-size:21px;opacity:.6'>$($caption.points)</div></div>"
         $clips += Join-Card $title 3.2 'c-title' 'title'
     }
@@ -545,15 +568,290 @@ try {
         $clips += Join-Scene 'feishu' (Save-Backdrop 'b-feishu' $caption.feishu) 1.2
     }
     Remove-Item $plugins -Recurse -Force -ErrorAction SilentlyContinue
+    } elseif ($Cut -eq 'sixth') {
+    # The sixth video: every plugin of ut-plugins, from PROMO_PLUGINS (a checkout of ut-plugins at its
+    # newest releases, built with `cargo build --release --workspace --bins --examples`). Each plugin is
+    # shown over made-up data on the demo drive: the tests' pretend programs over made-up worlds (docker,
+    # gh, lark; and the demo kits of tailscale, temporal, mcp, ssh, discovery), made-up repositories
+    # (tools/promo/git-world.ps1), a made-up SQLite file (tools/promo/db-world.ps1), made-up calendars
+    # served on 127.0.0.1, the owner's site's feed. The procs scene shows this machine's process names
+    # (the owner agreed, 2026-12-02), with its details closed and its connections never opened; the files
+    # scene never opens Places (it names the home folder). Look at every frame before the video goes out.
+    # Each settings file names a key_command: no scene reads or makes a key in this machine's keychain.
+    function Wanted([string]$scene) { -not $Only -or $Only -contains $scene }
+    $scenes6 = [Collections.Generic.List[string]]::new()
+    function Record-Plugin([string]$scene, [string]$toml, [string]$keys) {
+        $config = "${drive}:\settings.toml"
+        $noColor = $env:NO_COLOR; Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue
+        $secrets = "[secrets]`nkey_command = [`"cmd`", `"/c`", `"echo a key printed for the video only`"]`n"
+        try { Record $scene ($toml + $secrets) $keys @{} $config }
+        finally {
+            if ($null -ne $noColor) { $env:NO_COLOR = $noColor }
+            Remove-Item $config -ErrorAction SilentlyContinue
+        }
+        $scenes6.Add($scene)
+    }
+    function Theme([string]$name) { "[theme]`nname = `"$name`"`n" }
+    $repo = $env:PROMO_PLUGINS
+    if (-not $repo -or -not (Test-Path (Join-Path $repo 'target\release\unifyterm-git.exe'))) {
+        throw 'promo: PROMO_PLUGINS names no ut-plugins checkout built with cargo build --release --workspace --bins --examples (the sixth video records its plugins)'
+    }
+    # The plugins and the pretend programs on the demo drive: the settings name no path of this machine.
+    $plugins = "${drive}:\plugins"; New-Item -ItemType Directory -Force $plugins | Out-Null
+    Get-ChildItem (Join-Path $repo 'target\release') -Filter 'unifyterm-*.exe' | Copy-Item -Destination $plugins
+    Get-ChildItem (Join-Path $repo 'target\release\examples') -Filter 'fake_*.exe' | Copy-Item -Destination $plugins
+    $names6 = @(Get-ChildItem $plugins -Filter 'unifyterm-*.exe' | ForEach-Object { $_.BaseName -replace '^unifyterm-', '' })
+    function Plugin([string]$name, [string]$settings, [string]$locale = 'en') {
+        "[plugins.$name]`ncommand = [`"${drive}:\\plugins\\unifyterm-$name.exe`"]`nbackground = true`npinned = true`n[plugins.$name.settings]`nlocale = `"$locale`"`n$settings"
+    }
+    # The one plugin of a scene, opened from the plugins' page (each scene's settings have that one alone).
+    $open = '{WAIT:2500}{KEY:CTRL+SHIFT+P}{WAIT:1500}{ENTER}'
+
+    # The plugins' page: every plugin installed, one after another with what it is and does.
+    if (Wanted 'page') {
+        $script:frame = 0
+        $toml = (Theme 'paper-dark') + (($names6 | ForEach-Object { "[plugins.$_]`ncommand = [`"${drive}:\\plugins\\unifyterm-$_.exe`"]`n" }) -join '')
+        $keys = '{WAIT:2500}{KEY:CTRL+SHIFT+P}' + (Shots 'page' 14 150) + ((1..5 | ForEach-Object { '{KEY:J}' + (Shots 'page' 7 150) }) -join '')
+        Record-Plugin 'page' $toml $keys
+    }
+
+    # Docker: the made-up containers of a shop, the CPU chart under them, a container's log.
+    if (Wanted 'docker') {
+        $script:frame = 0
+        $world = "${drive}:\docker-demo"
+        $mover = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\promo\docker-world.ps1`" -Dir $world -Seconds 480" -PassThru -WindowStyle Hidden
+        try {
+            for ($i = 0; $i -lt 50 -and -not (Test-Path "$world\world.json"); $i++) { Start-Sleep -Milliseconds 100 }
+            $toml = (Theme 'paper-dark') + (Plugin 'docker' "docker = [`"${drive}:\\plugins\\fake_docker.exe`", `"--fake-dir`", `"${drive}:\\docker-demo`"]`nrefresh_seconds = 2`n")
+            # Five minutes before the view opens (no pictures taken): the charts have that much behind them.
+            # The containers with the CPU chart under them, the cursor down two (the chart follows), then l: the log.
+            $keys = '{WAIT:300000}' + $open + (Shots 'docker' 16 150) + '{KEY:J}' + (Shots 'docker' 14 150) + '{KEY:J}' + (Shots 'docker' 14 150) + '{KEY:L}' + (Shots 'docker' 18 200)
+            Record-Plugin 'docker' $toml $keys
+        } finally { Stop-Process -Id $mover.Id -Force -ErrorAction SilentlyContinue; Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Processes: this machine's, four busy ones of neutral names first; then the machine's charts.
+    if (Wanted 'procs') {
+        $script:frame = 0
+        $busy = "${drive}:\procs-demo"; New-Item -ItemType Directory -Force $busy | Out-Null
+        $spinning = foreach ($name in 'shop-api', 'postgres', 'node', 'cargo') {
+            Copy-Item (Join-Path $repo 'target\release\examples\spin.exe') "$busy\$name.exe"
+            Start-Process "$busy\$name.exe" -ArgumentList 'busy 480 promo' -PassThru -WindowStyle Hidden
+        }
+        try {
+            $toml = (Theme 'paper-dark') + (Plugin 'procs' "refresh_seconds = 2`n")
+            # A narrower window: the table hides its User column (this machine's account name). The details (a
+            # program's path) closed with Enter before the first picture; the four busy ones lead (Busy would show
+            # none: one spinning thread is a few percent of this machine). Then the views' tabs are clicked, not counted
+            # with ] (] ] ] landed on the memory chart twice and once on the listening ports, which show this
+            # machine's addresses; the connections and the listening ports must never be shown): CPU, then memory.
+            # The points are of this window's size (860 by 680): the processes' view has a line of numbers over it.
+            $keys = '{SIZE:860,680}{WAIT:300000}' + $open + '{WAIT:1500}{ENTER}{WAIT:1200}' + (Shots 'procs' 16 200) + '{CLICK:122,153}{WAIT:800}' + (Shots 'procs' 18 250) + '{CLICK:177,122}{WAIT:800}' + (Shots 'procs' 12 250)
+            Record-Plugin 'procs' $toml $keys
+        } finally {
+            $spinning | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 500
+            Remove-Item $busy -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # GitHub: the made-up notifications of acme/shop, one opened, then the pull requests.
+    if (Wanted 'github') {
+        $script:frame = 0
+        $world = "${drive}:\gh-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Item "$PSScriptRoot\promo\github-world.json" "$world\world.json"
+        $toml = (Theme 'paper-dark') + (Plugin 'github' "gh = [`"${drive}:\\plugins\\fake_gh.exe`", `"--fake-dir`", `"${drive}:\\gh-demo`"]`nmark_read = false`n")
+        $keys = $open + (Shots 'github' 14 150) + '{ENTER}' + (Shots 'github' 16 150) + '{KEY:RBRACKET}' + (Shots 'github' 8 150) + '{DOWN}' + (Shots 'github' 14 150)
+        try { Record-Plugin 'github' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Databases: a made-up shop's SQLite file; the tables as a tree, a table's rows, a statement's result.
+    if (Wanted 'db') {
+        $script:frame = 0
+        pwsh -NoProfile -File "$PSScriptRoot\promo\db-world.ps1" -Out "${drive}:\shop.db" | Out-Null
+        $toml = (Theme 'paper-dark') + (Plugin 'db' "[[plugins.db.settings.connections]]`nname = `"shop`"`nengine = `"sqlite`"`naddress = `"${drive}:\\shop.db`"`n")
+        $keys = $open + (Shots 'db' 8 150) + '{KEY:RBRACKET}' + (Shots 'db' 10 150) + ('{KEY:J}{WAIT:150}' * 5) + (Shots 'db' 8 150) + '{KEY:V}' + (Shots 'db' 16 150)
+        try { Record-Plugin 'db' $toml $keys } finally { Remove-Item "${drive}:\shop.db" -ErrorAction SilentlyContinue }
+    }
+
+    # Git: the made-up repositories of the shop, those with work left first; one's changes.
+    if (Wanted 'git') {
+        $script:frame = 0
+        pwsh -NoProfile -File "$PSScriptRoot\promo\git-world.ps1" -Dir "${drive}:\src" | Out-Null
+        $toml = (Theme 'paper-dark') + (Plugin 'git' "roots = [`"${drive}:\\src`"]`n")
+        $keys = $open + (Shots 'git' 12 150) + '{KEY:J}' + (Shots 'git' 12 150) + '{KEY:RBRACKET}' + (Shots 'git' 6 150) + '{KEY:J}{KEY:J}{ENTER}' + (Shots 'git' 18 150)
+        try { Record-Plugin 'git' $toml $keys } finally { Remove-Item "${drive}:\src", "${drive}:\src-upstreams" -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Files: the made-up repositories as folders, into one with l, a file shown beside, back up with h.
+    if (Wanted 'files') {
+        $script:frame = 0
+        pwsh -NoProfile -File "$PSScriptRoot\promo\git-world.ps1" -Dir "${drive}:\src" | Out-Null
+        $toml = (Theme 'paper-dark') + (Plugin 'files' "start = `"${drive}:\\src`"`n")
+        # shop-api (the third row), then its src (its first row), main.rs shown beside; h back up to shop-api.
+        $keys = $open + (Shots 'files' 10 150) + '{KEY:J}{KEY:J}' + (Shots 'files' 8 150) + '{KEY:L}' + (Shots 'files' 10 150) + '{KEY:L}' + (Shots 'files' 10 150) +
+            '{KEY:J}' + (Shots 'files' 14 150) + '{KEY:J}' + (Shots 'files' 10 150) + '{KEY:H}' + (Shots 'files' 12 150)
+        try { Record-Plugin 'files' $toml $keys } finally { Remove-Item "${drive}:\src", "${drive}:\src-upstreams" -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Calendars: two made-up ones of this week, served on 127.0.0.1; the day, then the week.
+    if (Wanted 'ics') {
+        $script:frame = 0
+        $served = "${drive}:\ics-demo"; New-Item -ItemType Directory -Force $served | Out-Null
+        $monday = (Get-Date).Date.AddDays(-(([int](Get-Date).DayOfWeek + 6) % 7))
+        function Get-Calendar([string]$name, [object[]]$events) {
+            $lines = @('BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//UnifyTerm promo//EN', "X-WR-CALNAME:$name")
+            $n = 0
+            foreach ($event in $events) {
+                $n++
+                $start = $monday.AddDays($event[0]).AddHours($event[1]); $end = $start.AddMinutes($event[2])
+                $lines += 'BEGIN:VEVENT', "UID:$name-$n@promo.invalid", "DTSTAMP:$($monday.ToString('yyyyMMdd'))T000000Z",
+                    "DTSTART:$($start.ToString('yyyyMMddTHHmmss'))", "DTEND:$($end.ToString('yyyyMMddTHHmmss'))", "SUMMARY:$($event[3])"
+                if ($event.Count -gt 4) { $lines += "LOCATION:$($event[4])" }
+                $lines += 'END:VEVENT'
+            }
+            ($lines + 'END:VCALENDAR') -join "`r`n"
+        }
+        $team = [Collections.Generic.List[object[]]]::new()
+        foreach ($day in 0..4) { $team.Add(@($day, 9.5, 15, 'Standup', 'Room 4')) }
+        $team.Add(@(1, 14, 60, 'Release review', 'Room 2'))
+        $team.Add(@(2, 11, 60, 'Design review: checkout'))
+        $team.Add(@(3, 16, 45, 'Retro'))
+        $team.Add(@(4, 10.5, 30, 'Ship 2.5'))
+        $own = [Collections.Generic.List[object[]]]::new()
+        $own.Add(@(1, 8, 30, 'Dentist'))
+        $own.Add(@(2, 12.5, 60, 'Lunch with Alex', 'Noodle bar'))
+        $own.Add(@(4, 18, 60, 'Climbing'))
+        [IO.File]::WriteAllText("$served\team.ics", (Get-Calendar 'Team' $team))
+        [IO.File]::WriteAllText("$served\me.ics", (Get-Calendar 'Me' $own))
+        $port = Get-Random -Minimum 20000 -Maximum 40000
+        $server = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\promo\serve.ps1`" -Dir $served -Port $port -Seconds 120" -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Seconds 2
+            $calendars = "calendars = [`n  { name = `"Team`", url = `"http://127.0.0.1:$port/team.ics`", color = `"blue`" },`n  { name = `"Me`", url = `"http://127.0.0.1:$port/me.ics`", color = `"green`" },`n]`n"
+            $toml = (Theme 'day') + (Plugin 'ics' $calendars)
+            $keys = $open + (Shots 'ics' 12 150) + '{KEY:J}' + (Shots 'ics' 6) + '{KEY:L}' + (Shots 'ics' 8) + '{KEY:W}' + (Shots 'ics' 16 150)
+            Record-Plugin 'ics' $toml $keys
+        } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; Remove-Item $served -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # RSS: a made-up team blog's feed served on 127.0.0.1 (no network, nothing of anyone's), its articles,
+    # the unread first, one read as text.
+    if (Wanted 'rss') {
+        $script:frame = 0
+        $served = "${drive}:\rss-demo"; New-Item -ItemType Directory -Force $served | Out-Null
+        $now = [DateTime]::UtcNow
+        $posts = @(
+            @('Order totals in 2.5', 'Orders now show their total as you add items, and the receipt lists each line.', 1),
+            @('How we cut the checkout''s time in half', 'Three slow queries, one missing index, and a cache we did not need. What we measured and what we changed.', 2),
+            @('Free shipping week', 'From Monday to Sunday, every order ships free. Here is how the banner and the totals know.', 3),
+            @('Moving the shop to Postgres 16', 'The steps, the one rollback, and what we would do again.', 5),
+            @('A year of the shop''s API', 'What the API serves now, what we took out, and what comes next.', 9)
+        )
+        $entries = foreach ($i in 0..($posts.Count - 1)) {
+            $p = $posts[$i]; $when = $now.AddDays(-$p[2]).ToString('yyyy-MM-ddTHH:mm:ssZ')
+            "<entry><title>$([Security.SecurityElement]::Escape($p[0]))</title><id>urn:promo:post-$i</id><link href=`"http://127.0.0.1/posts/$i`"/><updated>$when</updated><published>$when</published><author><name>Shop team</name></author><content type=`"html`">$([Security.SecurityElement]::Escape("<p>$($p[1])</p><p>$($p[1])</p>"))</content></entry>"
+        }
+        [IO.File]::WriteAllText("$served\atom.xml", "<?xml version=`"1.0`" encoding=`"utf-8`"?><feed xmlns=`"http://www.w3.org/2005/Atom`"><title>Shop engineering</title><id>urn:promo:feed</id><updated>$($now.ToString('yyyy-MM-ddTHH:mm:ssZ'))</updated>$($entries -join '')</feed>")
+        $port = Get-Random -Minimum 20000 -Maximum 40000
+        $server = Start-Process pwsh -ArgumentList "-NoProfile -File `"$PSScriptRoot\promo\serve.ps1`" -Dir $served -Port $port -Seconds 120" -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Seconds 2
+            $toml = (Theme 'paper-dark') + (Plugin 'rss' "feeds = [`n  { url = `"http://127.0.0.1:$port/atom.xml`" },`n]`n")
+            $keys = '{WAIT:1500}' + $open + (Shots 'rss' 14 150) + '{KEY:J}' + (Shots 'rss' 6) + '{ENTER}' + (Shots 'rss' 20 150)
+            Record-Plugin 'rss' $toml $keys
+        } finally { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue; Remove-Item $served -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Feishu: its demo's made-up chats; one read, another; then its calendar by the week.
+    if (Wanted 'feishu') {
+        $script:frame = 0
+        $world = "${drive}:\feishu-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Item (Join-Path $repo 'feishu\demo\world.json') $world -Force
+        $toml = (Theme 'paper-dark') + (Plugin 'feishu' "lark_cli = [`"${drive}:\\plugins\\fake_lark.exe`", `"--fake-dir`", `"${drive}:\\feishu-demo`"]`n" 'zh-CN')
+        $keys = $open + (Shots 'feishu' 12 150) + '{DOWN}' + (Shots 'feishu' 12 150) + '{DOWN}' + (Shots 'feishu' 12 150) + '{KEY:RBRACKET}' + (Shots 'feishu' 10 150) + '{KEY:W}' + (Shots 'feishu' 14 150)
+        try { Record-Plugin 'feishu' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Remove-Item $plugins -Recurse -Force -ErrorAction SilentlyContinue
+
+    # Each language's video: its cards and captions, the scenes in their order, a short crossfade between
+    # each two, its voice (each line starting 0.3 s into its part, the overlap taken off the part before),
+    # the quiet pad under it, lower while the voice speaks. Then the short English cut for X, and its GIF.
+    $fade = 0.5
+    $order6 = @('page', 'docker', 'procs', 'github', 'tailscale', 'temporal', 'mcp', 'ssh', 'discovery', 'db', 'git', 'files', 'ics', 'rss', 'feishu') | Where-Object { $scenes6.Contains($_) }
+    $xOrder = @('page', 'docker', 'github', 'git', 'files', 'feishu') | Where-Object { $scenes6.Contains($_) }
+    function Join-Faded([string[]]$parts, [string]$language, [string]$out) {
+        $clipOf = @{}
+        foreach ($part in $parts) { $clipOf[$part] = Join-Path $work "c6-$language-$part.mp4" }
+        $spans = @($parts | ForEach-Object { [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $clipOf[$_]) })
+        $inputs = @($parts | ForEach-Object { '-i'; $clipOf[$_] })
+        # Where each part begins (each the overlap earlier than the end of the one before): OUT/<name>.chapters.txt, for a
+        # description's chapters.
+        $begin = 0.0
+        $chapters = for ($i = 0; $i -lt $parts.Count; $i++) {
+            '{0:00}:{1:00} {2}' -f [math]::Floor($begin / 60), [math]::Floor($begin % 60), $parts[$i]
+            $begin += $spans[$i] - $fade
+        }
+        [IO.File]::WriteAllLines([IO.Path]::ChangeExtension($out, '.chapters.txt'), @($chapters))
+        # One part alone (-Only with one scene): nothing to fade into.
+        $filter = if ($parts.Count -eq 1) { '[0:v]null[v]' } else { '' }; $last = '[0:v]'; $at = 0.0
+        for ($i = 1; $i -lt $parts.Count; $i++) {
+            $at += $spans[$i - 1] - $fade
+            $next = if ($i -eq $parts.Count - 1) { '[v]' } else { "[x$i]" }
+            $filter += "$last[$($i):v]xfade=transition=fade:duration=${fade}:offset=$([math]::Round($at, 3))$next;"
+            $last = $next
+        }
+        $silent = Join-Path $work "silent6-$language-$([IO.Path]::GetFileNameWithoutExtension($out)).mp4"
+        ffmpeg -v error -y @inputs -filter_complex $filter.TrimEnd(';') -map '[v]' -c:v libx264 -preset slow -crf 20 -pix_fmt yuv420p -r $fps $silent
+        # The voice: each part's line over its part, the part before the overlap long (the last whole).
+        $pieces = for ($i = 0; $i -lt $parts.Count; $i++) {
+            $span = if ($i -lt $parts.Count - 1) { $spans[$i] - $fade } else { $spans[$i] }
+            $piece = Join-Path $work "v6-$language-$($parts[$i]).wav"
+            $said = @(Get-ChildItem $work -Filter "say-$language-$($parts[$i]).*")[0].FullName
+            ffmpeg -v error -y -i $said -af "adelay=300|300,apad=whole_dur=$span,atrim=0:$span" -ar 48000 -ac 2 $piece
+            "file '$($piece -replace '\\', '/')'"
+        }
+        $voiceList = Join-Path $work "v6-$language.txt"; [IO.File]::WriteAllLines($voiceList, @($pieces))
+        $voice = Join-Path $work "v6-$language.wav"
+        ffmpeg -v error -y -f concat -safe 0 -i $voiceList -c copy $voice
+        $seconds = [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $silent)
+        $pad = Join-Path $work "pad6-$language.wav"
+        pwsh -NoProfile -File (Join-Path $PSScriptRoot 'promo\music.ps1') -Seconds $seconds -Out $pad
+        $ducked = '[1:a]asplit=2[v][key];[2:a][key]sidechaincompress=threshold=0.02:ratio=8:attack=30:release=500[bed];[v][bed]amix=inputs=2:normalize=0:duration=first[a]'
+        ffmpeg -v error -y -i $silent -i $voice -i $pad -filter_complex $ducked -map 0:v -map '[a]' -c:v copy -c:a aac -b:a 160k -shortest -movflags +faststart $out
+        "promo: {0} ({1:N1} s)" -f $out, [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $out)
+    }
+    foreach ($language in $captions6.Keys) {
+        $words = $captions6[$language]
+        # The cards and each scene on its backdrop, in this language. A clip lasts as its line needs, with the overlap.
+        $title = Save-Card "title-$language" "<div style='height:720px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px'><div style='width:200px;height:200px'>$mark</div><div style='font-size:76px;font-weight:700;letter-spacing:-2px;color:#ece7dc'>Unify<b>Term</b></div><div style='font-size:30px;opacity:.9'>$($words.subtitle)</div><div style='font-size:21px;opacity:.6'>$($words.points)</div></div>"
+        Copy-Item (Join-Card $title 3.6 "card-title-$language" 'title') (Join-Path $work "c6-$language-title.mp4") -Force
+        foreach ($scene in $order6) {
+            Copy-Item (Join-Scene $scene (Save-Backdrop "b6-$scene-$language" $words[$scene]) 1.4 -Fit:($scene -eq 'procs')) (Join-Path $work "c6-$language-$scene.mp4") -Force
+        }
+        $end = Save-Card "end-$language" "<div style='height:720px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px'><div style='display:flex;align-items:center;gap:18px'><div style='width:84px;height:84px'>$mark</div><div style='font-size:56px;font-weight:700;letter-spacing:-1.5px;color:#ece7dc'>Unify<b>Term</b></div></div><div style='font-size:28px'>$($words.install_end)</div><div style='font-size:26px;line-height:1.7;text-align:center'><b>https://dfine.tech/unifyterm/</b><br>https://github.com/newdee/unifyterm</div></div>"
+        Copy-Item (Join-Card $end 3.8 "card-end-$language" 'end') (Join-Path $work "c6-$language-end.mp4") -Force
+        $parts = if ($Only) { @($order6) } else { @('title') + $order6 + @('end') }
+        Join-Faded $parts $language (Join-Path $Out "unifyterm-promo-6-$language.mp4")
+        # X takes at most 2:20 from most accounts: a short English cut of the scenes that show the most.
+        if ($language -eq 'en' -and -not $Only) {
+            $x = Join-Path $Out 'unifyterm-promo-6-x.mp4'
+            Join-Faded (@('title') + $xOrder + @('end')) $language $x
+            $gif = Join-Path $Out 'unifyterm-promo-6-x.gif'
+            ffmpeg -v error -y -i $x -t 40 -vf "fps=8,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" $gif
+            "promo: {0} ({1:N1} MB)" -f $gif, ((Get-Item $gif).Length / 1MB)
+        }
+    }
     }
 
     # 7. How to get it.
-    if (-not $Only) {
+    if (-not $Only -and $Cut -ne 'sixth') {
         $end = Save-Card 'end' "<div style='height:720px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px'><div style='display:flex;align-items:center;gap:18px'><div style='width:84px;height:84px'>$mark</div><div style='font-size:56px;font-weight:700;letter-spacing:-1.5px;color:#ece7dc'>Unify<b>Term</b></div></div><div style='font-size:28px'>$(if ($Cut -eq 'fifth') { $caption.install_end } else { $caption.install })</div><div style='font-size:26px;line-height:1.7;text-align:center'><b>https://dfine.tech/unifyterm/</b><br>https://github.com/newdee/unifyterm</div></div>"
         $clips += Join-Card $end 3.4 'c-end' 'end'
     }
 
-    # All of it, then the GIF.
+    # All of it, then the GIF (the sixth video made its own above).
+    if ($Cut -ne 'sixth') {
     $name = if ($Only) { 'unifyterm-promo-try' } elseif ($Cut -eq 'fifth') { 'unifyterm-promo-5' } else { 'unifyterm-promo' }
     $list = Join-Path $work 'all.txt'
     [IO.File]::WriteAllLines($list, @($clips | ForEach-Object { "file '$($_ -replace '\\', '/')'" }))
@@ -598,6 +896,7 @@ try {
     }
     $length = [double](ffprobe -v error -show_entries format=duration -of csv=p=0 $mp4)
     "promo: {0} ({1:N1} s, {2:N1} MB), {3} ({4:N1} MB)" -f $mp4, $length, ((Get-Item $mp4).Length / 1MB), $gif, ((Get-Item $gif).Length / 1MB)
+    }
 } finally {
     subst "${drive}:" /d | Out-Null
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

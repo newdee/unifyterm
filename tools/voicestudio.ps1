@@ -1,7 +1,7 @@
 # Speaks a line with VoiceStudio on this machine (its MCP endpoint, http://127.0.0.1:3900/mcp/),
 # in a saved voice found by its name, and writes a WAV. Nothing leaves the machine.
 #
-#   pwsh tools/voicestudio.ps1 -Voice 'UnifyTerm English narrator' -Text '...' -Out line.wav [-Language en]
+#   pwsh tools/voicestudio.ps1 -Voice 'UnifyTerm English narrator' -Text '...' -Out line.wav [-Language en] [-Speed 0.9]
 #
 # The voice is one made once in VoiceStudio (cloned from a sample the owner chose), so every line
 # of a video has the same voice. Prints the length of the line in seconds.
@@ -10,6 +10,8 @@ param(
     [Parameter(Mandatory)][string]$Text,
     [Parameter(Mandatory)][string]$Out,
     [string]$Language = 'Auto',
+    # How fast it is said: 1 as the voice speaks, less slower (VoiceStudio takes 0.5 to 2).
+    [ValidateRange(0.5, 2.0)][double]$Speed = 1.0,
     [string]$Url = 'http://127.0.0.1:3900/mcp/'
 )
 $ErrorActionPreference = 'Stop'
@@ -43,7 +45,7 @@ Send-Rpc '{"jsonrpc":"2.0","method":"notifications/initialized"}' | Out-Null
 $voices = Invoke-Tool 'list_voices' @{} | ConvertFrom-Json
 $chosen = @($voices | Where-Object { $_.name -eq $Voice }) | Select-Object -First 1
 if (-not $chosen) { throw "voicestudio: no voice named '$Voice' (there are: $(($voices | ForEach-Object name) -join ', '))" }
-$said = Invoke-Tool 'generate_speech' @{ text = $Text; language = $Language; profile_id = $chosen.id; steps = 32 } 600 | ConvertFrom-Json
+$said = Invoke-Tool 'generate_speech' @{ text = $Text; language = $Language; profile_id = $chosen.id; steps = 32; speed = $Speed } 600 | ConvertFrom-Json
 if (-not $said.wav_base64) { throw "voicestudio: no audio for '$Text'" }
 [IO.File]::WriteAllBytes($Out, [Convert]::FromBase64String($said.wav_base64))
 $said.audio_duration_s
