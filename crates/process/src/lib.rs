@@ -436,7 +436,11 @@ mod job {
     use std::process::Child;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        TerminateJobObject,
+    };
     use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
 
     /// Started held: its first thread does not run until it is let run ([`let_run`]).
@@ -447,7 +451,9 @@ mod job {
     const NOT_RESUMED: u32 = u32::MAX;
 
     /// A job object of this program's own. Programs in it stay when it is closed: only
-    /// [`Job::end`] ends them.
+    /// [`Job::end`] ends them. A program in it may start one outside it
+    /// (`CREATE_BREAKAWAY_FROM_JOB`): a plugin does, for what it opens for the person (a
+    /// document, an editor), which then stays open when the plugin is stopped.
     #[derive(Debug)]
     pub(crate) struct Job(HANDLE);
 
@@ -456,11 +462,30 @@ mod job {
     unsafe impl Send for Job {}
 
     impl Job {
-        /// A new job; none when Windows does not make one.
+        /// A new job, which programs may leave; none when Windows does not make one. Should
+        /// Windows not let them leave it, it is still a job: a program that asks to leave is then
+        /// refused, and starts its program another way.
         pub(crate) fn new() -> Option<Self> {
             // SAFETY: no security attributes and no name; the handle, when one, is closed on drop.
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            (!handle.is_null()).then_some(Self(handle))
+            if handle.is_null() {
+                return None;
+            }
+            // Leaving is an extended limit: the basic class refuses it (an invalid parameter).
+            let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+                BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                    LimitFlags: JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).expect("a small struct");
+            // SAFETY: the job's handle is open; `limits` is the struct this class takes, `size` its size,
+            // and Windows only reads it during the call.
+            unsafe {
+                SetInformationJobObject(handle, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)
+            };
+            Some(Self(handle))
         }
 
         /// Puts `child` in the job; whether it is in it.
@@ -705,6 +730,7 @@ mod tests {
         command.args(["-c", &format!("(sleep 2; echo x > '{}') & sleep 30", marker.display())]);
         command
     }
+
     /// How long stopping a program may take: a job ended, or a signal, is a moment; `taskkill`, on a
     /// busy machine, took seconds (CI).
     const STOP_MOST: Duration = Duration::from_secs(1);
@@ -765,5 +791,65 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(marker.exists(), "the program it left running wrote");
+    }
+
+    /// Where [`opening_apart`] writes, when this test program is started to be it.
+    const OPEN_APART: &str = "UNIFYTERM_PROCESS_TEST_OPEN_APART";
+
+    /// What a plugin does to open something for the person (`x`, an editor): it starts a program
+    /// outside its job (Windows) or its process group (Unix), which writes `<marker>` after two
+    /// seconds; then it writes `<marker>.begun` and waits. Run only by
+    /// [`what_a_program_starts_apart_stays_when_it_is_stopped`], which starts this test program.
+    #[test]
+    #[ignore = "started by what_a_program_starts_apart_stays_when_it_is_stopped"]
+    #[expect(clippy::zombie_processes, reason = "what it opens outlives it, as a document a plugin opens does")]
+    fn opening_apart() {
+        let Some(marker) = std::env::var_os(OPEN_APART) else { return };
+        let marker = PathBuf::from(marker);
+        #[cfg(windows)]
+        let mut opened = {
+            use std::os::windows::process::CommandExt as _;
+            let mut opened = Command::new("cmd");
+            opened.raw_arg(format!("/c \"ping -n 3 127.0.0.1 >nul & echo x > \"{}\"\"", marker.display()));
+            opened.creation_flags(NO_WINDOW | windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB);
+            opened
+        };
+        #[cfg(not(windows))]
+        let mut opened = {
+            use std::os::unix::process::CommandExt as _;
+            let mut opened = Command::new("sh");
+            opened.args(["-c", &format!("sleep 2; echo x > '{}'", marker.display())]).process_group(0);
+            opened
+        };
+        opened.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        opened.spawn().expect("started apart");
+        std::fs::write(marker.with_extension("begun"), "").expect("begun");
+        std::thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    fn what_a_program_starts_apart_stays_when_it_is_stopped() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let marker = directory.path().join("opened");
+        let mut plugin = Command::new(std::env::current_exe().expect("this test program"));
+        plugin.args(["--exact", "tests::opening_apart", "--ignored", "--test-threads=1"]).env(OPEN_APART, &marker);
+        let said = directory.path().join("said");
+        plugin.stdin(Stdio::null()).stdout(std::fs::File::create(&said).expect("a file")).stderr(Stdio::null());
+        let mut started = spawn(&mut plugin).expect("started");
+        let until = Instant::now() + Duration::from_secs(20);
+        while !marker.with_extension("begun").exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            marker.with_extension("begun").exists(),
+            "it started its program: {}",
+            std::fs::read_to_string(&said).unwrap_or_default()
+        );
+        started.stop();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marker.exists(), "the program it started apart ran on after it was stopped");
     }
 }
