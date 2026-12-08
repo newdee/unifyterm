@@ -167,7 +167,7 @@ mod tests {
         assert!(find(OsStr::new("tool"), &[], &windows_extensions()).is_empty(), "an empty PATH");
         // On Unix a file that may not be executed is not a command.
         #[cfg(unix)]
-        assert!(find(OsStr::new("readme"), &dirs, &[]).is_empty());
+        assert_eq!(find(OsStr::new("readme"), &dirs, &[]), Vec::<PathBuf>::new());
         std::fs::remove_dir_all(root).unwrap();
     }
 
