@@ -19,10 +19,24 @@
 2. 静态（干净 2）：6 个 `unsafe` 各有一条 SAFETY 说明；`Job` 只实现 `Send`；`spawn` 恢复失败时结束挂起的程序再返回错误；作业句柄在 drop 时关闭一次。workspace clippy 0 条，fmt 通过，docs-check 0 项失败，THIRD-PARTY-NOTICES 不用改（`windows-sys` 0.61 早已在依赖里）。README 和 `plan-m8.md` 写的版本与做法和代码一致。
 3. 负载、原行为不变（干净 3）：每个逻辑核一个死循环，受影响的测试连跑 5 次。插件的 3 个停止测试共停止 60 次：结束一步最长 26 ms，窗口等待最长 2.093 秒（上限 4 秒），0 次失败；plugins 全套 6 次 0 失败。有两项超时："不用的插件马上结束"和 assist 的"超时就停止"。同样负载下新旧版本交替各跑 8 次：前一项旧版失败 7 次、新版 5 次；`taskkill` 的那一项（"不结束的插件在一次等待内结束"）旧版失败 5 次、新版 0 次。判断这两项超时不是代码的问题：它们的上限把启动程序和握手算进去了，满负载下启动一次要 0.05–1.2 秒（新旧相同：中位数 54 对 52 ms，各 30 次）；这个负载比 CI 重，最近 40 次 CI 里这两项没有失败过。
 
-第 1、2、3 轮连续三轮干净，验收通过。上一条遗留里"负载高时 plugins.rs 的两个锁测试失败"的原因就是 `taskkill`，已解决。遗留：
+第 1、2、3 轮之后推送，CI 三个平台都失败（有发现，不计数，重新计）：
+
+- macOS 和 Linux：`spawn` 里的 `let mut child` 只有 Windows 分支用到可变，Unix 上 `unused_mut`。
+- Windows：Cargo 1.100 把构建脚本的 `OUT_DIR` 放到 `build/<包>/<哈希>/out`，比原来深一层。`build.rs` 按 `ancestors().nth(3)` 找 profile 目录，找到的是上一层，`conpty.dll` 和 `OpenConsole.exe` 没有放到程序旁边，MSI 做不出来。本机的 `target/debug` 里留着 11 月复制的旧文件，所以本机看不出来。
+- 修好再推，Linux 和 macOS 又失败一次：`ut/src/which.rs:170` 只在 Unix 编译，1.100 的 `assert_is_empty`。第一次 CI 编到 `process` 就停了，没走到它。
+
+定性：共性问题，也是结构问题。Windows 上的 clippy 看不到只在别的平台编译的代码；`build.rs` 写死了 Cargo 的目录层数。全仓搜按目录层数找东西的：只有 `build.rs` 1 处，改为"最近的 `build` 目录的上一层"，新旧布局都对；复制到 `deps` 的一步删掉（1.100 起测试程序不在那里，测试用 Windows 自带的 ConPTY）。
+
+4. 机制通路（干净 1）：删掉 `target/debug` 里的 `conpty.dll` 和 `OpenConsole.exe` 再构建，两个文件回到程序旁边（119608 和 1089336 字节）；process 11 个测试通过。
+5. 静态、别的平台（干净 2）：在 WSL（Ubuntu 26.04）里对整个 workspace 跑 Linux 的 clippy `--all-targets -D warnings`，0 条；`ut` 的 which 测试在 Linux 上 6 个通过。只在 macOS 编译的 8 个文件，按这次 lint 会报的写法（单个 `is_empty` 的 `assert!`、`map_or` 给默认值、`as [T; 0]`）搜，0 处。改动后新加 `cfg` 的代码只在 3 个文件里，两种平台的分支都用到。
+6. 全量测试（干净 3）：CI 三个平台全部通过（运行 48005805340），包括 Windows 的 MSI。
+
+第 4、5、6 轮连续三轮干净，验收通过。上一条遗留里"负载高时 plugins.rs 的两个锁测试失败"的原因就是 `taskkill`，已解决。遗留：
 
 - "不用的插件马上结束"和 assist 的"超时就停止"两个测试，上限把启动程序的时间算进去了，在比 CI 重得多的负载下会超时。
 - `agents.rs` 的运行代码没有用 `spawn`，超时时只结束直接启动的程序；它每 2 秒问一次，暂不改。
+- 测试程序用 Windows 自带的 ConPTY，不是随程序附带的那份（Cargo 1.100 起每个测试程序在自己的目录里）。正式程序不受影响。
+- 本机只查 Windows 的 clippy，查不到只在别的平台编译的代码。改了 `cfg` 代码或升级工具链时，要在 WSL 里跑一次 Linux 的 clippy。
 
 ## 2026-12-08 · 表格和时间线只画看得见的行；窄窗口里详情最多占一半；居中的长字折行（0.33.0）
 
