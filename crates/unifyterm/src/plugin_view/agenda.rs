@@ -80,8 +80,9 @@ pub(crate) fn move_of(key: &Key) -> Option<Move> {
         (_, Some('k')) | ("up", _) => Move::Event(-1),
         (_, Some('l')) | ("right", _) => Move::Day(1),
         (_, Some('h')) | ("left", _) => Move::Day(-1),
-        (_, Some(']')) => Move::Day(7),
-        (_, Some('[')) => Move::Day(-7),
+        // A week: capitals, a big step (0.37); [ ] are the views, as in every part.
+        (_, Some('L')) => Move::Day(7),
+        (_, Some('H')) => Move::Day(-7),
         (_, Some('t')) => Move::Today,
         (_, Some('w')) => Move::Span,
         (_, Some('g')) | ("home", _) => Move::First,
@@ -796,8 +797,13 @@ mod tests {
         press(&mut agenda, "h", Some('h'));
         assert_eq!(agenda.day, tue, "h: the day before");
         press(&mut agenda, "l", Some('l'));
-        press(&mut agenda, "]", Some(']'));
-        assert_eq!(agenda.wanted(), Some(date(2026, 12, 7)), "another week: read it");
+        assert_eq!(
+            move_of(&Key { name: "]".into(), typed: Some(']'), ctrl: false, shift: false }),
+            None,
+            "] is the views'"
+        );
+        press(&mut agenda, "l", Some('L'));
+        assert_eq!(agenda.wanted(), Some(date(2026, 12, 7)), "L: the next week; another week: read it");
         press(&mut agenda, "t", Some('t'));
         assert_eq!(agenda.day, tue);
         press(&mut agenda, "w", Some('w'));

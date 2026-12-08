@@ -2175,6 +2175,21 @@ impl PluginView {
         self.nav.message_at = self.stream.top_item().min(count.saturating_sub(1));
     }
 
+    /// The keys UnifyTerm takes first in the part the keys are in ([`unifyterm_plugin::keys`]).
+    fn taken_here(&self) -> Vec<unifyterm_plugin::keys::Taken> {
+        use unifyterm_plugin::keys::Part;
+        let Some(view) = self.current_view() else { return Vec::new() };
+        let part = match self.nav.zone {
+            Zone::Side => Part::Views,
+            Zone::List if view.kind == ViewKind::Sources => Part::Sources,
+            Zone::List => Part::Rows,
+            Zone::Conversation if view.chart_below().is_some() => Part::Chart,
+            Zone::Conversation => Part::Conversation,
+            Zone::Compose => return Vec::new(),
+        };
+        unifyterm_plugin::keys::taken_at_of(view, part)
+    }
+
     /// The plugin's actions that the keys of `zone` may run in the view shown: in a calendar's
     /// events, those of an event and those of the view.
     fn actions_in(&self, zone: Zone) -> Vec<&Action> {
@@ -2481,6 +2496,22 @@ fn command_words(command: &[String]) -> String {
         .join(" ")
 }
 
+/// The keys of `actions` that run them, each with its action's title: not one UnifyTerm takes
+/// first there (`taken`), which pressed does UnifyTerm's (0.37: the foot and a calendar's event).
+fn keys_given(actions: &[&Action], taken: &[unifyterm_plugin::keys::Taken]) -> Vec<(String, String)> {
+    actions
+        .iter()
+        .filter_map(|action| Some((action.key.clone()?, action.title.clone())))
+        .filter(|(key, _)| !taken.iter().any(|taken| key_is(key, taken.key)))
+        .collect()
+}
+
+/// Whether an action's `key` (as its manifest writes it) is the character `c`.
+fn key_is(key: &str, c: char) -> bool {
+    let mut chars = key.chars();
+    chars.next() == Some(c) && chars.next().is_none()
+}
+
 /// A character that turns the direction of the text after it (it can make a command read otherwise).
 fn is_direction_mark(c: char) -> bool {
     matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -2546,7 +2577,7 @@ const KIND_HELP: [(ViewKind, &str, HelpKeys); 6] = [
         "[2] Calendar",
         &[
             ("j k", "event"),
-            ("h l, [ ]", "day, week"),
+            ("h l, H L", "day, week"),
             ("w", "the week, or the day"),
             ("t", "today"),
             ("g G", "first, last event"),
@@ -2583,7 +2614,7 @@ const KIND_HELP: [(ViewKind, &str, HelpKeys); 6] = [
             ("G, g", "the newest (following), the oldest"),
             ("j k", "a line (stopping)"),
             ("/, n N", "search, next and last hit"),
-            ("f", "only the lines with it"),
+            ("&", "only the lines with it"),
             ("v", "the least level"),
             ("t, w", "times, wrapping"),
             ("y", "copy the line"),
@@ -2596,7 +2627,7 @@ const KIND_HELP: [(ViewKind, &str, HelpKeys); 6] = [
         &[
             ("h l, H L", "the cursor: one place, ten"),
             ("g G", "the first, the newest (following)"),
-            ("1-9", "show or hide a series"),
+            ("n N, Space", "choose a series, show or hide it"),
             ("- +", "a shorter or longer time"),
             ("t", "the values as a table"),
             ("y", "copy the values at the cursor"),
@@ -2961,11 +2992,11 @@ impl PluginView {
             };
             agenda::week(theme, &self.agenda, focus, &click, &self.week_follow)
         } else {
-            let keys: Vec<(String, String)> = self
-                .actions_in(Zone::List)
-                .into_iter()
-                .filter_map(|action| Some((action.key.clone()?, action.title.clone())))
-                .collect();
+            // The event's keys, but those UnifyTerm takes on the events (as the line at the foot).
+            let taken = self
+                .current_view()
+                .map_or_default(|view| unifyterm_plugin::keys::taken_at_of(view, unifyterm_plugin::keys::Part::Rows));
+            let keys = keys_given(&self.actions_in(Zone::List), &taken);
             let note = self
                 .note
                 .as_ref()
@@ -3116,6 +3147,8 @@ impl PluginView {
             .enumerate()
             .map(|(place, series)| {
                 let hidden = self.chart.hidden.contains(&series.id);
+                // The series n and N chose: Space shows or hides it (0.37).
+                let chosen = self.chart.chosen.as_deref() == Some(series.id.as_str());
                 let value = x_now
                     .and_then(|x| chart::value_at(series, x))
                     .map_or_else(String::new, |value| chart::value_text(spec.y.kind, value));
@@ -3131,6 +3164,8 @@ impl PluginView {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_size(px(12.5))
+                    .border_1()
+                    .border_color(if chosen { colors.accent.opacity(0.7) } else { gpui::transparent_black() })
                     .when(hidden, |row| row.opacity(0.4))
                     .on_click(move |_, _, cx| {
                         let _ = entity.update(cx, |this, cx| {
@@ -3152,13 +3187,6 @@ impl PluginView {
                             .text_color(colors.muted)
                             .child(SharedString::from(value)),
                     )
-                    .children((place < 9).then(|| {
-                        div()
-                            .flex_none()
-                            .text_size(px(10.5))
-                            .text_color(colors.muted)
-                            .child(SharedString::from((place + 1).to_string()))
-                    }))
             })
             .collect()
     }
@@ -3925,7 +3953,7 @@ impl PluginView {
                 &[("h/l", "view"), ("j", "to the list"), ("[ ]", "view, anywhere"), ("f", "filter")]
             }
             (None, Mode::Normal, Zone::List) if self.is_agenda() => {
-                &[("j/k", "event"), ("h/l", "day"), ("w", "week or day"), ("t", "today")]
+                &[("j/k", "event"), ("h/l H/L", "day, week"), ("w", "week or day"), ("t", "today")]
             }
             (None, Mode::Normal, Zone::List) if self.table_rows().is_tree() && self.chart_below().is_some() => &[
                 ("j/k", "row"),
@@ -3943,7 +3971,7 @@ impl PluginView {
             }
             (None, Mode::Normal, Zone::Conversation) if self.chart_below().is_some() => &[
                 ("h/l H/L", "cursor"),
-                ("1-9", "series"),
+                ("n/N Space", "series"),
                 ("-/+", "range"),
                 ("t", "table"),
                 ("Tab", "views"),
@@ -3967,7 +3995,7 @@ impl PluginView {
             ],
             (None, Mode::Normal, Zone::List) if self.is_chart() => &[
                 ("h/l H/L", "cursor"),
-                ("1-9", "series"),
+                ("n/N Space", "series"),
                 ("-/+", "range"),
                 ("G", "newest"),
                 ("t", "table"),
@@ -3980,7 +4008,7 @@ impl PluginView {
                 ("Space", "stop or follow"),
                 ("G", "newest"),
                 ("/ n N", "search"),
-                ("f", "only those"),
+                ("&", "only those"),
                 ("v", "level"),
                 ("t w", "times, wrap"),
             ],
@@ -3994,10 +4022,9 @@ impl PluginView {
             fixed.iter().map(|(key, what)| (SharedString::from(*key), SharedString::from(*what))).collect();
         self.volume_hint(&mut hints);
         if self.nav.overlay.is_none() && self.nav.mode == Mode::Normal && self.filling.is_none() {
-            for action in self.actions_in(self.nav.zone) {
-                if let Some(key) = &action.key {
-                    hints.push((key.clone().into(), action.title.to_lowercase().into()));
-                }
+            // Not an action whose key UnifyTerm takes here: pressed, it does UnifyTerm's (`?` says so).
+            for (key, title) in keys_given(&self.actions_in(self.nav.zone), &self.taken_here()) {
+                hints.push((key.into(), title.to_lowercase().into()));
             }
             hints.push(("?".into(), "keys".into()));
         }
@@ -4542,6 +4569,31 @@ mod tests {
             "a line break written out"
         );
         assert_eq!(words(&["echo", "\u{202e}txt.exe"]), r"echo \u{202e}txt.exe", "a direction mark written out");
+    }
+
+    #[test]
+    fn the_keys_said_are_those_that_run_the_plugin_s_actions_there() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "fake", "title": "Fake", "version": "0",
+            "views": [{"id": "calendar", "kind": "agenda", "title": "Calendar"}],
+            "actions": [
+                {"id": "sign_in", "title": "Sign in", "key": "L", "on": "view"},
+                {"id": "accept", "title": "Accept", "key": "a", "on": "item"},
+                {"id": "quiet", "title": "Quiet", "on": "item"},
+            ],
+        }))
+        .expect("a manifest");
+        let actions = actions_pressed(Some(&manifest), "calendar", Zone::List);
+        let taken = unifyterm_plugin::keys::taken_at_of(&manifest.views[0], unifyterm_plugin::keys::Part::Rows);
+        let said: Vec<String> = keys_given(&actions, &taken).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(said, ["a"], "L moves the week on the events: not said; an action with no key: none");
+        assert_eq!(keys_given(&actions, &[]).len(), 2, "nothing taken: each with a key");
+    }
+
+    #[test]
+    fn an_action_s_key_is_one_character_as_written() {
+        assert!(key_is("L", 'L') && key_is(" ", ' '));
+        assert!(!key_is("l", 'L') && !key_is("LL", 'L') && !key_is("", 'L'), "one character, case kept");
     }
 
     /// A character key as GPUI gives it: space by its name, a letter by itself, small.

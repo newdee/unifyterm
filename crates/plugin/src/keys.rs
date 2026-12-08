@@ -115,7 +115,8 @@ const LOG_LINES: [Taken; 13] = [
     key('g', "to the top"),
     key('n', "next hit"),
     key('N', "hit before"),
-    key('f', "only the lines found"),
+    // 0.37: & as in less; f is the next filter, as everywhere.
+    key('&', "only the lines found"),
     key('v', "least level"),
     key('t', "times"),
     key('w', "wrap"),
@@ -125,7 +126,7 @@ const LOG_LINES: [Taken; 13] = [
     key('k', "line up"),
 ];
 
-const CHART: [Taken; 20] = [
+const CHART: [Taken; 14] = [
     key('h', "cursor left"),
     key('l', "cursor right"),
     key('H', "cursor 10 left"),
@@ -137,15 +138,10 @@ const CHART: [Taken; 20] = [
     key('-', "shorter range"),
     key('+', "longer range"),
     key('=', "longer range"),
-    key('1', "series 1 shown or hidden"),
-    key('2', "series 2 shown or hidden"),
-    key('3', "series 3 shown or hidden"),
-    key('4', "series 4 shown or hidden"),
-    key('5', "series 5 shown or hidden"),
-    key('6', "series 6 shown or hidden"),
-    key('7', "series 7 shown or hidden"),
-    key('8', "series 8 shown or hidden"),
-    key('9', "series 9 shown or hidden"),
+    // 0.37: a series is chosen and shown or hidden so, not by its number: 1-4 are the parts' keys.
+    key('n', "next series"),
+    key('N', "series before"),
+    key(' ', "the series shown or hidden"),
 ];
 
 const EVENTS: [Taken; 11] = [
@@ -153,14 +149,22 @@ const EVENTS: [Taken; 11] = [
     key('k', "event before"),
     key('l', "next day"),
     key('h', "day before"),
-    key(']', "next week"),
-    key('[', "week before"),
+    // 0.37: capitals a big step, as a timeline's and a log's; [ ] are the views, as everywhere.
+    key('L', "next week"),
+    key('H', "week before"),
     key('t', "today"),
     key('w', "day or week"),
     key('g', "first event"),
     key('G', "last event"),
+    // The one key of every part a part takes for something else, on purpose: there is nothing to
+    // search in a calendar ([`ON_PURPOSE`]).
     key('/', "nothing (a calendar is not searched)"),
 ];
+
+/// The keys of every part ([`EVERYWHERE`]) a part's own list takes for something else, on purpose:
+/// a calendar's `/`. Any other is a mistake: the key would do one thing in every part but that one
+/// (0.37, ut-plugins 2026-12-09: `[` `]` moved a calendar's week and never switched the view).
+pub const ON_PURPOSE: [char; 1] = ['/'];
 
 const CONVERSATION: [Taken; 10] = [
     key('j', "next message"),
@@ -444,7 +448,14 @@ mod tests {
             ]),
         );
         let said: Vec<String> = taken_in(&m).iter().map(ToString::to_string).collect();
-        assert_eq!(said, ["action next: n is taken in view out (log): next hit"], "n is free in a table and a chart");
+        assert_eq!(
+            said,
+            [
+                "action next: n is taken in view out (log): next hit",
+                "action next: n is taken in view cpu (chart): next series"
+            ],
+            "n is free in a table; a chart chooses its series with it (0.37)"
+        );
     }
 
     #[test]
@@ -477,9 +488,14 @@ mod tests {
     fn each_key_is_listed_once_with_what_its_part_does() {
         let chart = taken(ViewKind::Chart, Scope::Item);
         assert_eq!(chart.iter().find(|taken| taken.key == 'h').map(|taken| taken.does), Some("cursor left"));
-        assert_eq!(chart.iter().filter(|taken| taken.key == '1').count(), 1);
+        assert_eq!(
+            chart.iter().find(|taken| taken.key == '1').map(|taken| taken.does),
+            Some("to the views"),
+            "the part's key"
+        );
         let log = taken(ViewKind::Log, Scope::Item);
-        assert_eq!(log.iter().find(|taken| taken.key == 'f').map(|taken| taken.does), Some("only the lines found"));
+        assert_eq!(log.iter().find(|taken| taken.key == 'f').map(|taken| taken.does), Some("next filter"));
+        assert_eq!(log.iter().find(|taken| taken.key == '&').map(|taken| taken.does), Some("only the lines found"));
         assert!(taken(ViewKind::Table, Scope::Thread).is_empty(), "never offered in a table");
         assert_eq!(taken(ViewKind::Unknown, Scope::Item), []);
     }
@@ -533,10 +549,10 @@ mod tests {
     fn the_list_as_released() {
         let shown = |kind, on| -> String { taken(kind, on).iter().map(|taken| taken.key).collect() };
         assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fF1234[]");
-        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnNfvtwyojkq?/F1234[]");
-        assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=123456789q?/fF[]");
+        assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnN&vtwyojkq?/fF1234[]");
+        assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=nN q?/fF1234[]");
         assert_eq!(shown(ViewKind::Timeline, Scope::Item), "jkgGoOhlHLq?/fF1234[]");
-        assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklh][twgG/q?fF1234");
+        assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklhLHtwgG/q?fF1234[]");
         assert_eq!(shown(ViewKind::Agenda, Scope::View), "hlgGjkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fF1234[]");
         assert_eq!(shown(ViewKind::Table, Scope::View), "gGjkq?/fF1234[]");
@@ -546,6 +562,38 @@ mod tests {
         assert_eq!(shown(ViewKind::Sources, Scope::View), "gGjkq?/fF1234[]", "in the list of views and the entries");
         assert_eq!(shown(ViewKind::Sources, Scope::Thread), "", "a sources view has no conversation");
         assert_eq!(parts(ViewKind::Sources, Scope::View), [Part::Views, Part::Sources]);
+    }
+
+    /// Every key of every part means the same in each part: no part's own list takes one of
+    /// [`EVERYWHERE`], but the ones in [`ON_PURPOSE`] (0.37).
+    #[test]
+    fn no_part_takes_a_key_of_every_part_for_something_else() {
+        let parts: [(&str, &[Taken]); 14] = [
+            ("MOVES", &MOVES),
+            ("INBOX", &INBOX),
+            ("VIEWS", &VIEWS),
+            ("SOURCES", &SOURCES),
+            ("ZOOM", &ZOOM),
+            ("TABLE_ROWS", &TABLE_ROWS),
+            ("TREE", &TREE),
+            ("TIMELINE", &TIMELINE),
+            ("VOLUME", &VOLUME),
+            ("LOG_LINES", &LOG_LINES),
+            ("CHART", &CHART),
+            ("EVENTS", &EVENTS),
+            ("CONVERSATION", &CONVERSATION),
+            ("LEFT", &LEFT),
+        ];
+        let clashes: Vec<String> = parts
+            .iter()
+            .flat_map(|(name, keys)| keys.iter().map(move |taken| (name, taken)))
+            .filter(|(_, taken)| EVERYWHERE.iter().any(|every| every.key == taken.key))
+            .filter(|(_, taken)| !ON_PURPOSE.contains(&taken.key))
+            .map(|(name, taken)| format!("{name}: {} ({})", taken.key, taken.does))
+            .collect();
+        assert!(clashes.is_empty(), "a part takes a key of every part: {clashes:?}");
+        // And what is on purpose is so: the calendar's / only.
+        assert!(EVENTS.iter().any(|taken| taken.key == '/'), "the calendar takes / on purpose");
     }
 
     #[test]
@@ -558,7 +606,7 @@ mod tests {
         .expect("a view");
         let shown = |part| -> String { taken_at_of(&with_chart, part).iter().map(|taken| taken.key).collect() };
         assert_eq!(shown(Part::Rows), "jkgGsS zq?/fF1234[]");
-        assert_eq!(shown(Part::Chart), "hlHLgGty-+=123456789zq?/fF[]");
+        assert_eq!(shown(Part::Chart), "hlHLgGty-+=nN zq?/fF1234[]");
         assert_eq!(parts_of(&with_chart, Scope::View), [Part::Views, Part::Rows, Part::Chart]);
         assert_eq!(parts_of(&with_chart, Scope::Item), [Part::Rows], "an item's actions on the rows only");
         let on_view: String = taken_of(&with_chart, Scope::View).iter().map(|taken| taken.key).collect();

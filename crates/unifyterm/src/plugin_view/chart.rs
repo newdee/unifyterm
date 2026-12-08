@@ -34,8 +34,12 @@ pub(crate) enum Asked {
     First,
     /// The newest place: the cursor follows it.
     Last,
-    /// The series at this place among those listed, shown or hidden.
+    /// The series at this place among those listed (a click on it): chosen, and shown or hidden.
     Toggle(usize),
+    /// The next series chosen (1) or the one before (-1), among those listed (0.37: `n`, `N`).
+    Choose(isize),
+    /// The series chosen shown or hidden (0.37: Space); none chosen: the first.
+    ToggleChosen,
     /// The next time range (1) or the one before (-1).
     Range(isize),
     /// The chart, or its values as a table.
@@ -60,7 +64,10 @@ pub(crate) fn asked_of(key: &Key) -> Option<Asked> {
         (_, Some('+' | '=')) => Asked::Range(1),
         (_, Some('t')) => Asked::Table,
         (_, Some('y')) => Asked::Copy,
-        (_, Some(digit @ '1'..='9')) => Asked::Toggle(usize::from(u8::try_from(digit).unwrap_or(b'1') - b'1')),
+        // A series chosen, then shown or hidden (0.37): the digits are the parts', as in every part.
+        (_, Some('n')) => Asked::Choose(1),
+        (_, Some('N')) => Asked::Choose(-1),
+        (_, Some(' ')) | ("space", _) => Asked::ToggleChosen,
         _ => return None,
     })
 }
@@ -80,6 +87,8 @@ pub(crate) struct Chart {
     pub(crate) marks: Vec<ChartMark>,
     /// The series hidden, by id.
     pub(crate) hidden: BTreeSet<String>,
+    /// The series chosen with `n` `N`, by id: Space shows or hides it, the list of series marks it.
+    pub(crate) chosen: Option<String>,
     /// The x the cursor is on (not a place among the places: those change as points come and go,
     /// and as series are hidden); none: the newest, followed.
     pub(crate) cursor: Option<f64>,
@@ -100,6 +109,7 @@ impl Default for Chart {
             categories: Vec::new(),
             marks: Vec::new(),
             hidden: BTreeSet::new(),
+            chosen: None,
             cursor: None,
             range: 0,
             look: Look::Drawn,
@@ -133,6 +143,7 @@ impl Chart {
         self.marks = list.marks;
         let ids: BTreeSet<&str> = self.series.iter().map(|series| series.id.as_str()).collect();
         self.hidden.retain(|id| ids.contains(id.as_str()));
+        self.chosen = self.chosen.take().filter(|id| ids.contains(id.as_str()));
     }
 
     /// New points came: each after its series' (a series not known is let go), the oldest going
@@ -200,10 +211,26 @@ impl Chart {
             Asked::First => self.cursor = places.first().copied().filter(|_| last > 0),
             Asked::Last => self.cursor = None,
             Asked::Toggle(place) => {
-                if let Some(series) = listed.get(place).map(|at| self.series[*at].id.clone())
-                    && !self.hidden.remove(&series)
-                {
-                    self.hidden.insert(series);
+                if let Some(series) = listed.get(place).map(|at| self.series[*at].id.clone()) {
+                    self.chosen = Some(series.clone());
+                    self.turn(series);
+                }
+            }
+            Asked::Choose(by) => {
+                let now = self.chosen_place(listed);
+                let next = match now {
+                    Some(at) => Some(at.saturating_add_signed(by).min(listed.len().saturating_sub(1))),
+                    // None chosen: n begins at the first, N at the last.
+                    None if by < 0 => listed.len().checked_sub(1),
+                    None => (!listed.is_empty()).then_some(0),
+                };
+                self.chosen = next.and_then(|at| listed.get(at)).map(|at| self.series[*at].id.clone());
+            }
+            Asked::ToggleChosen => {
+                let place = self.chosen_place(listed).unwrap_or(0);
+                if let Some(series) = listed.get(place).map(|at| self.series[*at].id.clone()) {
+                    self.chosen = Some(series.clone());
+                    self.turn(series);
                 }
             }
             Asked::Range(by) => {
@@ -214,6 +241,19 @@ impl Chart {
             Asked::Table => self.look = if self.look == Look::Drawn { Look::Table } else { Look::Drawn },
             Asked::Copy => {}
         }
+    }
+
+    /// The series `id` hidden if shown, shown if hidden.
+    fn turn(&mut self, id: String) {
+        if !self.hidden.remove(&id) {
+            self.hidden.insert(id);
+        }
+    }
+
+    /// The place of the series chosen among those `listed`; none chosen, or not listed: none.
+    pub(crate) fn chosen_place(&self, listed: &[usize]) -> Option<usize> {
+        let chosen = self.chosen.as_deref()?;
+        listed.iter().position(|at| self.series.get(*at).is_some_and(|series| series.id == chosen))
     }
 
     /// Whether a chart read again each `refresh` seconds is to be read now.

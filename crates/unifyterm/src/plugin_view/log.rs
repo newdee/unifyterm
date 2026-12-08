@@ -253,7 +253,8 @@ pub(crate) fn asked_of(key: &Key) -> Option<Asked> {
         (_, Some('g')) | ("home", _) => Asked::Top,
         (_, Some('n')) => Asked::Hit(1),
         (_, Some('N')) => Asked::Hit(-1),
-        (_, Some('f')) => Asked::Only,
+        // As in less (0.37); f is the next filter, as in every part.
+        (_, Some('&')) => Asked::Only,
         (_, Some('v')) => Asked::Level,
         (_, Some('t')) => Asked::Times,
         (_, Some('w')) => Asked::Wrap,

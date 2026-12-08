@@ -174,9 +174,16 @@ fn the_keys_ask_for_what_the_log_does_and_leave_the_rest() {
     assert_eq!(asked_of(&key("g", Some('G'))), Some(Asked::End));
     assert_eq!(asked_of(&key("n", Some('N'))), Some(Asked::Hit(-1)));
     assert_eq!(asked_of(&key("v", Some('v'))), Some(Asked::Level));
-    for (name, typed) in
-        [("slash", Some('/')), ("q", Some('q')), ("escape", None), ("tab", None), ("question", Some('?'))]
-    {
+    assert_eq!(asked_of(&key("7", Some('&'))), Some(Asked::Only), "& as in less (0.37)");
+    // f is the next filter, as in every part (0.37).
+    for (name, typed) in [
+        ("slash", Some('/')),
+        ("q", Some('q')),
+        ("escape", None),
+        ("tab", None),
+        ("question", Some('?')),
+        ("f", Some('f')),
+    ] {
         assert_eq!(asked_of(&key(name, typed)), None, "{name}: another's");
     }
 }

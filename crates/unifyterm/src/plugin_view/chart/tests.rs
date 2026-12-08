@@ -108,6 +108,7 @@ fn a_key_shows_or_hides_a_series_turns_the_range_within_bounds_and_the_table() {
     assert!(chart.hidden.is_empty(), "again: shown");
     chart.take(Asked::Toggle(7), &[], &listed, 0);
     assert!(chart.hidden.is_empty(), "no eighth series: nothing");
+    assert_eq!(chart.chosen.as_deref(), Some("b"), "a click chooses the series too");
     chart.take(Asked::Range(1), &[], &listed, 3);
     chart.take(Asked::Range(5), &[], &listed, 3);
     assert_eq!(chart.range, 2, "not past the last range");
@@ -257,15 +258,56 @@ fn the_table_the_copy_the_mark_near_and_the_side_s_line() {
 }
 
 #[test]
+fn n_and_n_choose_a_series_within_those_listed_and_space_shows_or_hides_it() {
+    let mut chart = chart_of(vec![series("a", &[]), series("b", &[]), series("c", &[])]);
+    let listed = [0, 1, 2];
+    chart.take(Asked::ToggleChosen, &[], &listed, 0);
+    assert_eq!((chart.chosen.as_deref(), chart.hidden.contains("a")), (Some("a"), true), "none chosen: the first");
+    chart.take(Asked::ToggleChosen, &[], &listed, 0);
+    assert!(chart.hidden.is_empty(), "again: shown");
+    chart.take(Asked::Choose(1), &[], &listed, 0);
+    chart.take(Asked::Choose(1), &[], &listed, 0);
+    chart.take(Asked::Choose(1), &[], &listed, 0);
+    assert_eq!(chart.chosen.as_deref(), Some("c"), "the last stays the last");
+    chart.take(Asked::ToggleChosen, &[], &listed, 0);
+    assert!(chart.hidden.contains("c"));
+    chart.take(Asked::Choose(-1), &[], &listed, 0);
+    assert_eq!(chart.chosen.as_deref(), Some("b"));
+    let mut none = chart_of(vec![series("a", &[]), series("b", &[])]);
+    none.take(Asked::Choose(-1), &[], &[0, 1], 0);
+    assert_eq!(none.chosen.as_deref(), Some("b"), "none chosen: N begins at the last");
+    let mut empty = chart_of(vec![]);
+    empty.take(Asked::Choose(1), &[], &[], 0);
+    empty.take(Asked::ToggleChosen, &[], &[], 0);
+    assert_eq!((empty.chosen, empty.hidden.len()), (None, 0), "no series: nothing");
+    // Read again: the one chosen stays chosen while it is there, by its id.
+    chart.read(SeriesList { series: vec![series("c", &[]), series("b", &[])], ..SeriesList::default() });
+    assert_eq!(chart.chosen.as_deref(), Some("b"), "kept by its id, in another place");
+    chart.read(SeriesList { series: vec![series("c", &[])], ..SeriesList::default() });
+    assert_eq!(chart.chosen, None, "gone: none chosen");
+}
+
+#[test]
 fn the_keys_ask_for_what_the_chart_does_and_leave_the_rest() {
     let key = |name: &str, typed: Option<char>| Key { name: name.into(), typed, ctrl: false, shift: false };
     assert_eq!(asked_of(&key("h", Some('h'))), Some(Asked::By(-1)));
     assert_eq!(asked_of(&key("l", Some('L'))), Some(Asked::By(10)));
     assert_eq!(asked_of(&key("g", Some('G'))), Some(Asked::Last));
-    assert_eq!(asked_of(&key("3", Some('3'))), Some(Asked::Toggle(2)));
+    assert_eq!(asked_of(&key("n", Some('n'))), Some(Asked::Choose(1)));
+    assert_eq!(asked_of(&key("n", Some('N'))), Some(Asked::Choose(-1)));
+    assert_eq!(asked_of(&key("space", Some(' '))), Some(Asked::ToggleChosen));
     assert_eq!(asked_of(&key("equal", Some('='))), Some(Asked::Range(1)));
     assert_eq!(asked_of(&key("minus", Some('-'))), Some(Asked::Range(-1)));
-    for (name, typed) in [("slash", Some('/')), ("q", Some('q')), ("escape", None), ("tab", None), ("0", Some('0'))] {
+    // The digits are the parts' (1 the views, 2 the chart), as in every part (0.37).
+    for (name, typed) in [
+        ("slash", Some('/')),
+        ("q", Some('q')),
+        ("escape", None),
+        ("tab", None),
+        ("0", Some('0')),
+        ("1", Some('1')),
+        ("3", Some('3')),
+    ] {
         assert_eq!(asked_of(&key(name, typed)), None, "{name}: another's");
     }
     let fresh = Chart { asked: 5, range: 2, ..Chart::default() }.fresh();
