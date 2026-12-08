@@ -40,9 +40,17 @@ fn main() {
         _ => return,
     };
     let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/conpty").join(arch);
-    // OUT_DIR is target/<profile>/build/<package>-<hash>/out.
+    // OUT_DIR is in target/<profile>/build: build/<package>-<hash>/out before Cargo 1.100,
+    // build/<package>/<hash>/out since. The profile's folder is the one above the nearest `build`.
     let out_dir = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    let Some(profile) = Path::new(&out_dir).ancestors().nth(3) else { return };
+    let Some(profile) = Path::new(&out_dir)
+        .ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+    else {
+        println!("cargo:warning=OUT_DIR {out_dir} is in no build folder: the ConPTY is not put beside the program.");
+        return;
+    };
     for name in FILES {
         let source = vendor.join(name);
         if !source.is_file() {
@@ -51,13 +59,10 @@ fn main() {
             );
             return;
         }
-        // Beside the program, and beside the test programs (target/<profile>/deps).
-        for dir in [profile.to_path_buf(), profile.join("deps")] {
-            if dir.is_dir()
-                && let Err(error) = std::fs::copy(&source, dir.join(name))
-            {
-                println!("cargo:warning=copy {name} to {}: {error}", dir.display());
-            }
+        // Beside the program. The test programs, since Cargo 1.100 each in a folder of its own,
+        // use Windows' own ConPTY.
+        if let Err(error) = std::fs::copy(&source, profile.join(name)) {
+            println!("cargo:warning=copy {name} to {}: {error}", profile.display());
         }
     }
 }

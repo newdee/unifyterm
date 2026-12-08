@@ -391,14 +391,15 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Started> {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(NO_WINDOW | job::HELD);
     }
-    let mut child = command.spawn()?;
+    let child = command.spawn()?;
     #[cfg(windows)]
     {
         // No job (Windows did not make one, or would not put it in one): it is ended as before.
         let job = job::Job::new().filter(|job| job.take(&child));
         if let Err(error) = job::let_run(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
+            let mut held = child;
+            let _ = held.kill();
+            let _ = held.wait();
             return Err(error);
         }
         Ok(Started { child, job })
