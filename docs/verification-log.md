@@ -1,5 +1,30 @@
 # 验收记录
 
+## 2026-12-09 · Markdown 主题；插件读窗口的设置文件；`host.settings`（0.39.0）
+
+用户定（"按推荐来""都按推荐来就行了"）：
+- 设置 `markdown.theme`：`follow`（默认，同以前）和 smep 的 10 个主题（book/book-dark、paper/paper-dark、github/night、newsprint、sepia、solarized-light/dark）。
+- 窗口：消息和行详情画在主题的纸上（整页：纸色、字、版式；Book、Newsprint、Sepia 用 Newsreader 衬线，字体随程序带，OFL）。
+- `ut md`：只换颜色，背景用终端自己的；按终端是浅是深（OSC 11）用这一家的浅或深成员；`--theme NAME` 这一次指定。
+- 插件和 agent 用到 `ut` 时读窗口读的那份设置：窗口用 `--config` 打开时，给它们 `UNIFYTERM_CONFIG`（同标签页）。
+- 开放给插件的设置放在一处管：`TO_PLUGINS`（`language.shown`、`theme.name`、`font.family`、`font.size`、`markdown.theme`），握手时以 `host.settings` 给；`NOT_TO_PLUGINS`（mail、secrets、ai、agents、plugins）不开放，测试管着。值变了插件重启一次（同 locale、nerdFont）；运行中通知（`host/settings`）没有做，运行时只有请求/回答，没有窗口发给插件的通道。
+
+定性：`ut md` 原来把链接地址和引用竖线里的转义序列算进列宽，折行偏早；这是旧 bug，改成 `width()` 跳过 CSI、OSC，带不带样式折行相同（测试）。
+
+会不会引入新 bug：`follow` 时窗口每处颜色和以前相同（`Parts` 在 follow 下取原来的颜色，测试），`ut md` 输出逐字节相同（测试）。没有 `--config` 时子进程照旧去掉 `UNIFYTERM_CONFIG`。旧插件不认 `host.settings`：空时不写这个字段（兼容测试）。
+
+1. 实机检查（不计）：窗口 follow/book/night 三张截图；`ut md` 在 UnifyTerm 标签页里，终端主题 paper 问到浅、paper-dark 问到深，各用对应成员；假插件写下的握手里有 `host.settings`，改 `markdown.theme` 后重启拿到新值；子进程环境里有 `UNIFYTERM_CONFIG`。
+2. 写的过程中（不计）：README 设置表缺 `markdown.theme`（docs-check 报），补上；`UNIFYTERM_CONFIG` 一行补"插件和 agent 也有"。主题文件读不出时窗口退回原来的颜色，也丢了 Markdown 主题，改成 Markdown 主题照用（测试）。插件握手抽成 `Plugins::params`，补测试。
+3. 机制通路（有发现，不计数）：变异 10 个，漏 1 个（`ut md` 不用主题），把选色抽成 `color_of` 补测试。全量测试另发现：命令树没有 `--theme`（代码漏），补上并重新生成 `ut.json`；`to_plugins` 测试按排序比较键，gpui 打开了 serde_json 的 `preserve_order`，这是测试自己的期望写错（不算代码问题），改成不看顺序。
+4. 静态一致（干净，后被第 5 轮清零）：750 个测试 0 失败（17 个测试程序）；`Palette` 13 个字段都有读的地方；`TO_PLUGINS` 5 项都是设置、不在 `NOT_TO_PLUGINS` 的节里。
+5. 边界（有发现，不计数）：带主题的代码块按最宽一行补背景，一行超过 `--width` 时短行也补到那么宽，窄终端里折成多行背景。改成补到宽度为止，更长的行原样（测试）。同类只有这一处补空格。文档：面板里的检查同 `ut plugin check` 不发 `host.settings`；`language.shown` 的 `system` 怎么读（纯文档，不影响计数）。
+6. 可复现（干净，后被第 7 轮清零）：11 个主题各跑 3 次 `ut md`，输出指纹每个主题 3 次相同；不同输出 5 种（follow、book 家、paper 家、github/night、solarized 家），管道输出按深底：book 同 book-dark，sepia 同 follow。变异 11 个全部抓住。750 个测试 0 失败。
+7. 代码正确（有发现，不计数）：另一个 agent 读代码，5 条。`Ground::of` 只在测试里用（死代码），挪进测试；同类排查 `MarkdownTheme::name()` 也只在测试里用，删掉，`ALL`、`other()` 改私有。驳回 2 条：没有 `--config` 时去掉 `UNIFYTERM_CONFIG` 是设计（窗口不读这个变量，子进程要读窗口读的那份）；`ut md` 读设置文件才知道主题，文件坏了 stderr 一行、输出不变。另 2 条是旧代码（`Started::stop` 在子进程已回收后还按 PID 结束进程树；`person_path` 的 5 秒等待在 `OnceLock` 里），不在这次改动里，记下待定。
+8. 不变量（干净 1）：窗口起子进程的入口 4 个（标签页、插件、agent、AI 助手）都给同一个设置文件；窗口直接跑的 `ut --list`、`--links`、`--help` 不读设置。启动插件的 2 处（窗口、`ut mcp`）都给 `host.settings`，2 处检查按文档不给。750 个测试 0 失败。
+9. 错误路径（干净 2）：运行中把主题改成不认识的名字，窗口保留原来的样子（截图）；字体加载失败记日志；没有控制台（同插件）运行 `ut md --theme book`，3 次 37–56 ms，不等问终端的超时。750 个测试 0 失败。
+10. 机制通路（干净 3）：变异 11 个全部抓住；clippy 全仓 0 条，fmt、docs-check、notices 通过；750 个测试 0 失败。
+
+第 8、9、10 轮连续三轮干净，验收通过。窗口实机检查都用临时设置和数据目录，跑完删除。
 ## 2026-12-09 · 表格文字格子的图标，行详情按格式画、显示文件（0.38.0）
 
 ut-plugins 提（#391 的第 2、3 项）：

@@ -232,6 +232,8 @@ pub(crate) struct Given {
     /// Whether the settings' font draws Nerd Font icons (`host.nerdFont`, 0.36): the window looks
     /// at the font's glyphs ([`crate::nerd_font`]).
     pub(crate) nerd_font: bool,
+    /// The settings plugins are told (`host.settings`, [`unifyterm_config::TO_PLUGINS`]).
+    pub(crate) settings: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Given {
@@ -241,6 +243,7 @@ impl Given {
             key_command: config.secrets.key_command.clone(),
             locale: config.language.shown.tag(),
             nerd_font: nerd_font == crate::NerdFont::Drawn,
+            settings: config.to_plugins(),
         }
     }
 }
@@ -299,7 +302,8 @@ impl Plugins {
 
     /// The settings' plugins now: one that is new, or whose settings changed, starts (again); one
     /// that is gone, or changed, ends; the others run on as they are, their counts kept. Another
-    /// `secrets.key_command`, or another language, starts them all again ([`Given`]).
+    /// `secrets.key_command`, another language, or another value of a setting they are told,
+    /// starts them all again ([`Given`]).
     pub(crate) fn update(&mut self, plugins: &BTreeMap<String, Plugin>, given: &Given) {
         let same_given = self.given == *given;
         self.given = given.clone();
@@ -333,20 +337,28 @@ impl Plugins {
         one
     }
 
+    /// What the plugin `name` is greeted with: its folder in `data`, its settings and proxy, and
+    /// what every plugin is told ([`Given`]).
+    fn params(&self, name: &str, plugin: &Plugin, data: &Path) -> InitializeParams {
+        let mut params = InitializeParams::from_host(
+            &self.version,
+            unifyterm_plugin::folder(data, name),
+            plugin.settings_json(),
+            &plugin.proxy,
+            &self.given.locale,
+        );
+        params.host.nerd_font = Some(self.given.nerd_font);
+        params.host.settings.clone_from(&self.given.settings);
+        params
+    }
+
     /// Starts the plugin `name` on a thread of its own (it waits there for the machine's lock).
     fn launch(&mut self, name: &str, plugin: &Plugin, one: &mut Shown) {
         let Some(data) = self.data.clone() else {
             one.state = State::Down { why: "no data directory".into(), again_at: Instant::now() };
             return;
         };
-        let mut params = InitializeParams::from_host(
-            &self.version,
-            unifyterm_plugin::folder(&data, name),
-            plugin.settings_json(),
-            &plugin.proxy,
-            &self.given.locale,
-        );
-        params.host.nerd_font = Some(self.given.nerd_font);
+        let params = self.params(name, plugin, &data);
         // Its secrets: sealed in the data directory's, under its name in the settings.
         let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &self.given.key_command);
         let spec = Spec {
@@ -906,11 +918,25 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_is_greeted_with_what_every_plugin_is_told() {
+        let config = unifyterm_config::Config::parse("[markdown]\ntheme = \"night\"\n[language]\nshown = \"zh\"")
+            .expect("settings");
+        let given = Given::of(&config, crate::NerdFont::Drawn);
+        assert_eq!(given.settings, config.to_plugins(), "the settings plugins are told");
+        let plugins = Plugins::start(&BTreeMap::new(), &given, None, "test");
+        let params = plugins.params("a", &Plugin::default(), Path::new("data"));
+        assert_eq!(params.host.settings["markdown.theme"], serde_json::json!("night"));
+        assert_eq!(params.host.nerd_font, Some(true));
+        assert_eq!(params.locale, given.locale);
+    }
+
+    #[test]
     fn another_language_starts_every_plugin_again_and_the_same_one_none() {
         let data = tempfile::tempdir().expect("a folder");
         let tiny = tiny_plugin(data.path());
         let text = format!("[plugins.a]\ncommand = [\"{tiny}\"]\nbackground = true");
-        let english = Given { key_command: vec![], locale: "en".into(), nerd_font: false };
+        let english =
+            Given { key_command: vec![], locale: "en".into(), nerd_font: false, settings: serde_json::Map::new() };
         let mut plugins = Plugins::start(&settings(&text), &english, Some(data.path()), "test");
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until && plugins.one("a").is_some_and(|one| one.state != State::Up) {
@@ -930,6 +956,14 @@ mod tests {
         let first = stop_of(&plugins, "a").expect("a runs");
         plugins.update(&settings(&text), &Given { locale: "zh-CN".into(), nerd_font: true, ..english.clone() });
         assert!(first.stopped(), "a font with Nerd Font icons now: the run is ended, to be told so");
+        let first = stop_of(&plugins, "a").expect("a runs");
+        let told = unifyterm_config::Config::parse("[markdown]\ntheme = \"book\"").expect("settings").to_plugins();
+        let book = Given { locale: "zh-CN".into(), nerd_font: true, settings: told, ..english.clone() };
+        plugins.update(&settings(&text), &book);
+        assert!(first.stopped(), "another Markdown theme: the run is ended, to be told it");
+        let first = stop_of(&plugins, "a").expect("a runs");
+        plugins.update(&settings(&text), &book);
+        assert!(!first.stopped(), "the same settings again: runs on");
         plugins.stop();
     }
 

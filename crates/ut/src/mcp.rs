@@ -420,13 +420,18 @@ fn plugins_of(config: &unifyterm_config::Config, data: &std::path::Path, confirm
         .map(|(name, plugin)| Plugin {
             name: name.clone(),
             command: plugin.command.clone(),
-            params: InitializeParams::from_host(
-                env!("CARGO_PKG_VERSION"),
-                unifyterm_plugin::folder(data, name),
-                plugin.settings_json(),
-                &plugin.proxy,
-                &config.language.shown.tag(),
-            ),
+            params: {
+                let mut params = InitializeParams::from_host(
+                    env!("CARGO_PKG_VERSION"),
+                    unifyterm_plugin::folder(data, name),
+                    plugin.settings_json(),
+                    &plugin.proxy,
+                    &config.language.shown.tag(),
+                );
+                // Told the settings a plugin is told in the window too.
+                params.host.settings = config.to_plugins();
+                params
+            },
             // Each plugin its own: one may ask in its own call only.
             host: Host::new(name, Some(Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command)))
                 .asking(confirm.fresh()),

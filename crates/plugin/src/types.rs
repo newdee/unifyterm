@@ -57,6 +57,7 @@ impl InitializeParams {
                 version: version.into(),
                 os: std::env::consts::OS.into(),
                 nerd_font: None,
+                settings: serde_json::Map::new(),
             },
             data_dir,
             settings,
@@ -80,6 +81,14 @@ pub struct HostInfo {
     /// not told: read that as no. Another font in the settings starts the plugins again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nerd_font: Option<bool>,
+    /// The settings UnifyTerm tells its plugins (0.39), by name (`markdown.theme`, `font.size`,
+    /// `language.shown`, `theme.name`, `font.family`): each as the settings file has it, its
+    /// default when the file does not say, null when it is not set (the window then chooses).
+    /// Told by the window and `ut mcp`, not to a check; in the window another value starts the
+    /// plugins again. Which ones: the list
+    /// `TO_PLUGINS` in `unifyterm-config`.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub settings: serde_json::Map<String, serde_json::Value>,
 }
 
 /// `items/list`: a page of a view's list.
@@ -1153,7 +1162,13 @@ mod tests {
     fn fields_are_camel_case_and_what_is_absent_is_left_out() {
         let params = InitializeParams {
             protocol: crate::PROTOCOL,
-            host: HostInfo { name: "UnifyTerm".into(), version: "1.0.0".into(), os: "macos".into(), nerd_font: None },
+            host: HostInfo {
+                name: "UnifyTerm".into(),
+                version: "1.0.0".into(),
+                os: "macos".into(),
+                nerd_font: None,
+                settings: serde_json::Map::new(),
+            },
             data_dir: PathBuf::from("/data/plugins/feishu"),
             settings: serde_json::json!({"app_id": "x"}),
             proxy: None,
@@ -1178,6 +1193,15 @@ mod tests {
         );
         assert_eq!(params.proxy.as_deref(), Some("socks5://127.0.0.1:7890"));
         assert_eq!(InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, " ", "en").proxy, None);
+        // The settings told (0.39): left out when there are none, as an older host greets; read
+        // as none from one.
+        let mut host = InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, "", "en").host;
+        let older = serde_json::to_value(&host).expect("written");
+        assert!(older.get("settings").is_none(), "{older}");
+        assert_eq!(serde_json::from_value::<HostInfo>(older).expect("read").settings, serde_json::Map::new());
+        host.settings.insert("markdown.theme".into(), "book".into());
+        let told = serde_json::to_value(&host).expect("written");
+        assert_eq!(told["settings"], serde_json::json!({"markdown.theme": "book"}));
         let told = InitializeParams::from_host("1", PathBuf::new(), serde_json::Value::Null, "", "zh-TW").locale;
         assert_eq!(told, "zh-TW");
     }

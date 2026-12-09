@@ -33,6 +33,7 @@ pub(crate) fn hello(data_dir: PathBuf) -> InitializeParams {
             version: "test".into(),
             os: std::env::consts::OS.into(),
             nerd_font: None,
+            settings: serde_json::Map::new(),
         },
         data_dir,
         settings: serde_json::json!({}),

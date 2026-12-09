@@ -151,6 +151,15 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
     Key { name, kind, says }
 }
 
+/// The settings UnifyTerm tells its plugins (`host.settings` in their `initialize`, 0.39): the one
+/// place that says which. A plugin needs them to look and speak as the window does; a `ut` it runs
+/// reads the settings file itself. None of mail, secrets, the model or the agents is told (a test
+/// holds that): those are the person's own.
+pub const TO_PLUGINS: [&str; 5] = ["language.shown", "theme.name", "font.family", "font.size", "markdown.theme"];
+
+/// The sections no plugin is told of: the person's mailboxes, secrets, model and agents.
+pub const NOT_TO_PLUGINS: [&str; 5] = ["mail", "secrets", "ai", "agents", "plugins"];
+
 /// A segment's colors: one, or two for a gradient of its own.
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 

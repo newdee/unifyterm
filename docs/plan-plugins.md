@@ -50,7 +50,8 @@
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
   "protocol": 1,
-  "host": {"name":"UnifyTerm","version":"1.0.0","os":"macos","nerdFont":true},
+  "host": {"name":"UnifyTerm","version":"1.0.0","os":"macos","nerdFont":true,
+           "settings":{"language.shown":"zh","theme.name":null,"font.family":"Maple Mono NF CN","font.size":14.0,"markdown.theme":"book"}},
   "dataDir": "<UnifyTerm 数据目录>/plugins/feishu",
   "settings": {"…": "[plugins.feishu.settings] 原样"},
   "proxy": "socks5://127.0.0.1:7890",
@@ -81,6 +82,19 @@
 等多久：`initialize` 和别的调用 10 秒，`action/run` 1 分钟（发送要经网络）；超时就当插件卡死、重启它，`action/run` 超时的说明里写"可能已经做了，再做之前先看一眼"。宿主一次只问插件一件事，按顺序。
 
 `host.nerdFont`（0.36 加，ut-plugins 2026-12-08 提，用户定"窗口查，改字体时重启插件"）：设置的字体（`font.family`，或 `font.fallbacks` 里的一个）能不能画 Nerd Font 图标。窗口查的是字形，不看字体名：字体里同时有 U+F07B（文件夹）和 U+F15B（文件）才算有；"Maple Mono NF CN" 有，"Maple Mono CN" 没有；普通字体在 `fallbacks` 里写了 "Symbols Nerd Font Mono" 也算有。系统里没有的字体不算。只有窗口发这个字段；`ut mcp` 和 `ut plugin check` 启动的插件、旧版宿主都不发，插件当作"没有"。设置里的字体改了，窗口把所有插件重启一次，让它们拿到新的值（同 `locale`）。插件里的文字都用这个字体画（0.36），所以插件可以按它选图标：有就用 Nerd Font 图标，没有就用 emoji。
+
+`host.settings`（0.39 加，用户 2026-12-09 定"开放哪些放在一处管，插件从一处读"）：UnifyTerm 开放给插件的设置，按设置名给值。开放哪些只看 `unifyterm-config` 里的 `TO_PLUGINS` 一张表，现在是 `language.shown`、`theme.name`、`font.family`、`font.size`、`markdown.theme` 五项。值和设置文件里写的一样（`language.shown` 的 `system` 是"跟系统"，插件该用哪种语言仍看 `locale`）；文件里没写的给默认值；默认就是"不设置"的给 `null`（如 `theme.name`，这时窗口自己选）。邮箱、密钥、模型、agent、插件这几节（`NOT_TO_PLUGINS`）不开放，测试管着。窗口和 `ut mcp` 启动插件时都发这个字段；只打个招呼的检查（`ut plugin check`、面板里的检查）不发，和 `nerdFont` 一样；没有开放的设置时不写这个字段，插件当作空的。窗口运行中这几项的值变了，窗口把所有插件重启一次，让它们拿到新的值（同 `locale`、`nerdFont`）。以后要开放新的设置，加进这张表，同时写进这里。
+
+### 插件从 UnifyTerm 拿到什么
+
+插件要的信息都在这几处，不读 UnifyTerm 的设置文件，也不靠别的环境变量：
+
+1. `initialize` 的参数：`host`（名字、版本、系统、`nerdFont`、`settings`）、`locale`、`dataDir`、`settings`（插件自己的 `[plugins.NAME.settings]`）、`proxy`、`startedFor`。
+2. 环境变量 `UNIFYTERM_CONFIG`：插件运行的 `ut` 命令（`ut md`、`ut view` ……）读的设置文件，和窗口读的是同一个（0.39 起；窗口用 `--config` 打开时以前不是）。插件不用自己读它。
+3. `PATH`：用户登录 shell 的 `PATH`（从程序坞、开始菜单打开 UnifyTerm 时也是），插件和它启动的程序按用户的 shell 找程序。
+4. 某一项设置确实要读、又不在 `host.settings` 里：先提出来，加进 `TO_PLUGINS`；不要用 `ut setting get` 读，那样读到的名字不是协议的一部分，以后可能改。
+
+`ut md` 由插件调用、输出给插件自己读时（不是终端），默认不加样式；加 `--color=always` 才有 Markdown 主题的颜色。插件进程没有终端可问深浅，按深色终端选颜色。
 
 `startedFor`（第二期加，旧插件不认识会跳过）：`window` 窗口（视图、计数、提示）、`check` 是 `ut plugin check`/`add`（打个招呼就结束）、`tools` 是 `ut mcp` 为 agent 启动的（只用它的工具，不必收新消息）。
 

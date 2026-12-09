@@ -25,7 +25,7 @@ pub mod themes;
 
 pub use edit::{File, PluginFlag, default_of};
 mod view_keys;
-pub use keys::{Applies, KEYS, Key, Kind, key, section_title};
+pub use keys::{Applies, KEYS, Key, Kind, NOT_TO_PLUGINS, TO_PLUGINS, key, section_title};
 pub use language::{Language, LanguageConfig, Words};
 pub use prompt::PromptConfig;
 pub use unifyterm_plugin::manifest::Agents;
@@ -1080,6 +1080,23 @@ impl ThemeConfig {
 }
 
 impl Config {
+    /// The settings plugins are told ([`TO_PLUGINS`]), by name: each as the file has it, its
+    /// default when the file does not say, null when it is not set (the window then chooses).
+    #[must_use]
+    pub fn to_plugins(&self) -> serde_json::Map<String, serde_json::Value> {
+        let all = toml::Value::try_from(self).ok();
+        TO_PLUGINS
+            .iter()
+            .map(|name| {
+                let value = key(name)
+                    .and_then(|key| all.as_ref()?.get(key.section())?.get(key.field()))
+                    .and_then(|value| serde_json::to_value(value).ok())
+                    .unwrap_or_default();
+                ((*name).to_owned(), value)
+            })
+            .collect()
+    }
+
     /// Where the settings file is unless `--config` names another.
     pub fn default_path() -> Option<PathBuf> {
         dirs::config_dir().map(|dir| dir.join("unifyterm").join("config.toml"))
@@ -1633,6 +1650,31 @@ mod tests {
         assert_eq!((agents.command.len(), agents.poll_ms, agents.focus[1].as_str()), (5, 2000, "focus-pane"));
         let fine = Config::parse("[ai]\nprovider = \"openai-compatible\"\nmodel = \"llama3\"\nbase_url = \"http://localhost:11434/v1\"\nsuggest = false").unwrap();
         assert_eq!((fine.ai.provider, fine.ai.suggest, fine.ai.fix), (Provider::OpenaiCompatible, false, true));
+    }
+
+    #[test]
+    fn plugins_are_told_the_settings_the_list_names_and_none_of_the_person_s_own() {
+        let told = Config::default().to_plugins();
+        // The names, in whatever order the map keeps (serde_json's `preserve_order`, which gpui
+        // turns on, keeps the list's).
+        let mut names: Vec<&str> = told.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        let mut listed = TO_PLUGINS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(names, listed);
+        assert_eq!(told["font.size"], serde_json::json!(14.0), "a default: as the window uses it");
+        assert_eq!(told["markdown.theme"], serde_json::json!("follow"));
+        assert_eq!(told["theme.name"], serde_json::Value::Null, "not set: null, the window chooses");
+        let set = Config::parse("[markdown]\ntheme = \"book\"\n[theme]\nname = \"nord\"\n").expect("settings");
+        let told = set.to_plugins();
+        assert_eq!(
+            (&told["markdown.theme"], &told["theme.name"]),
+            (&serde_json::json!("book"), &serde_json::json!("nord"))
+        );
+        for name in TO_PLUGINS {
+            let key = key(name).unwrap_or_else(|| panic!("{name} is a setting"));
+            assert!(!NOT_TO_PLUGINS.contains(&key.section()), "{name}: the person's own, not told");
+        }
     }
 
     #[test]
