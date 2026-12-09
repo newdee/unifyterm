@@ -145,7 +145,7 @@ const CHART: [Taken; 14] = [
 ];
 
 const EVENTS: [Taken; 13] = [
-    // 0.39: the days move as in the small month (j k a week, h l a day); the events as a log's hits.
+    // 0.38: the days move as in the small month (j k a week, h l a day); the events as a log's hits.
     key('j', "a week on"),
     key('k', "a week back"),
     key('l', "next day"),

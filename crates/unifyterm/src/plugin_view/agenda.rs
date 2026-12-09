@@ -76,12 +76,12 @@ pub(crate) fn move_of(key: &Key) -> Option<Move> {
         return None;
     }
     Some(match (key.name.as_str(), key.typed) {
-        // The days move as in the small month (0.39): down and up a week, right and left a day.
+        // The days move as in the small month (0.38): down and up a week, right and left a day.
         (_, Some('j')) | ("down", _) => Move::Day(7),
         (_, Some('k')) | ("up", _) => Move::Day(-7),
         (_, Some('l')) | ("right", _) => Move::Day(1),
         (_, Some('h')) | ("left", _) => Move::Day(-1),
-        // The day's events, as a log's hits (0.39).
+        // The day's events, as a log's hits (0.38).
         (_, Some('n')) => Move::Event(1),
         (_, Some('N')) => Move::Event(-1),
         // A week: capitals, a big step (0.37); [ ] are the views, as in every part.
