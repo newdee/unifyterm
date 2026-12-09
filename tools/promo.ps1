@@ -655,14 +655,108 @@ try {
         }
     }
 
-    # GitHub: the made-up notifications of acme/shop, one opened, then the pull requests.
+    # A demo kit's file with its times moved by as much as now is from the kits' own now, 2026-12-09 10:00 UTC
+    # (their READMEs: the times are written around it). Recorded at another hour, they would show times to come
+    # or days gone; a time after it (a key that expires soon) stays as far after now. Only times of this century
+    # move: 0001-01-01 (Go's zero time) means "never".
+    function Copy-Moved([string]$from, [string]$to) {
+        $text = [IO.File]::ReadAllText($from)
+        $pattern = '2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z'
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $utc = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+        $shift = [DateTime]::UtcNow - [DateTime]::new(2026, 12, 9, 10, 0, 0, [DateTimeKind]::Utc)
+        $moved = [regex]::Replace($text, $pattern, {
+                param($m)
+                $when = [DateTime]::Parse($m.Value, $culture, $utc).Add($shift)
+                if ($m.Groups[1].Success) { $when.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $culture) } else { $when.ToString('yyyy-MM-ddTHH:mm:ssZ', $culture) }
+            }.GetNewClosure())
+        [IO.File]::WriteAllText($to, $moved)
+    }
+
+    # GitHub: its demo kit (acme/shop): the notifications, one opened, then the pull requests.
     if (Wanted 'github') {
         $script:frame = 0
         $world = "${drive}:\gh-demo"; New-Item -ItemType Directory -Force $world | Out-Null
-        Copy-Item "$PSScriptRoot\promo\github-world.json" "$world\world.json"
+        Copy-Moved (Join-Path $repo 'github\demo\world.json') "$world\world.json"
         $toml = (Theme 'paper-dark') + (Plugin 'github' "gh = [`"${drive}:\\plugins\\fake_gh.exe`", `"--fake-dir`", `"${drive}:\\gh-demo`"]`nmark_read = false`n")
-        $keys = $open + (Shots 'github' 14 150) + '{ENTER}' + (Shots 'github' 16 150) + '{KEY:RBRACKET}' + (Shots 'github' 8 150) + '{DOWN}' + (Shots 'github' 14 150)
+        $keys = $open + '{WAIT:1500}' + (Shots 'github' 14 150) + '{ENTER}' + (Shots 'github' 20 150) + '{KEY:RBRACKET}' + (Shots 'github' 8 150) + '{KEY:J}{WAIT:200}{KEY:J}' + (Shots 'github' 10 150) + '{KEY:SHIFT+A}' + (Shots 'github' 18 150)
         try { Record-Plugin 'github' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Tailscale: its demo kit (a made-up tailnet, example.com): the machines, one pinged through a relay.
+    # Never w (it opens Tailscale's real admin console); the ssh setting only prints.
+    if (Wanted 'tailscale') {
+        $script:frame = 0
+        $world = "${drive}:\tailscale-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Moved (Join-Path $repo 'tailscale\demo\status.json') "$world\status.json"
+        Copy-Item (Join-Path $repo 'tailscale\demo\ping.json') $world
+        $toml = (Theme 'paper-dark') + (Plugin 'tailscale' ("tailscale = [`"${drive}:\\plugins\\fake_tailscale.exe`", `"--fake-dir`", `"${drive}:\\tailscale-demo`"]`n" +
+                "ssh = [`"cmd`", `"/c`", `"echo`", `"ssh`"]`n"))
+        $keys = $open + (Shots 'tailscale' 14 150) + '{KEY:J}' + (Shots 'tailscale' 8 150) + '{KEY:J}' + (Shots 'tailscale' 8 150) + '{KEY:P}' + (Shots 'tailscale' 18 150)
+        try { Record-Plugin 'tailscale' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Temporal: its demo kit (a shop's workflows): the stuck one's why, its history as a timeline, the queues.
+    # Never w (the kit has no Web UI); nothing is written (writes stay off).
+    if (Wanted 'temporal') {
+        $script:frame = 0
+        $world = "${drive}:\temporal-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Moved (Join-Path $repo 'temporal\demo\world.json') "$world\world.json"
+        $toml = (Theme 'paper-dark') + (Plugin 'temporal' "temporal = [`"${drive}:\\plugins\\fake_temporal.exe`", `"--fake-dir`", `"${drive}:\\temporal-demo`"]`n")
+        $keys = $open + '{WAIT:1500}' + (Shots 'temporal' 14 150) + ('{KEY:J}{WAIT:250}' * 4) + (Shots 'temporal' 18 150) + '{KEY:T}' + (Shots 'temporal' 18 150) + '{ESC}{WAIT:400}{KEY:RBRACKET}' + (Shots 'temporal' 14 150)
+        try { Record-Plugin 'temporal' $toml $keys } finally { Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # MCP: its demo kit (four agents' files naming the pretend server) in a home folder of the demo drive, so a
+    # server's details name no path of this machine; every server probed, one's tools.
+    if (Wanted 'mcp') {
+        $script:frame = 0
+        $home6 = "${drive}:\mcp-home"
+        Copy-Item (Join-Path $repo 'mcp\demo\home') $home6 -Recurse -Force
+        $fake = "${drive}:/plugins/fake_mcp.exe"
+        Get-ChildItem -LiteralPath $home6 -Recurse -Force -File | ForEach-Object {
+            [IO.File]::WriteAllText($_.FullName, [IO.File]::ReadAllText($_.FullName).Replace('@FAKE_MCP@', $fake))
+        }
+        $toml = (Theme 'paper-dark') + (Plugin 'mcp' "home = `"${drive}:/mcp-home`"`napp_data = `"${drive}:/mcp-home`"`nprobe_seconds = 5`n")
+        $keys = $open + (Shots 'mcp' 10 150) + '{KEY:SHIFT+P}' + (Shots 'mcp' 28 250) + '{KEY:J}' + (Shots 'mcp' 22 150)
+        try { Record-Plugin 'mcp' $toml $keys } finally { Remove-Item $home6 -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # SSH: its demo kit (a made-up SSH folder, the pretend ssh and ssh-add, banners on 127.0.0.1 2201 to 2203):
+    # every host probed, a tunnel started, the keys.
+    if (Wanted 'ssh') {
+        $script:frame = 0
+        $world = "${drive}:\ssh-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Item (Join-Path $repo 'ssh\demo\ssh') $world -Recurse -Force
+        Copy-Item (Join-Path $repo 'ssh\demo\agent.txt') $world
+        $banners = Start-Process pwsh -ArgumentList "-NoProfile -File `"$(Join-Path $repo 'ssh\demo\banners.ps1')`" -Seconds 300" -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Seconds 2
+            $fake = "`"${drive}:\\plugins\\fake_ssh.exe`""
+            $log = "`"--log`", `"${drive}:\\ssh-demo\\calls.log`""
+            $toml = (Theme 'paper-dark') + (Plugin 'ssh' ("folder = `"${drive}:/ssh-demo/ssh`"`nssh = [$fake, `"--as`", `"ssh`", $log]`n" +
+                    "ssh_add = [$fake, `"--as`", `"ssh-add`", $log, `"--agent`", `"${drive}:\\ssh-demo\\agent.txt`"]`n"))
+            $keys = $open + (Shots 'ssh' 10 150) + '{KEY:SHIFT+P}' + (Shots 'ssh' 30 200) + '{KEY:RBRACKET}' + (Shots 'ssh' 8 150) + '{KEY:U}' + (Shots 'ssh' 12 150) +
+                '{KEY:RBRACKET}' + (Shots 'ssh' 14 150)
+            Record-Plugin 'ssh' $toml $keys
+        } finally { Stop-Process -Id $banners.Id -Force -ErrorAction SilentlyContinue; Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Discovery: its demo kit (a pretend Nacos on 127.0.0.1, the pretend grpcurl): the services and their
+    # instances, one service's instances probed, its methods.
+    if (Wanted 'discovery') {
+        $script:frame = 0
+        $world = "${drive}:\nacos-demo"; New-Item -ItemType Directory -Force $world | Out-Null
+        Copy-Item (Join-Path $repo 'discovery\demo\nacos.ps1'), (Join-Path $repo 'discovery\demo\services.json') $world
+        $port = Get-Random -Minimum 20000 -Maximum 40000
+        $nacos = Start-Process pwsh -ArgumentList "-NoProfile -File `"$world\nacos.ps1`" -Port $port -Seconds 300" -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Seconds 2
+            $toml = (Theme 'paper-dark') + (Plugin 'discovery' ("grpcurl = `"${drive}:\\plugins\\fake_grpcurl.exe`"`n" +
+                    "registries = [`n  { name = `"dev`", address = `"http://127.0.0.1:$port`", namespace = `"dev`" },`n]`n"))
+            $keys = $open + (Shots 'discovery' 14 150) + '{KEY:P}' + (Shots 'discovery' 12 150) + '{KEY:J}' + (Shots 'discovery' 10 150) + '{KEY:J}' + (Shots 'discovery' 10 150)
+            Record-Plugin 'discovery' $toml $keys
+        } finally { Stop-Process -Id $nacos.Id -Force -ErrorAction SilentlyContinue; Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     # Databases: a made-up shop's SQLite file; the tables as a tree, a table's rows, a statement's result.
