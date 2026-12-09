@@ -70,6 +70,8 @@ const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runti
 const VOLUME_HEIGHT: f32 = 48.;
 /// The tallest a file the details of a row show is drawn (0.38), in pixels.
 const DETAILS_TALLEST: f32 = 600.;
+/// The size of a row's details in a format (Markdown, HTML, JSON, a diff), in pixels.
+const DETAILS_WORDS: f32 = 12.5;
 const CHART_SHARE: f32 = 1. / 3.;
 const CHART_LEAST: f32 = 140.;
 
@@ -1437,8 +1439,21 @@ impl PluginView {
                     picture: &picture,
                     fetch: &fetch,
                 };
-                let how = crate::inbox::body::Draw { theme, media: &media, key: usize::MAX, selected: None, widest };
-                div().text_size(px(12.5)).child(crate::inbox::body::draw(body.shown(Open::No), &how)).into_any_element()
+                // With a Markdown theme, on a sheet of its page.
+                let page = crate::inbox::page::Look::of(theme, DETAILS_WORDS);
+                let widest = widest - page.sheet_margins();
+                let how = crate::inbox::body::Draw {
+                    theme,
+                    media: &media,
+                    key: usize::MAX,
+                    selected: None,
+                    widest,
+                    size: DETAILS_WORDS,
+                };
+                div()
+                    .text_size(px(DETAILS_WORDS))
+                    .child(page.sheet(div()).child(crate::inbox::body::draw(body.shown(Open::No), &how)))
+                    .into_any_element()
             }
         });
         if note.is_none() && text.is_none() {

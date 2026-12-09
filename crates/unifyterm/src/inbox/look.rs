@@ -29,6 +29,8 @@ const STREAM_PADDING: f32 = 20.;
 const CIRCLE_ROOM: f32 = 28. + 8.;
 /// What a bubble takes from its width around its words: its padding and border.
 pub(crate) const BUBBLE_INSIDE: f32 = 2. * 12. + 2.;
+/// The size of a bubble's words, in pixels.
+const BUBBLE_WORDS: f32 = 13.5;
 /// A guess of a half-width character's width in a bubble's 13.5 px text, on the wide side of
 /// every system's fonts: a line guessed to wrap is given the bubble's width, which is always safe;
 /// one guessed not to, and wrapping after all, would be measured short.
@@ -436,6 +438,7 @@ pub(crate) fn bubble(
     media: &Media<'_>,
 ) -> gpui::AnyElement {
     let colors = Colors::of(theme);
+    let page = super::page::Look::of(theme, BUBBLE_WORDS);
     let widest = widths.bubble;
     let flat = message.body.shown(if message.open { Open::Yes } else { Open::No });
     // Blocks (a table, code, an image) take the bubble's width; plain words only when they wrap.
@@ -473,19 +476,21 @@ pub(crate) fn bubble(
             )
             .child(
                 div()
-                    .text_size(px(13.5))
+                    .text_size(px(BUBBLE_WORDS))
                     // Words that wrap are given the width they wrap at: measured and drawn alike.
                     .when(wraps, |text| text.w(px(widest - BUBBLE_INSIDE)))
-                    .child(body::draw(
+                    // With a Markdown theme, on a sheet of its page.
+                    .child(page.sheet(div()).child(body::draw(
                         flat,
                         &Draw {
                             theme,
                             media,
                             key: message.key,
                             selected: marks.selected.clone(),
-                            widest: widest - BUBBLE_INSIDE,
+                            widest: widest - BUBBLE_INSIDE - page.sheet_margins(),
+                            size: BUBBLE_WORDS,
                         },
-                    )),
+                    ))),
             );
     if message.body.quoted > 0 {
         let label = if message.open {

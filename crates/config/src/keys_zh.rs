@@ -11,7 +11,7 @@ pub(crate) fn section(section: &str) -> Option<&'static str> {
     SECTIONS.iter().find(|(named, _)| *named == section).map(|(_, title)| *title)
 }
 
-const SECTIONS: [(&str, &str); 16] = [
+const SECTIONS: [(&str, &str); 17] = [
     ("language", "语言"),
     ("font", "字体"),
     ("shell", "Shell"),
@@ -19,6 +19,7 @@ const SECTIONS: [(&str, &str); 16] = [
     ("window", "窗口"),
     ("keys", "快捷键"),
     ("theme", "主题"),
+    ("markdown", "Markdown"),
     ("prompt", "提示符"),
     ("commands", "命令"),
     ("history", "历史"),
@@ -31,7 +32,7 @@ const SECTIONS: [(&str, &str); 16] = [
 ];
 
 /// Name in the file, Chinese name, Chinese help.
-const ZH: [(&str, &str, &str); 100] = [
+const ZH: [(&str, &str, &str); 101] = [
     ("language.shown", "显示语言", "设置名称和说明用的语言，也告诉插件：en 英文，zh 中文。不设置：跟随系统。"),
     ("font.family", "字体", "字体。"),
     ("font.size", "字号", "字的大小，单位是像素。"),
@@ -91,6 +92,11 @@ const ZH: [(&str, &str, &str); 100] = [
     ("theme.corners", "窗口圆角", "窗口自己的四角：round 圆角，small 小圆角，square 直角。只在 Windows 11 上有效。"),
     ("theme.wallpaper", "壁纸", "画在文字后面、铺满整个窗口的图片文件。"),
     ("theme.wallpaper_opacity", "壁纸不透明度", "壁纸盖在文字背景色上显示多少：0 不显示，1 全部显示。不设置：0.25。"),
+    (
+        "markdown.theme",
+        "Markdown 主题",
+        "Markdown 的样子：窗口里的消息、插件的行详情，和 ut md。follow：跟随终端主题的颜色，和以前一样；其余是各自的纸面，来自 smep。",
+    ),
     (
         "prompt.enabled",
         "提示符",

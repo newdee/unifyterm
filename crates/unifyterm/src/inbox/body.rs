@@ -12,6 +12,7 @@ use gpui::{
     App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString, StrikethroughStyle,
     StyledText, UnderlineStyle, Window, div, img, prelude::*, px,
 };
+use unifyterm_config::markdown::Design;
 use unifyterm_rich::{Doc, Flat, Level, Line, LineKind, Links, Marks};
 
 use crate::pictures::Picture;
@@ -19,6 +20,7 @@ use crate::solid;
 use crate::theme::Theme;
 
 use super::look::Colors;
+use super::page::{Look, Parts, TOP_EDGE};
 
 /// How many bodies a view keeps; past it, it reads them again.
 const MOST_KEPT: usize = 256;
@@ -26,6 +28,10 @@ const MOST_KEPT: usize = 256;
 const IMAGE_TALLEST: f32 = 480.;
 /// A list's indent for each list it is in, and a quote's.
 const INDENT: f32 = 14.;
+/// Code's size in a block, in pixels.
+const CODE_SIZE: f32 = 12.5;
+/// The mark before an article page's third heading, in pixels.
+const MARK: f32 = 6.;
 
 /// A message's words: its own part, and with what it quotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,9 +143,16 @@ pub(crate) struct Draw<'a> {
     pub(crate) selected: Option<Range<usize>>,
     /// The width the blocks are drawn in, in pixels: an image is no wider.
     pub(crate) widest: f32,
+    /// The window's size for the words, in pixels; a Markdown theme's design may set them larger.
+    pub(crate) size: f32,
 }
 
 impl Draw<'_> {
+    /// How the body is set: on the Markdown theme's page, or in the terminal theme's colors.
+    pub(crate) fn look(&self) -> Look {
+        Look::of(self.theme, self.size)
+    }
+
     /// The id of part `part` of line `line`, unique in the window's conversation.
     fn id(&self, line: usize, part: usize) -> gpui::ElementId {
         gpui::ElementId::named_usize(format!("body-{}-{line}", self.key), part)
@@ -160,7 +173,7 @@ pub(crate) fn draw(flat: &Flat, how: &Draw<'_>) -> gpui::AnyElement {
     if plain(flat) {
         return words(how.theme, &flat.text, how.selected.clone());
     }
-    let colors = Colors::of(how.theme);
+    let parts = how.look().parts(how.theme);
     let mut column = div().flex().flex_col().gap(px(6.));
     let mut at = 0;
     while at < flat.lines.len() {
@@ -172,75 +185,102 @@ pub(crate) fn draw(flat: &Flat, how: &Draw<'_>) -> gpui::AnyElement {
                 .collect();
             let first = at;
             at += rows.len();
-            self::table(flat, &rows, first, how, colors)
+            self::table(flat, &rows, first, how, parts)
         } else {
             at += 1;
-            self::line(flat, line, at - 1, how, colors)
+            self::line(flat, line, at - 1, how, parts)
         };
-        column = column.child(placed(line, drawn, colors));
+        column = column.child(placed(line, drawn, parts));
     }
     column.into_any_element()
 }
 
 /// A line put in its lists and quotes.
-fn placed(line: &Line, drawn: gpui::AnyElement, colors: Colors) -> gpui::AnyElement {
+fn placed(line: &Line, drawn: gpui::AnyElement, parts: Parts) -> gpui::AnyElement {
     let mut placed = div().child(drawn);
     if line.list > 0 {
         let lists = u16::try_from(line.list).unwrap_or(u16::MAX);
         placed = div().pl(px(INDENT * f32::from(lists - 1))).child(placed);
     }
     for _ in 0..line.quote {
-        placed = div().border_l_2().border_color(colors.rule).pl(px(INDENT - 4.)).child(placed);
+        // On a page, a quote on its wash, its words softer.
+        placed = div()
+            .border_l_2()
+            .border_color(parts.rule)
+            .pl(px(INDENT - 4.))
+            .when_some(parts.wash, |quote, wash| quote.bg(wash).text_color(parts.muted).py(px(2.)).pr_2())
+            .child(placed);
     }
     placed.into_any_element()
 }
 
-fn line(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors) -> gpui::AnyElement {
+fn line(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, parts: Parts) -> gpui::AnyElement {
     match &line.kind {
         LineKind::Para | LineKind::Item { .. } | LineKind::Row { .. } => {
             text(flat, line, line.range.clone(), how.id(number, 0), how)
         }
-        LineKind::Heading(level) => div()
-            .text_size(px(match level {
-                Level::One => 19.,
-                Level::Two => 17.,
-                Level::Three => 15.,
-            }))
-            .font_weight(FontWeight::BOLD)
-            .child(text(flat, line, line.range.clone(), how.id(number, 0), how))
-            .into_any_element(),
-        LineKind::Code { lang } if unifyterm_rich::is_diff(lang) => diff(flat, line, number, how, colors),
-        LineKind::Code { lang } if unifyterm_rich::is_json(lang) => json(flat, line, number, how, colors),
-        LineKind::Code { lang } => div()
-            .rounded(px(6.))
-            .bg(colors.well)
-            .px_2()
-            .py_1()
-            .flex()
-            .flex_col()
-            .when(!lang.is_empty(), |code| {
-                code.child(div().text_size(px(11.)).text_color(colors.muted).child(SharedString::from(lang.clone())))
-            })
-            .child(div().font_family(how.media.mono.clone()).text_size(px(12.5)).child(text(
-                flat,
-                line,
-                line.range.clone(),
-                how.id(number, 0),
-                how,
-            )))
-            .into_any_element(),
-        LineKind::Rule => div().my_1().h(px(1.)).bg(colors.rule).into_any_element(),
-        LineKind::Image(image) => picture(image, line, number, how, colors),
+        LineKind::Heading(level) => {
+            let look = how.look();
+            let (size, weight) = look.heading(*level);
+            let words = text(flat, line, line.range.clone(), how.id(number, 0), how);
+            let heading = div().text_size(px(size)).font_weight(weight);
+            // An article's page: a rule under the second heading, a mark in the accent before the third.
+            match (look.design(), level) {
+                (Some(Design::Blog), Level::Two) => {
+                    heading.pb(px(4.)).border_b_1().border_color(parts.rule).child(words)
+                }
+                (Some(Design::Blog), Level::Three) => heading
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_none().size(px(MARK)).bg(parts.link))
+                    .child(words),
+                _ => heading.child(words),
+            }
+            .into_any_element()
+        }
+        LineKind::Code { lang } if unifyterm_rich::is_diff(lang) => diff(flat, line, number, how, parts),
+        LineKind::Code { lang } if unifyterm_rich::is_json(lang) => json(flat, line, number, how, parts),
+        LineKind::Code { lang } => board(
+            parts,
+            div()
+                .flex()
+                .flex_col()
+                .when(!lang.is_empty(), |code| {
+                    code.child(div().text_size(px(11.)).text_color(parts.muted).child(SharedString::from(lang.clone())))
+                })
+                .child(div().font_family(how.media.mono.clone()).text_size(px(CODE_SIZE)).child(text(
+                    flat,
+                    line,
+                    line.range.clone(),
+                    how.id(number, 0),
+                    how,
+                ))),
+        )
+        .into_any_element(),
+        LineKind::Rule => div().my_1().h(px(1.)).bg(parts.faint).into_any_element(),
+        LineKind::Image(image) => picture(image, line, number, how, parts),
     }
+}
+
+/// A code block's board around `inside`: on a page in the article design, framed, and on dark
+/// paper with the accent along its top.
+fn board(parts: Parts, inside: gpui::Div) -> gpui::Div {
+    let board = div().flex().flex_col().rounded(px(6.)).overflow_hidden().bg(parts.board);
+    let board = match parts.frame {
+        Some((color, width)) => board.border(px(width)).border_color(color),
+        None => board,
+    };
+    board.when_some(parts.edge, |board, edge| board.child(div().h(px(TOP_EDGE)).bg(edge))).child(inside.px_2().py_1())
 }
 
 /// A diff (0.25): the old and new line numbers in a column at its left, added lines green, removed
 /// ones red, hunk headers blue, file headers bold; its lines not wrapped, the block scrolled
 /// sideways. Its words are the diff as it came, so what is copied is the diff.
-fn diff(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors) -> gpui::AnyElement {
+fn diff(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, parts: Parts) -> gpui::AnyElement {
     let words = &flat.text[line.range.clone()];
     let lines = unifyterm_rich::diff_lines(words);
-    let marks = diff_marks(words, &lines, how.theme);
+    let marks = diff_marks(words, &lines, how.theme, how.look());
     let widest = lines.iter().flat_map(|line| [line.old, line.new]).flatten().max();
     let gutter = widest.map(|widest| {
         let width = widest.to_string().len();
@@ -252,36 +292,37 @@ fn diff(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors)
             .pr_2()
             .mr_2()
             .border_r_1()
-            .border_color(colors.rule)
-            .text_color(colors.muted)
+            .border_color(parts.rule)
+            .text_color(parts.muted)
             .child(SharedString::from(column.join("\n")))
     });
     let body = div().child(text_marked(flat, line, line.range.clone(), how.id(number, 0), how, marks));
-    div()
-        .rounded(px(6.))
-        .bg(colors.well)
-        .px_2()
-        .py_1()
-        .flex()
-        .flex_col()
-        .child(div().text_size(px(11.)).text_color(colors.muted).child("diff"))
-        .child(
+    board(
+        parts,
+        div().flex().flex_col().child(div().text_size(px(11.)).text_color(parts.muted).child("diff")).child(
             div()
                 .id(how.id(number, 1))
                 .overflow_x_scroll()
                 .flex()
                 .whitespace_nowrap()
                 .font_family(how.media.mono.clone())
-                .text_size(px(12.5))
+                .text_size(px(CODE_SIZE))
                 .children(gutter)
                 .child(body),
-        )
-        .into_any_element()
+        ),
+    )
+    .into_any_element()
 }
 
 /// How each line of a diff is marked, as ranges of its words.
-fn diff_marks(words: &str, lines: &[unifyterm_rich::DiffLine], theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+fn diff_marks(
+    words: &str,
+    lines: &[unifyterm_rich::DiffLine],
+    theme: &Theme,
+    look: Look,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     use unifyterm_rich::DiffKind;
+    let ansi = |index: usize| solid(look.readable(theme.ansi[index]));
     let tinted = |color: gpui::Hsla| HighlightStyle {
         color: Some(color),
         background_color: Some(color.opacity(0.12)),
@@ -293,9 +334,9 @@ fn diff_marks(words: &str, lines: &[unifyterm_rich::DiffLine], theme: &Theme) ->
         let range = start..start + text.len();
         start = range.end + 1;
         let style = match line.kind {
-            DiffKind::Added => tinted(solid(theme.ansi[2])),
-            DiffKind::Removed => tinted(solid(theme.ansi[1])),
-            DiffKind::Hunk => HighlightStyle { color: Some(solid(theme.ansi[4])), ..HighlightStyle::default() },
+            DiffKind::Added => tinted(ansi(2)),
+            DiffKind::Removed => tinted(ansi(1)),
+            DiffKind::Hunk => HighlightStyle { color: Some(ansi(4)), ..HighlightStyle::default() },
             DiffKind::File => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..HighlightStyle::default() },
             DiffKind::Same => continue,
         };
@@ -309,30 +350,25 @@ fn diff_marks(words: &str, lines: &[unifyterm_rich::DiffLine], theme: &Theme) ->
 /// JSON (0.38): keys blue, strings green, numbers yellow, `true` `false` `null` magenta, as `jq`
 /// colors them; its lines not wrapped, the block scrolled sideways. Its words are the JSON as
 /// shown, so what is copied is JSON.
-fn json(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors) -> gpui::AnyElement {
-    let marks = json_marks(&flat.text[line.range.clone()], how.theme);
-    div()
-        .rounded(px(6.))
-        .bg(colors.well)
-        .px_2()
-        .py_1()
-        .flex()
-        .flex_col()
-        .child(div().text_size(px(11.)).text_color(colors.muted).child("json"))
-        .child(
+fn json(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, parts: Parts) -> gpui::AnyElement {
+    let marks = json_marks(&flat.text[line.range.clone()], how.theme, how.look());
+    board(
+        parts,
+        div().flex().flex_col().child(div().text_size(px(11.)).text_color(parts.muted).child("json")).child(
             div()
                 .id(how.id(number, 1))
                 .overflow_x_scroll()
                 .whitespace_nowrap()
                 .font_family(how.media.mono.clone())
-                .text_size(px(12.5))
+                .text_size(px(CODE_SIZE))
                 .child(text_marked(flat, line, line.range.clone(), how.id(number, 0), how, marks)),
-        )
-        .into_any_element()
+        ),
+    )
+    .into_any_element()
 }
 
 /// The colors of a JSON text's parts, as ranges of its words.
-fn json_marks(words: &str, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+fn json_marks(words: &str, theme: &Theme, look: Look) -> Vec<(Range<usize>, HighlightStyle)> {
     use unifyterm_rich::JsonKind;
     unifyterm_rich::json_marks(words)
         .into_iter()
@@ -343,19 +379,19 @@ fn json_marks(words: &str, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)>
                 JsonKind::Number => 3,
                 JsonKind::Word => 5,
             };
-            (range, HighlightStyle { color: Some(solid(theme.ansi[ansi])), ..HighlightStyle::default() })
+            (range, HighlightStyle { color: Some(solid(look.readable(theme.ansi[ansi]))), ..HighlightStyle::default() })
         })
         .collect()
 }
 
 /// A table: its rows, each cell an equal share of the width.
-fn table(flat: &Flat, rows: &[&Line], number: usize, how: &Draw<'_>, colors: Colors) -> gpui::AnyElement {
-    let mut grid = div().flex().flex_col().border_1().border_color(colors.rule).rounded(px(4.));
+fn table(flat: &Flat, rows: &[&Line], number: usize, how: &Draw<'_>, parts: Parts) -> gpui::AnyElement {
+    let mut grid = div().flex().flex_col().border_1().border_color(parts.rule).rounded(px(4.));
     for (row_at, row) in rows.iter().enumerate() {
         let LineKind::Row { head, cells, .. } = &row.kind else { continue };
-        let mut drawn = div().flex().when(row_at > 0, |drawn| drawn.border_t_1().border_color(colors.rule));
+        let mut drawn = div().flex().when(row_at > 0, |drawn| drawn.border_t_1().border_color(parts.rule));
         if *head {
-            drawn = drawn.bg(colors.well).font_weight(FontWeight::SEMIBOLD);
+            drawn = drawn.bg(parts.board).font_weight(FontWeight::SEMIBOLD);
         }
         for (cell_at, cell) in cells.iter().enumerate() {
             let words = &flat.text[cell.clone()];
@@ -368,7 +404,7 @@ fn table(flat: &Flat, rows: &[&Line], number: usize, how: &Draw<'_>, colors: Col
                     .min_w_0()
                     .px_2()
                     .py(px(2.))
-                    .when(cell_at > 0, |drawn| drawn.border_l_1().border_color(colors.rule))
+                    .when(cell_at > 0, |drawn| drawn.border_l_1().border_color(parts.rule))
                     .when(number_like && !*head, |drawn| drawn.flex().justify_end())
                     .child(text(flat, row, cell.clone(), how.id(number + row_at, cell_at), how)),
             );
@@ -384,7 +420,7 @@ fn picture(
     line: &Line,
     number: usize,
     how: &Draw<'_>,
-    colors: Colors,
+    parts: Parts,
 ) -> gpui::AnyElement {
     let host = url::Url::parse(&image.src).ok().and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default();
     let what = match (image.pixel, image.alt.is_empty()) {
@@ -411,9 +447,9 @@ fn picture(
         .rounded(px(6.))
         .border_1()
         .border_dashed()
-        .border_color(colors.rule)
+        .border_color(parts.rule)
         .text_size(px(12.))
-        .text_color(if image.pixel { colors.wrong } else { colors.muted })
+        .text_color(if image.pixel { Colors::of(how.theme).wrong } else { parts.muted })
         .child(SharedString::from(said));
     if clicks {
         line.cursor_pointer().on_click((how.media.fetch)(image.src.clone())).into_any_element()
@@ -439,8 +475,9 @@ fn text_marked(
 ) -> gpui::AnyElement {
     let words = SharedString::from(flat.text[range.clone()].to_owned());
     let spans = Flat::spans_in(line, &range);
+    let parts = how.look().parts(how.theme);
     let mut marked: Vec<(Range<usize>, HighlightStyle)> =
-        spans.iter().map(|span| (span.range.clone(), style(how.theme, span.marks))).collect();
+        spans.iter().map(|span| (span.range.clone(), style(parts, span.marks))).collect();
     if !more.is_empty() {
         marked = gpui::combine_highlights(marked, more).collect();
     }
@@ -473,7 +510,7 @@ fn text_marked(
 }
 
 /// How words marked so are drawn.
-fn style(theme: &Theme, marks: Marks) -> HighlightStyle {
+fn style(parts: Parts, marks: Marks) -> HighlightStyle {
     let mut style = HighlightStyle::default();
     if marks.contains(Marks::STRONG) {
         style.font_weight = Some(FontWeight::BOLD);
@@ -485,15 +522,15 @@ fn style(theme: &Theme, marks: Marks) -> HighlightStyle {
         style.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: None });
     }
     if marks.contains(Marks::CODE) {
-        style.color = Some(solid(theme.ansi[6]));
-        style.background_color = Some(solid(theme.well()));
+        style.color = Some(parts.code.0);
+        style.background_color = Some(parts.code.1);
     }
     if marks.contains(Marks::LINK) {
-        style.color = Some(solid(theme.ansi[4]));
+        style.color = Some(parts.link);
         style.underline = Some(UnderlineStyle { thickness: px(1.), color: None, wavy: false });
     }
     if marks.contains(Marks::QUIET) {
-        style.color = Some(solid(theme.muted()));
+        style.color = Some(parts.muted);
         style.underline = None;
     }
     style
@@ -523,7 +560,8 @@ mod tests {
         let theme = Theme::default();
         let words = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n\n+";
         let lines = unifyterm_rich::diff_lines(words);
-        let marks = diff_marks(words, &lines, &theme);
+        let follow = Look::of(&theme, 13.);
+        let marks = diff_marks(words, &lines, &theme, follow);
         let marked: Vec<&str> = marks.iter().map(|(range, _)| &words[range.clone()]).collect();
         assert_eq!(
             marked,
@@ -545,7 +583,7 @@ mod tests {
             );
             assert_eq!(flat.text, words, "copied as it came");
         }
-        assert_eq!(diff_marks("", &unifyterm_rich::diff_lines(""), &theme), []);
+        assert_eq!(diff_marks("", &unifyterm_rich::diff_lines(""), &theme, follow), []);
     }
 
     #[test]

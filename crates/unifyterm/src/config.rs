@@ -21,7 +21,8 @@ use crate::theme::{Rgb, Theme};
 /// With it, where the look's pictures are, when it has them, and the prompt.
 pub(crate) fn theme(config: &Config, themes: Option<&Path>) -> anyhow::Result<(Theme, Pictures, Prompt)> {
     let look = config.look(themes)?;
-    Ok((laid(&look.colors), Pictures { picture: look.picture, wallpaper: look.wallpaper }, look.prompt))
+    let theme = Theme { markdown: config.markdown.theme.palette(), ..laid(&look.colors) };
+    Ok((theme, Pictures { picture: look.picture, wallpaper: look.wallpaper }, look.prompt))
 }
 
 /// The prompt the settings give alone, without the theme they name: for when that theme could not be read.
@@ -40,7 +41,7 @@ pub(crate) struct Pictures {
 /// The settings' own colors, without the theme they name: for when that
 /// theme could not be read as the window opens.
 pub(crate) fn own_colors(config: &Config) -> Theme {
-    laid(&config.theme)
+    Theme { markdown: config.markdown.theme.palette(), ..laid(&config.theme) }
 }
 
 /// The built-in theme with `colors` over it. They were checked when they
@@ -100,6 +101,15 @@ mod tests {
 
     fn made(settings: &str) -> Theme {
         theme(&Config::parse(settings).expect("settings"), None).expect("a theme").0
+    }
+
+    #[test]
+    fn the_markdown_theme_is_carried_with_the_colors() {
+        assert_eq!(made("").markdown, None, "follow: the terminal theme's colors, as before");
+        let book = unifyterm_config::markdown::MarkdownTheme::Book.palette();
+        assert_eq!(made("[markdown]\ntheme = \"book\"").markdown, book);
+        let config = Config::parse("[markdown]\ntheme = \"book\"").expect("settings");
+        assert_eq!(own_colors(&config).markdown, book, "the theme named could not be read: still the page");
     }
 
     #[test]

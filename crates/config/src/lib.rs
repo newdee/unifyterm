@@ -17,6 +17,7 @@ mod edit;
 mod keys;
 mod keys_zh;
 pub mod language;
+pub mod markdown;
 pub mod prompt;
 pub mod providers;
 pub mod shell;
@@ -94,6 +95,7 @@ pub struct Config {
     pub window: WindowConfig,
     pub keys: KeysConfig,
     pub theme: ThemeConfig,
+    pub markdown: markdown::MarkdownConfig,
     pub prompt: PromptConfig,
     pub commands: CommandsConfig,
     pub history: HistoryConfig,

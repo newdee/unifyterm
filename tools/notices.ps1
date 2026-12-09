@@ -1,4 +1,4 @@
-# Writes THIRD-PARTY-NOTICES: every license of what goes into unifyterm and ut.
+# Writes THIRD-PARTY-NOTICES: every license of what goes into unifyterm and ut (ConPTY, the Newsreader font, the crates).
 #
 #   pwsh tools/notices.ps1          write it
 #   pwsh tools/notices.ps1 -Check   fail when the file in the repository is not what it would write
@@ -18,8 +18,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "cargo about failed (exit $LASTEXITCODE)" }
     $generated = [IO.File]::ReadAllText($raw).Replace("`r", ''); Remove-Item $raw
     $conpty = [IO.File]::ReadAllText((Join-Path $root 'third-party/conpty/LICENSE')).Replace("`r", '').TrimEnd()
+    $newsreader = [IO.File]::ReadAllText((Join-Path $root 'third-party/newsreader/OFL.txt')).Replace("`r", '').TrimEnd()
     # cargo-about writes HTML entities for some characters; the file is plain text.
-    $text = (($generated).Replace('CONPTY-LICENSE-HERE', $conpty)).Replace('&quot;', '"').Replace('&#x27;', "'").Replace('&lt;', '<').Replace('&gt;', '>').Replace('&#x3D;', '=').Replace('&#x60;', '`').Replace('&amp;', '&').TrimEnd() + "`n"
+    $text = (($generated).Replace('CONPTY-LICENSE-HERE', $conpty).Replace('NEWSREADER-LICENSE-HERE', $newsreader)).Replace('&quot;', '"').Replace('&#x27;', "'").Replace('&lt;', '<').Replace('&gt;', '>').Replace('&#x3D;', '=').Replace('&#x60;', '`').Replace('&amp;', '&').TrimEnd() + "`n"
     $file = Join-Path $root 'THIRD-PARTY-NOTICES'
     if ($Check) {
         $kept = if (Test-Path $file) { [IO.File]::ReadAllText($file).Replace("`r", '') } else { '' }

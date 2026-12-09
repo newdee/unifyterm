@@ -121,7 +121,7 @@ impl Key {
             ("shell", _) | ("terminal", "scrollback") | ("prompt", "enabled") => Applies::NextTab,
             // The window starts its mail sync again with new mail settings; the secrets' key is
             // got from where the settings say each time they are opened.
-            ("language" | "font" | "theme" | "keys" | "prompt" | "mail" | "secrets" | "images", _)
+            ("language" | "font" | "theme" | "markdown" | "keys" | "prompt" | "mail" | "secrets" | "images", _)
             | ("terminal", "padding")
             | ("window", "tab_bar")
             | ("history", "candidates" | "limit")
@@ -155,7 +155,7 @@ const fn setting(name: &'static str, kind: Kind, says: &'static str) -> Key {
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 100] = [
+pub const KEYS: [Key; 101] = [
     setting(
         "language.shown",
         Kind::OneOf(&["system", "en", "zh"]),
@@ -270,6 +270,11 @@ pub const KEYS: [Key; 100] = [
         "theme.wallpaper_opacity",
         Kind::Number { least: 0.0, most: 1.0 },
         "How much of the wallpaper shows over the color behind the text: 0 nothing, 1 all of it. Not set: 0.25.",
+    ),
+    setting(
+        "markdown.theme",
+        Kind::OneOf(&crate::markdown::NAMES),
+        "How Markdown looks: messages and a row's details in the window, and ut md. follow: the terminal theme's colors, as before; the others are pages of their own, from smep.",
     ),
     setting(
         "prompt.enabled",

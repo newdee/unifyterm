@@ -51,6 +51,8 @@ pub(crate) struct Theme {
     pub(crate) corners: Option<unifyterm_config::Corners>,
     /// How much of the wallpaper shows over the color behind the text: 0 to 1.
     pub(crate) wallpaper_opacity: f32,
+    /// The page Markdown is set on (`markdown.theme`); `None`: these colors, as before (follow).
+    pub(crate) markdown: Option<unifyterm_config::markdown::Palette>,
 }
 
 /// A wallpaper shows this much until the look says otherwise: enough to
@@ -111,6 +113,7 @@ impl Default for Theme {
             rounding: ROUNDING,
             corners: None,
             wallpaper_opacity: WALLPAPER_OPACITY,
+            markdown: None,
             // The bright colors are the plain ones again, but for black and white.
             ansi: [
                 black,

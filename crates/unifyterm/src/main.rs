@@ -1241,7 +1241,9 @@ impl Workspace {
     fn use_settings(&mut self, config: Config, cx: &mut Context<'_, Self>) {
         let (theme, pictures_at, prompt) = config::theme(&config, self.themes.as_deref()).unwrap_or_else(|error| {
             log::warn!("theme: the colors in use stay: {error:#}");
-            (self.settings.theme.clone(), self.pictures_at.clone(), self.settings.prompt.clone())
+            // The Markdown theme is a setting of its own: it is used all the same.
+            let theme = theme::Theme { markdown: config.markdown.theme.palette(), ..self.settings.theme.clone() };
+            (theme, self.pictures_at.clone(), self.settings.prompt.clone())
         });
         let picture = self.pictures.of(pictures_at.picture.as_ref());
         let wallpaper = self.wallpapers.of(pictures_at.wallpaper.as_ref());
@@ -2546,6 +2548,7 @@ fn main() {
     };
 
     Application::new().run(move |cx: &mut App| {
+        inbox::page::install(cx);
         cx.bind_keys(window_bindings(&start.settings.config, &start.settings.config.view_keys(&|_| None)));
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
         let own_bar = TitleBar::choose(&start.settings.config.window) == TitleBar::Tabs;
