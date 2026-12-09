@@ -15,7 +15,7 @@ On Windows too, these run as on Linux: `cat`, `ls`, `cp`, `mv`, `rm`, `mkdir`, `
 - Paths are printed with `/` (`C:/Users/me/x`). Windows reads them as well as `\`.
 - On Windows a wildcard (`*.txt`) becomes the names it matches, as a Unix shell does it. The value of `find`'s `-name`, `-iname`, `-path`, `-regex` and `grep`'s `--include`, `--exclude`, `--exclude-dir` is always kept as typed. Elsewhere quotes keep a pattern only when it is typed at UnifyTerm's prompt; a command given to PowerShell with `-Command` (an agent's) loses the quotes before the command sees them, so there set `$env:UT_NO_GLOB = '1'` in the same command line when an argument must keep its `*` (`sed`, `grep` patterns that match file names).
 - There is no `awk` and no `rg`. Use `grep`, `sed`, `jq` or `cut`.
-- `ut view FILE` shows a picture; `ut md FILE` shows markdown.
+- `ut view FILE` shows a picture or a PDF's pages (`--pages 2-4`); `ut md FILE` shows markdown, and a PDF's text as markdown (to read or `grep` a PDF: `ut md FILE.pdf --color=never`).
 - UnifyTerm's settings: `ut setting list` prints them, `ut setting get NAME` one, `ut setting set NAME VALUE` changes one (`ut setting set font.size 16`), `ut setting reset NAME` puts the default back. A value that is not allowed is refused with the reason. The font and the colors change in the window at once. Ask before you change a person's settings.
 - `ut shell enable` puts these commands in every shell (it changes the shells' start files and, on Windows, the user's PATH); `ut shell disable` takes that out, `ut shell status` says where it is on. Ask before you run enable or disable.
 

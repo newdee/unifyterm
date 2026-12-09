@@ -1,5 +1,5 @@
 //! `ut view FILE`: a picture in the terminal, in the best way the terminal
-//! can show one.
+//! can show one; a video played; a PDF's pages drawn as pictures (`src/pdf.rs`).
 //!
 //! | mode      | how                                   | chosen when                                   |
 //! |-----------|---------------------------------------|-----------------------------------------------|
@@ -16,17 +16,20 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
+use std::ops::ControlFlow;
 
 use base64::Engine as _;
 use image::{DynamicImage, imageops::FilterType};
 
-pub(crate) const USAGE: &str = "usage: ut view [--mode MODE] [--width COLUMNS] [--verbose] FILE
+pub(crate) const USAGE: &str = "usage: ut view [--mode MODE] [--width COLUMNS] [--pages PAGES] [--verbose] FILE
 
-  Shows a picture (PNG, JPEG, GIF, WebP, BMP) in the terminal, or plays a
-  video (MP4, MKV, WebM, MOV, AVI, ...) with ffmpeg: no sound; q or Ctrl-C stops it.
-  Output that is no terminal gets a video's first frame as a picture.
+  Shows a picture (PNG, JPEG, GIF, WebP, BMP) or a PDF's pages in the terminal,
+  or plays a video (MP4, MKV, WebM, MOV, AVI, ...) with ffmpeg: no sound; q or
+  Ctrl-C stops it. Output that is no terminal gets a video's first frame as a picture.
+  A PDF's text, to read or search: 'ut md FILE.pdf'.
   --mode     kitty, iterm, sixel, half, braille or ascii (default: the best this terminal has)
   --width    how many columns wide (default: the terminal's width, at most 80)
+  --pages    a PDF's pages: 3, 1-4, 1,3,5-7 or all (default: 1)
   --verbose  say on standard error which mode was chosen and why";
 
 const USAGE_ERROR: i32 = 2;
@@ -37,6 +40,9 @@ const DEFAULT_WIDTH: u16 = 80;
 const KITTY_CHUNK: usize = 4096;
 /// Pixels a column is taken to be in sixel mode, whose size is in pixels.
 const SIXEL_COLUMN: u32 = 10;
+/// Pixels a column a PDF page is drawn at: twice a sixel column, so kitty's and
+/// iTerm2's pictures are sharp when the terminal scales them to the columns.
+const PDF_COLUMN: u32 = 2 * SIXEL_COLUMN;
 /// From dark to light, for the ASCII mode.
 const RAMP: &[u8] = b" .:-=+*#%@";
 
@@ -297,6 +303,7 @@ fn terminal_width() -> Option<u16> {
 pub(crate) fn main(args: &[OsString]) -> i32 {
     let mut words = args.iter().map(|arg| arg.to_string_lossy().into_owned());
     let (mut mode, mut width, mut verbose, mut file) = (None, None, false, None);
+    let mut pages = None;
     while let Some(word) = words.next() {
         match word.as_str() {
             "--help" | "-h" => {
@@ -311,6 +318,10 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
                 Some(columns) => width = Some(columns),
                 None => return usage("--width is a number of columns"),
             },
+            "--pages" => match words.next().as_deref().and_then(crate::pdf::PageList::parse) {
+                Some(list) => pages = Some(list),
+                None => return usage("--pages is a page (3), pages (1-4, 1,3,5-7) or all"),
+            },
             "--verbose" => verbose = true,
             other if other.starts_with("--") => return usage(&format!("unknown option '{other}'")),
             _ if file.is_none() => file = Some(word),
@@ -319,6 +330,9 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
     }
     let Some(file) = file else { return usage("which file?") };
     let output = if io::stdout().is_terminal() { Output::Terminal } else { Output::Other };
+    if crate::video::is_video(&file) && pages.is_some() {
+        return usage("--pages is for a PDF");
+    }
     if crate::video::is_video(&file) && output == Output::Terminal {
         let (chosen, why) = choose(|name| std::env::var(name).ok(), output);
         let mode = mode.unwrap_or(chosen);
@@ -341,13 +355,6 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
             return TROUBLE;
         }
     };
-    let image = match image::load_from_memory(&bytes) {
-        Ok(image) => image,
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "ut view: {file}: not a picture this can read: {error}");
-            return TROUBLE;
-        }
-    };
     let (chosen, why) = choose(|name| std::env::var(name).ok(), output);
     let (mode, why) = match mode {
         Some(asked) => (asked, "asked for with --mode".to_owned()),
@@ -361,21 +368,66 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
     if verbose {
         let _ = writeln!(io::stderr(), "ut view: {} ({why}), {width} columns", mode.name());
     }
-    let text = match mode {
-        Mode::Kitty => kitty(&image, &bytes, width),
-        Mode::Iterm => iterm(&image, &bytes, width),
-        Mode::Sixel => sixel(&image, width),
-        Mode::Half => half(&image, width),
-        Mode::Braille => braille(&image, width),
-        Mode::Ascii => ascii(&image, width),
+    if crate::pdf::is_pdf(&bytes) {
+        let wanted = pages.unwrap_or_else(crate::pdf::PageList::first);
+        return show_pdf(&file, bytes, &wanted, mode, width);
+    }
+    if pages.is_some() {
+        return usage("--pages is for a PDF");
+    }
+    let text = match image::load_from_memory(&bytes) {
+        Ok(image) => draw(mode, &image, &bytes, width),
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "ut view: {file}: not a picture this can read: {error}");
+            return TROUBLE;
+        }
     };
-    match io::stdout().lock().write_all(text.as_bytes()) {
+    written(io::stdout().lock().write_all(text.as_bytes()))
+}
+
+/// The exit code once the output is written: a reader that went away (`| head`) is no trouble.
+fn written(result: io::Result<()>) -> i32 {
+    match result {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
             let _ = writeln!(io::stderr(), "ut view: {error}");
             TROUBLE
         }
         _ => 0,
     }
+}
+
+/// `image` drawn `columns` wide in `mode`; `file`: the file's bytes, sent as they are when they are a PNG.
+fn draw(mode: Mode, image: &DynamicImage, file: &[u8], columns: u32) -> String {
+    match mode {
+        Mode::Kitty => kitty(image, file, columns),
+        Mode::Iterm => iterm(image, file, columns),
+        Mode::Sixel => sixel(image, columns),
+        Mode::Half => half(image, columns),
+        Mode::Braille => braille(image, columns),
+        Mode::Ascii => ascii(image, columns),
+    }
+}
+
+/// A PDF's pages, one after another, each written as soon as it is drawn (one held at a
+/// time), under a line naming it when the document has more than one; the drawing stops
+/// when the output can take no more.
+fn show_pdf(file: &str, bytes: Vec<u8>, wanted: &crate::pdf::PageList, mode: Mode, columns: u32) -> i32 {
+    let mut out = io::stdout().lock();
+    let mut writing = Ok(());
+    let drawn = crate::pdf::draw(bytes, wanted, columns.saturating_mul(PDF_COLUMN), |page| {
+        let mut text = String::new();
+        if page.count > 1 {
+            let _ = writeln!(text, "page {} of {}", page.index + 1, page.count);
+        }
+        text.push_str(&draw(mode, &page.picture, &[], columns));
+        writing = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+        if writing.is_ok() { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+    });
+    if let Err(problem) = drawn {
+        let _ = writeln!(io::stderr(), "ut view: {file}: {problem}");
+        return TROUBLE;
+    }
+    written(writing)
 }
 
 fn usage(problem: &str) -> i32 {

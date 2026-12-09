@@ -14,7 +14,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 pub(crate) const USAGE: &str = "usage: ut md [--width COLUMNS] [--color=always|never|auto] [FILE]
 
-  Shows markdown (FILE, or standard input) as styled text.
+  Shows markdown (FILE, or standard input) as styled text; a PDF's text as
+  markdown (its pages as pictures: 'ut view FILE.pdf').
   --width   wrap at this many columns (default: the terminal's width, at most 100)
   --color   styles: always, never, or auto (only when the output is a terminal)";
 
@@ -414,6 +415,12 @@ impl Writer {
     }
 }
 
+/// Whether an inline HTML tag is `<br>` (`<br/>`, `<BR />` ...).
+fn is_line_break(tag: &str) -> bool {
+    let name = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/').trim();
+    name.eq_ignore_ascii_case("br")
+}
+
 /// `markdown` as text `columns` wide.
 pub(crate) fn render(markdown: &str, columns: usize, color: Color) -> String {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -459,7 +466,11 @@ pub(crate) fn render(markdown: &str, columns: usize, color: Color) -> String {
                     "  ".clone_into(&mut indent.rest);
                 }
             }
-            Event::Html(html) | Event::InlineHtml(html) => writer.text(html.trim()),
+            Event::Html(html) => writer.text(html.trim()),
+            // An inline tag is markup, not words: the words between `<sup>` and `</sup>` (as a
+            // PDF's markdown writes footnote marks) are written, the tags are not (the arm
+            // below); `<br>` breaks the line.
+            Event::InlineHtml(tag) if is_line_break(&tag) => writer.flush(),
             _ => {}
         }
     }
@@ -490,10 +501,21 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
             _ => return usage(&format!("unexpected argument '{word}'")),
         }
     }
-    let text = match &file {
-        Some(file) if file != "-" => std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}")),
-        _ => io::read_to_string(io::stdin()).map_err(|error| format!("standard input: {error}")),
+    let (name, read) = match &file {
+        Some(file) if file != "-" => (file.as_str(), std::fs::read(file)),
+        _ => {
+            let mut bytes = Vec::new();
+            ("standard input", io::Read::read_to_end(&mut io::stdin(), &mut bytes).map(|_| bytes))
+        }
     };
+    // A PDF's text comes as markdown (`src/pdf.rs`); anything else is markdown already.
+    let text = read.map_err(|error| format!("{name}: {error}")).and_then(|bytes| {
+        if crate::pdf::is_pdf(&bytes) {
+            crate::pdf::markdown(&bytes).map_err(|problem| format!("{name}: {problem}"))
+        } else {
+            String::from_utf8(bytes).map_err(|_| format!("{name}: stream did not contain valid UTF-8"))
+        }
+    });
     let text = match text {
         Ok(text) => text,
         Err(problem) => {
@@ -528,6 +550,18 @@ fn usage(problem: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_tags_are_markup_not_words() {
+        let shown = render("Gal<sup>∗</sup>, H<sub>2</sub>O and <kbd>q</kbd>.\n", 60, Color::Plain);
+        assert_eq!(shown, "Gal∗, H2O and q.\n");
+        let broken = render("one<br>two<BR />three\n", 60, Color::Plain);
+        assert_eq!(broken, "one\ntwo\nthree\n");
+        for tag in ["<br>", "<br/>", "<BR />", "< br >"] {
+            assert!(is_line_break(tag), "{tag}");
+        }
+        assert!(!is_line_break("<b>") && !is_line_break("<brx>"));
+    }
 
     #[test]
     fn plain_output_keeps_the_layout() {

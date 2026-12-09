@@ -17,6 +17,7 @@ mod links;
 mod mail;
 mod mcp;
 mod md;
+mod pdf;
 mod plugin;
 mod program;
 mod prompt;
@@ -284,8 +285,8 @@ pub(crate) const USAGE: &str = "usage: ut COMMAND [ARGUMENTS...]
        ut --links DIRECTORY [--skip A,B] make DIRECTORY hold one link a command
        ut --opencli                      describe ut's own commands (OpenCLI): what UnifyTerm offers as you type
        ut history recent|search|forget   UnifyTerm's command history ('ut history' for more)
-       ut view FILE                      a picture in the terminal ('ut view --help')
-       ut md [FILE]                      markdown as styled text ('ut md --help')
+       ut view FILE                      a picture, a video or a PDF's pages in the terminal ('ut view --help')
+       ut md [FILE]                      markdown, or a PDF's text, as styled text ('ut md --help')
        ut setting                        UnifyTerm's settings, to see and change ('ut setting --help')
        ut shell enable|disable|status    these commands in every shell, not only in UnifyTerm's tabs
        ut program [add FILE]             the programs whose commands UnifyTerm knows ('ut program --help')

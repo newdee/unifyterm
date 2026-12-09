@@ -148,6 +148,10 @@ grep-regex = "0.1"
 grep-matcher = "0.1"
 globset = "0.4"
 walkdir = "2"
+# ut view FILE.pdf: a PDF's pages drawn as pictures, in pure Rust (with the 14 standard fonts and CMaps built in).
+hayro = "0.10.0"
+# ut md FILE.pdf: a PDF's text as markdown (as smep imports a PDF); its default build is pure Rust, no OCR.
+pdf-inspector = "1.27.2"
 
 # These 15 need Unix: owners, modes, devices, logins.
 # Wildcards in arguments: on Windows no shell replaces them (src/expand.rs).

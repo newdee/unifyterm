@@ -99,10 +99,11 @@ const HISTORY: Command = Command {
 
 const VIEW: Command = Command {
     name: "view",
-    about: "a picture or a video in the terminal",
+    about: "a picture, a video or a PDF in the terminal",
     options: &[
         choice("--mode", "MODE", &["kitty", "iterm", "sixel", "half", "braille", "ascii"], "how it is drawn"),
         WIDTH,
+        valued("--pages", "PAGES", "a PDF's pages: 3, 1-4, 1,3,5-7 or all"),
         flag("--verbose", "say which mode was chosen and why"),
     ],
     arguments: &[one("FILE")],
@@ -111,7 +112,7 @@ const VIEW: Command = Command {
 
 const MD: Command = Command {
     name: "md",
-    about: "markdown as styled text",
+    about: "markdown, or a PDF's text, as styled text",
     options: &[WIDTH, choice("--color", "WHEN", &["always", "never", "auto"], "colors and styles")],
     arguments: &[maybe("FILE")],
     ..LEAF

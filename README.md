@@ -11,7 +11,7 @@ One terminal for Windows, macOS and Linux. The page that introduces it: [dfine.t
 - **The same Unix commands everywhere.** `cat`, `ls`, `grep`, `jq`, `find`, `sed` and the rest of 99 commands (114 on Linux) come with it (`ut`): on Windows too, and before PowerShell's aliases. Paths are printed with `/`.
 - **A command history you can search as you type.** Every command a shell runs is kept (without secrets) with its directory and exit code; a list of matches shows while you type.
 - **Help with commands.** A corrected command when one is not found, guessed on your machine from the commands it knows. With a model you name and agree to once: better corrections, what each part of a command means (Ctrl-Shift-E), the rest of a command in grey, and a command for what you say in words (`# the five largest files here`, then Enter). The model is a service, a model server on your machine, or an agent's command line you already have (Claude Code, Codex, pi).
-- **Pictures, video and markdown in the terminal.** `ut view photo.png`, `ut view clip.mp4`, `ut md README.md`.
+- **Pictures, video, PDF and markdown in the terminal.** `ut view photo.png`, `ut view clip.mp4`, `ut view paper.pdf`, `ut md README.md`, `ut md paper.pdf`.
 - **Mail beside the terminal.** Ctrl-Shift-M shows your mailboxes in the window as conversations, and the terminal again; a mailbox is added there too. An agent reads it through `ut mcp` and writes drafts; only you send.
 - **For agents.** A sidebar with the agents keepane watches (Ctrl-Shift-A); `ut mcp`, an MCP server with the history, the commands' help and the mail; a skill file.
 
@@ -421,8 +421,8 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut history recent [-n N] [--cwd DIR] [--long]` | The commands last run |
 | `ut history search TEXT` | Commands that begin with or contain TEXT |
 | `ut history forget TEXT` | Remove a command from the history |
-| `ut view FILE [--mode M] [--width N]` | A picture, or a video with ffmpeg (no sound; `q` stops it) |
-| `ut md [FILE]` | Markdown as styled text |
+| `ut view FILE [--mode M] [--width N] [--pages P]` | A picture, a PDF's pages (`--pages 1-3`, `all`; default the first), or a video with ffmpeg (no sound; `q` stops it) |
+| `ut md [FILE]` | Markdown, or a PDF's text, as styled text |
 | `ut mcp` | An MCP server on standard input and output (below) |
 | `ut skill [--install DIR]` | The agents' skill file, printed or written to `DIR/unifyterm/SKILL.md` |
 | `ut --opencli` | The list of `ut`'s own commands, options and arguments (OpenCLI), as UnifyTerm offers them |

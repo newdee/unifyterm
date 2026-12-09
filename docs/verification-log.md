@@ -1,5 +1,34 @@
 # 验收记录
 
+## 2026-12-09 · PDF：`ut view` 画页面，`ut md` 读文字（0.38.0）
+
+用户要在终端里预览 PDF，并要求参考现成的实现（pdf-inspector、smep 仓库），不重复造轮子。
+
+做法：
+- 画页面用 hayro 0.10（纯 Rust 的 PDF 光栅化，Apache-2.0 OR MIT），白底，宽度按列数算，缩放限制在 0.25–4 倍，最长边 8192 像素。`--pages 3`、`1-4`、`1,3,5-7`、`all`，默认第 1 页；多页时每页前一行 `page N of M`。每页画完就写出，只占一页的内存；读的一方走了（`| head`）就停。
+- 读文字用 pdf-inspector 1.27（MIT，smep 也用它），逐页转 markdown。扫描页（检测结果里的图片页）和解不出字的页写成一行 `> Page N has no text to read`，不悄悄跳过；整份都没有文字时报错并提示用 `ut view`。
+- 按文件头（`%PDF-`）认 PDF，不按扩展名；只认开头，写着 `%PDF-1.7` 的 markdown 仍是 markdown。
+- hayro 和 pdf-inspector 遇到坏文件可能 panic：只在它们自己的工作外面 catch，说成"not a PDF this can read"；输出那一段不在里面，本程序的 bug 照常崩溃，不冒充成坏文件。
+- `ut md` 的 inline HTML：`<sup>`、`<sub>`、`<kbd>` 这类标签不再当成文字输出（pdf-inspector 会输出 `<sup>`），`<br>` 换行。
+
+会不会引入新 bug：图片和视频的路径不变（`draw` 只是把原来的 match 挪成函数）；`--pages` 用在图片或视频上报用法错误（退出码 2）；空文件仍是"not a picture"。release 体积约增加 7.35 MB。
+
+0. 写的过程中（不计）：clippy 指出 `string_add`、`match_same_arms`、`redundant_closure`，都已改。
+1. 有发现（不计数）：review 发现四处：文件头在任意位置都算 PDF（误认）、0 页的 PDF 什么都不输出、坏文件会 panic、Cargo 依赖没写注释。都已改并加测试。
+2. 有发现（不计数）：变异检查，6 个变异抓住 5 个；去掉扫描页的提示没有测试失败。查下去发现 pdf-inspector 的逐页提取对纯图片页不标 `needs_ocr`，扫描页根本没有提示（Edge 打印的图片页实测）。改为同时读它的检测结果，抽出 `unreadable_page` 并加单元测试；测试 PDF 加了一张 2×2 的图片。之后 7 个变异全部抓住。
+3. 有发现（不计数）：边界检查里，`--pages all` 在 200 列时 14 页的 tracemonkey 峰值内存 478 MB（全部页面先画完再输出）。改成每页画完就写出：峰值 92 MB，1 页时 77 MB，输出与改前逐字节相同。
+4. 有发现（不计数）：静态检查，`PageList::Ranges` 的不变量（非空、first ≤ last）在外面可以直接构造。改成私有字段的 `Ranges`，加 `PageList::first()`。
+5. 有发现（不计数）：review 错误路径，catch_unwind 包住了输出的回调，本程序自己的 panic 会被说成坏文件。改成只包 `Pdf::new`、`pages()` 和每页的 `render`。
+6. 错误路径与边界（干净 1）：clippy 0 条；ut 151 个单元测试、pictures 5 个测试通过；17 项边界检查全部符合预期（截断的 PDF、只有文件头、文件头加 20 KB 随机字节、0 页、空文件、写着 `%PDF-` 的 markdown、`--width 1`、`--width 100000`、`--pages 1,1,1` 只出 1 个标题、最后一页、超出页数、视频加 `--pages`），都没有 panic；读的一方读 10 字节就走时 0.12 s 结束（全部 1.16 s），没有报错。其中"截断的 PDF 用 md"一项是检查脚本的期望写错（写成成功），PDF 截断后 view 和 md 都报"not a PDF this can read"，是对的。
+7. 机制通路与可复现（干净 2）：7 个变异（认文件头、多页标题、页码去重、inline 标签、扫描页提示、页码从 1 起、缩放的先后）各让测试失败，还原后通过；pictures 连跑 3 次都通过；三组输出（14 页 half、kitty、md）各跑 3 次，SHA-256 相同。
+8. 静态一致（干净 3）：fmt 通过；`docs-check` 0 项失败；`notices.ps1 -Check` 通过；`ut.json` 与命令行定义一致（cli 测试 4 个）；README 与 SKILL 里的说法逐条实测（默认第 1 页、`--color=never` 没有转义序列）；用法文字没有超过 100 列的行。本机 Linux 目标的 `cargo check` 因为缺 C 编译器（ring 要）没有跑成，是环境的问题，Linux 和 macOS 交给 CI。
+
+第 6、7、8 轮连续三轮干净，验收通过。遗留：
+
+- 没有嵌入字体的 CJK 文字用标准字体画，这些字缺失（hayro 只带 14 种标准字体）；`ut md` 读文字不受影响。
+- 不支持密码。扫描页没有 OCR。
+- hayro 按 CPU 选 SIMD 代码，不同机器的像素可能差一点；测试只比纯色区域。
+
 ## 2026-12-09 · 各部位的键不再遮住每个部位都有的键（0.37.0）
 
 ut-plugins 报（#349）：飞书的日历里 `[`/`]` 只移动日期，不切视图。用户定"做法 1"：每个部位都有的键（`keys::EVERYWHERE`）在每个部位意思一样，冲突的部位键挪开；图表和日志的新键由我定。
