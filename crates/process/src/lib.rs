@@ -175,15 +175,50 @@ pub fn login_path_of(shell: &str) -> Option<OsString> {
     }
     let mut asked = Command::new(shell);
     asked.args(["-l", "-c", "printenv PATH"]);
-    let said = output_within(asked, SHELL_WAIT)?;
+    let unused = "programs started from the window are found in UnifyTerm's own PATH";
+    let said = match output_within(asked, SHELL_WAIT) {
+        Ok(said) => said,
+        Err(why) => {
+            log::warn!("PATH: the login shell {shell} {}: {unused}", why.words(SHELL_WAIT));
+            return None;
+        }
+    };
     // A profile file may print lines of its own: the path is the last line that is one.
-    String::from_utf8_lossy(&said).lines().map(str::trim).rfind(|line| line.starts_with('/')).map(OsString::from)
+    let path =
+        String::from_utf8_lossy(&said).lines().map(str::trim).rfind(|line| line.starts_with('/')).map(OsString::from);
+    if path.is_none() {
+        log::warn!("PATH: the login shell {shell} printed no PATH: {unused}");
+    }
+    path
 }
 
-/// What `command` prints when it ends well within `wait`; else it is stopped and `None`.
-fn output_within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
+/// Why a command gave nothing ([`output_within`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsaid {
+    /// It could not be started.
+    NotStarted,
+    /// It ended with a failure.
+    Failed,
+    /// It did not end in time, and was stopped.
+    TooSlow,
+}
+
+impl Unsaid {
+    /// Said in the log, after the program's name; `wait`: the time it was given.
+    fn words(self, wait: Duration) -> String {
+        match self {
+            Self::NotStarted => "could not be started".into(),
+            Self::Failed => "ended with a failure".into(),
+            Self::TooSlow => format!("did not answer within {} s", wait.as_secs()),
+        }
+    }
+}
+
+/// What `command` prints when it ends well within `wait`; else why not (when it runs too long it
+/// is stopped).
+fn output_within(mut command: Command, wait: Duration) -> Result<Vec<u8>, Unsaid> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut started = spawn(&mut command).ok()?;
+    let mut started = spawn(&mut command).map_err(|_| Unsaid::NotStarted)?;
     let (send, said) = std::sync::mpsc::channel();
     if let Some(mut out) = started.child.stdout.take() {
         std::thread::spawn(move || {
@@ -196,13 +231,20 @@ fn output_within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
     loop {
         match started.child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return said.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
+                // Ended, but what it started may hold its output open past the time.
+                return said
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| Unsaid::TooSlow);
             }
-            Ok(Some(_)) => return None,
+            Ok(Some(_)) => return Err(Unsaid::Failed),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
-            Ok(None) | Err(_) => {
+            Ok(None) => {
                 started.stop();
-                return None;
+                return Err(Unsaid::TooSlow);
+            }
+            Err(_) => {
+                started.stop();
+                return Err(Unsaid::Failed);
             }
         }
     }
@@ -383,12 +425,16 @@ impl Started {
     /// is ended, at once; elsewhere, and when there is no job, a program of the system's ends
     /// them ([`end_tree`]). Programs it started are not stopped otherwise: one it leaves running
     /// when it ends runs on.
+    ///
+    /// When it has ended already, its tree is ended by its number only while that number is
+    /// still its own ([`left_behind`]): a number no longer kept may be another program's.
     pub fn stop(&mut self) {
+        let running = matches!(self.child.try_wait(), Ok(None));
         #[cfg(windows)]
         let ended = self.job.as_ref().is_some_and(job::Job::end);
         #[cfg(not(windows))]
         let ended = false;
-        if !ended {
+        if !ended && (running || left_behind(self.child.id())) {
             end_tree(self.child.id());
         }
         // Whatever the above did, the program itself is stopped and waited for: no zombie is left.
@@ -450,6 +496,19 @@ fn end_tree(id: u32) {
     killer.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     no_window(&mut killer);
     let _ = killer.status();
+}
+
+/// Whether the programs below `id`, which has ended, may still be ended by its number. On Unix,
+/// while its process group has a program left in it: the system keeps a group's number for it
+/// while it has one, and gives it out again once it is empty. On Windows always: the number is
+/// kept while a handle of the program is held, and [`Started`] holds its own.
+fn left_behind(id: u32) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    let mut asked = Command::new("kill");
+    asked.args(["-0", "--", &format!("-{id}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    asked.status().is_ok_and(|status| status.success())
 }
 
 /// Windows' job objects: the programs in one, and every program they start, are ended together.
@@ -815,6 +874,62 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(marker.exists(), "the program it left running wrote");
+    }
+
+    #[test]
+    fn what_a_program_that_ended_left_behind_is_stopped_with_it() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let marker = directory.path().join("written");
+        let mut command = leaving_one_behind(&marker);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut started = spawn(&mut command).expect("started");
+        assert!(started.child.wait().expect("waited").success(), "it ended by itself");
+        // Ended and waited for: its number is still its group's while the program it left runs.
+        let id = started.child.id();
+        assert!(left_behind(id), "something is left in its group");
+        started.stop();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!marker.exists(), "what it left behind was stopped with it");
+        // Then the group is empty: its number is no longer ended (on Unix; Windows keeps it).
+        #[cfg(unix)]
+        {
+            let until = Instant::now() + Duration::from_secs(10);
+            while left_behind(id) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!left_behind(id), "nothing is left in its group");
+        }
+    }
+
+    #[test]
+    fn a_command_that_gives_nothing_says_why() {
+        #[cfg(windows)]
+        let (fine, failing, slow) = {
+            let cmd = |line: &str| {
+                let mut command = Command::new("cmd");
+                command.args(["/c", line]);
+                command
+            };
+            (cmd("echo said"), cmd("exit 3"), cmd("ping -n 10 127.0.0.1 >nul"))
+        };
+        #[cfg(not(windows))]
+        let (fine, failing, slow) = {
+            let sh = |line: &str| {
+                let mut command = Command::new("sh");
+                command.args(["-c", line]);
+                command
+            };
+            (sh("echo said"), sh("exit 3"), sh("sleep 10"))
+        };
+        let wait = Duration::from_secs(5);
+        let said = output_within(fine, wait).expect("it said something");
+        assert_eq!(String::from_utf8_lossy(&said).trim(), "said");
+        assert_eq!(output_within(failing, wait), Err(Unsaid::Failed));
+        let begun = Instant::now();
+        assert_eq!(output_within(slow, Duration::from_millis(300)), Err(Unsaid::TooSlow));
+        assert!(begun.elapsed() < Duration::from_secs(5), "stopped when its time was up: {:?}", begun.elapsed());
+        assert_eq!(output_within(Command::new("no-such-program-anywhere"), wait), Err(Unsaid::NotStarted));
+        assert_eq!(Unsaid::TooSlow.words(Duration::from_secs(5)), "did not answer within 5 s");
     }
 
     /// Where [`opening_apart`] writes, when this test program is started to be it.
