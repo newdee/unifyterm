@@ -1,6 +1,6 @@
 use serde_json::json;
 use unifyterm_plugin::manifest::{Column, ColumnKind};
-use unifyterm_plugin::types::{Color, Row, RowTone, RowsList};
+use unifyterm_plugin::types::{Color, Row, RowTone, RowsList, TextCell};
 
 use super::*;
 
@@ -36,6 +36,37 @@ fn table_of(rows: Vec<Row>) -> Table {
 
 fn ids(table: &Table, shown: &[usize]) -> Vec<String> {
     shown.iter().map(|at| table.rows[*at].id.clone()).collect()
+}
+
+#[test]
+fn a_text_cell_with_an_icon_is_its_words_to_sort_search_and_copy() {
+    let folder = json!({"text": "src", "icon": "\u{f07b}", "iconColor": "blue"});
+    assert_eq!(cell_text(ColumnKind::Text, &folder, NOW), "src", "the words, not the icon");
+    assert_eq!(
+        text_cell_of(&folder),
+        Some(TextCell { text: "src".into(), icon: Some("\u{f07b}".into()), icon_color: Some(Color::Blue) })
+    );
+    let odd = json!({"text": "a.rs", "icon": "x", "iconColor": "teal"});
+    assert_eq!(cell_text(ColumnKind::Text, &odd, NOW), "a.rs", "a color not known: still the words");
+    assert_eq!(text_cell_of(&odd).and_then(|cell| cell.icon_color), Some(Color::Unknown));
+    assert_eq!(cell_text(ColumnKind::Text, &json!({"icon": "x"}), NOW), "", "no text: nothing");
+    assert_eq!(cell_text(ColumnKind::Number, &folder, NOW), "", "only a text column reads it");
+    assert_eq!(sort_key(ColumnKind::Text, &folder), SortKey::Text("src".into()));
+    assert_eq!(sort_key(ColumnKind::Text, &json!({"text": "", "icon": "x"})), SortKey::Empty);
+    assert_eq!(text_cell_of(&json!("plain")), None, "a string is words without an icon");
+    // Sorted and searched by the words: the icons would put z first and find "\u{f07b}".
+    let named = |id: &str, icon: &str| {
+        let mut row = row(id, 0, 0, "Running");
+        row.cells.insert("name".into(), json!({"text": id, "icon": icon}));
+        row
+    };
+    let table = table_of(vec![named("zeta", "\u{e7a8}"), named("alpha", "\u{f07b}")]);
+    let columns = columns();
+    let mut sorted = table.clone();
+    sorted.sort = Some((0, Order::Up));
+    assert_eq!(ids(&sorted, &sorted.shown(&columns, "", NOW, Rows::Flat)), ["alpha", "zeta"]);
+    assert_eq!(ids(&table, &table.shown(&columns, "ZET", NOW, Rows::Flat)), ["zeta"]);
+    assert!(table.shown(&columns, "\u{f07b}", NOW, Rows::Flat).is_empty(), "the icon is not searched");
 }
 
 #[test]

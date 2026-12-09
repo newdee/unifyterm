@@ -360,3 +360,63 @@ fn a_hunk_at_the_largest_number_numbers_on_to_it_and_still_ends() {
         "no number past the largest; the hunk ends after its two lines"
     );
 }
+
+#[test]
+fn json_is_laid_out_and_its_parts_are_marked() {
+    let got = read(Format::Json, r#"{"name":"a","n":[1,-2.5e3],"ok":true,"none":null}"#, None, Quotes::Keep);
+    let Some(Block::Code { lang, text }) = got.doc.blocks.first() else { panic!("a code block: {:?}", got.doc) };
+    assert_eq!(lang, "json");
+    assert_eq!(
+        text, "{\n  \"name\": \"a\",\n  \"n\": [\n    1,\n    -2.5e3\n  ],\n  \"ok\": true,\n  \"none\": null\n}",
+        "laid out, the keys in their order, the numbers as written"
+    );
+    let empty = read(Format::Json, "{\"a\": {}, \"b\": [ ], \"c\": \"x, {y}: [z]\"}", None, Quotes::Keep);
+    assert_eq!(empty.doc.shown(), "{\n  \"a\": {},\n  \"b\": [],\n  \"c\": \"x, {y}: [z]\"\n}", "a string as it is");
+    let kinds: Vec<(&str, JsonKind)> = json_marks(text).into_iter().map(|(range, kind)| (&text[range], kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("\"name\"", JsonKind::Key),
+            ("\"a\"", JsonKind::Text),
+            ("\"n\"", JsonKind::Key),
+            ("1", JsonKind::Number),
+            ("-2.5e3", JsonKind::Number),
+            ("\"ok\"", JsonKind::Key),
+            ("true", JsonKind::Word),
+            ("\"none\"", JsonKind::Key),
+            ("null", JsonKind::Word),
+        ]
+    );
+    // Not JSON: as it came, marked where it can be; nothing panics.
+    let broken = read(Format::Json, "{\"a\": \"unended", None, Quotes::Keep);
+    assert_eq!(broken.doc.shown(), "{\"a\": \"unended");
+    for odd in ["\"\\", "\"é\\é\"", "{\"k\" : x}", "truth", "-", "\"\\\"\":1"] {
+        let marks = json_marks(odd);
+        assert!(marks.iter().all(|(range, _)| odd.get(range.clone()).is_some()), "{odd}: {marks:?}");
+    }
+    assert_eq!(json_marks("{\"k\" : x}")[0].1, JsonKind::Key, "a key before blank space and a colon");
+    assert!(json_marks("truth").is_empty(), "a word that is none of the three");
+    assert!(read(Format::Json, "  \n", None, Quotes::Keep).doc.is_empty());
+    assert_eq!(Format::of("json"), Some(Format::Json));
+    assert!(is_json("JSON") && !is_json("jsonl"));
+    // A code block of Markdown in json is drawn so too.
+    assert_eq!(md("```json\n{}\n```").doc.blocks, vec![Block::Code { lang: "json".to_owned(), text: "{}".to_owned() }]);
+}
+
+#[test]
+fn json_too_deep_to_lay_out_is_shown_as_it_came_and_soon() {
+    // Laid out, 10^10 bytes of indents: given up at 1 MB (about a millisecond), never built.
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let at = std::time::Instant::now();
+    let got = read(Format::Json, &deep, None, Quotes::Keep);
+    assert!(at.elapsed() < std::time::Duration::from_secs(5), "given up early: {:?}", at.elapsed());
+    assert_eq!(got.doc.shown(), deep, "as it came");
+    assert!(json_marks(&deep).is_empty(), "brackets only: nothing to color");
+    // Deep, it reads (serde skips a value at any depth) yet laid out it would be gigabytes.
+    let reads = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+    let at = std::time::Instant::now();
+    assert_eq!(read(Format::Json, &reads, None, Quotes::Keep).doc.shown(), reads, "as it came");
+    assert!(at.elapsed() < std::time::Duration::from_secs(5), "not laid out to the end: {:?}", at.elapsed());
+    let open = "{\"a\": [1, {\"b\": ".repeat(20_000);
+    assert_eq!(read(Format::Json, &open, None, Quotes::Keep).doc.shown(), open, "never ended: as it came");
+}

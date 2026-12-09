@@ -12,7 +12,7 @@ use std::ops::Range;
 use gpui::{FontWeight, Hsla, SharedString, div, prelude::*, px};
 use serde_json::Value;
 use unifyterm_plugin::manifest::{Column, ColumnKind, Rule};
-use unifyterm_plugin::types::{Color, RowDetails, RowTone, RowsList, TREND_MOST, Tag};
+use unifyterm_plugin::types::{Color, RowDetails, RowTone, RowsList, TREND_MOST, Tag, TextCell};
 
 use super::agenda::Click;
 use crate::inbox::keys::Key;
@@ -34,6 +34,8 @@ const CELL_PADDING: f32 = 20.;
 const GROW_LEAST: f32 = 160.;
 /// A share's bar.
 const BAR_WIDTH: f32 = 56.;
+/// The widest a text cell's icon is drawn (0.38): a glyph or two; more is cut.
+const ICON_WIDTH: f32 = 32.;
 /// A trend cell's small line (0.26): its width and height.
 const TREND_WIDTH: f32 = 84.;
 const TREND_HEIGHT: f32 = 16.;
@@ -289,6 +291,9 @@ pub(crate) struct Table {
     pub(crate) marked: BTreeSet<String>,
     /// The details of a row, as the plugin gave them.
     pub(crate) details: Option<(String, RowDetails)>,
+    /// The name the file the details name is kept under among the pictures (0.38): its path and
+    /// when it last changed, as read when the details came.
+    pub(crate) details_file: Option<String>,
     pub(crate) open: Open,
     /// How many pages and details were asked for: an answer to one asked before the last is let go.
     pub(crate) asked: u64,
@@ -316,6 +321,7 @@ impl Default for Table {
             sort: None,
             marked: BTreeSet::new(),
             details: None,
+            details_file: None,
             open: Open::Shown,
             asked: 0,
             details_asked: 0,
@@ -339,7 +345,7 @@ impl Table {
     /// rows of the filter before never show under this one; the sort, the cursor's row, the marks
     /// (let go as the rows come, those not among them) and the counts stay.
     pub(crate) fn other_rows(&self) -> Self {
-        Self { rows: Vec::new(), next: None, details: None, first_page: 0, ..self.clone() }
+        Self { rows: Vec::new(), next: None, details: None, details_file: None, first_page: 0, ..self.clone() }
     }
 
     /// Whether a tree shows as one or flat now: as `t` left it, else as the view says.
@@ -666,6 +672,15 @@ pub(crate) fn tag_of(cell: &Value) -> Option<Tag> {
     }
 }
 
+/// A text cell written as an object (0.38): its words, and its icon in its color. None for any
+/// other cell, or an object without `text`.
+pub(crate) fn text_cell_of(cell: &Value) -> Option<TextCell> {
+    match cell {
+        Value::Object(_) => serde_json::from_value(cell.clone()).ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn sort_key(kind: ColumnKind, cell: &Value) -> SortKey {
     match kind {
         ColumnKind::Number | ColumnKind::Time | ColumnKind::Bytes | ColumnKind::Share => {
@@ -677,7 +692,10 @@ pub(crate) fn sort_key(kind: ColumnKind, cell: &Value) -> SortKey {
             Value::String(text) if !text.is_empty() => SortKey::Text(text.to_lowercase()),
             Value::Number(number) => number.as_f64().map_or(SortKey::Empty, SortKey::Number),
             Value::Bool(yes) => SortKey::Text(yes.to_string()),
-            Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_) => SortKey::Empty,
+            Value::Object(_) => text_cell_of(cell)
+                .filter(|written| !written.text.is_empty())
+                .map_or(SortKey::Empty, |written| SortKey::Text(written.text.to_lowercase())),
+            Value::Null | Value::String(_) | Value::Array(_) => SortKey::Empty,
         },
     }
 }
@@ -727,7 +745,9 @@ pub(crate) fn cell_text(kind: ColumnKind, cell: &Value, now_ms: i64) -> String {
             Value::String(text) => text.clone(),
             Value::Number(number) => number.as_f64().map_or_default(number_text),
             Value::Bool(yes) => yes.to_string(),
-            Value::Null | Value::Array(_) | Value::Object(_) => String::new(),
+            // The words only: the icon is drawn, not searched, sorted or copied.
+            Value::Object(_) => text_cell_of(cell).map_or_default(|written| written.text),
+            Value::Null | Value::Array(_) => String::new(),
         },
     }
 }
@@ -943,21 +963,23 @@ fn cell(
             Fold::Open => ("▾", None),
             Fold::Folded(under) => ("▸", Some(under)),
         };
-        let words = if look.marked.contains(&row.id) {
-            format!("● {}", cell_text(spec.kind, value, look.now_ms))
-        } else {
-            cell_text(spec.kind, value, look.now_ms)
-        };
         let ink = match row.tone {
             Some(RowTone::Color(color)) => crate::accent_of(Some(color), theme).unwrap_or(colors.ink),
             _ => colors.ink,
         };
+        let dot = look.marked.contains(&row.id).then(|| div().flex_none().text_color(ink).child("● "));
         return shown
             .flex()
             .items_center()
             .pl(px(depth.mul_add(DEPTH_INDENT, 10.)))
             .child(div().flex_none().w(px(DEPTH_INDENT)).text_color(colors.muted).child(marker))
-            .child(div().min_w_0().truncate().text_color(ink).child(SharedString::from(words)))
+            .children(dot)
+            .children(icon(theme, spec.kind, value, ink))
+            .child(div().min_w_0().truncate().text_color(ink).child(SharedString::from(cell_text(
+                spec.kind,
+                value,
+                look.now_ms,
+            ))))
             .children(folded.map(|under| {
                 div().flex_none().ml_1().text_size(px(11.5)).text_color(colors.muted).child(format!("+{under}"))
             }));
@@ -1009,23 +1031,66 @@ fn cell(
                 look.now_ms,
             ))))
         }
-        _ => {
-            let mut words = cell_text(spec.kind, value, look.now_ms);
-            let first = column == 0;
-            if first && look.marked.contains(&row.id) {
-                words = format!("● {words}");
-            }
-            let ink = match row.tone {
-                _ if spec.kind == ColumnKind::Time => colors.muted,
-                Some(RowTone::Color(color)) if first => crate::accent_of(Some(color), theme).unwrap_or(colors.ink),
-                _ if matches!(spec.kind, ColumnKind::Number | ColumnKind::Bytes) => {
-                    look.ruled(theme, spec, value).unwrap_or(colors.ink)
-                }
-                _ => colors.ink,
-            };
-            shown.text_color(ink).child(SharedString::from(words))
-        }
+        _ => words_cell(theme, look, row, column, shown),
     }
+}
+
+/// A cell of words (text, a number, a time, a size): the first in the row's color and with a dot
+/// when the row is marked; a text cell's icon (0.38) in its color between the dot and the words,
+/// which are cut, not it.
+fn words_cell(
+    theme: &Theme,
+    look: &Look<'_>,
+    row: &unifyterm_plugin::types::Row,
+    column: usize,
+    shown: gpui::Div,
+) -> gpui::Div {
+    let colors = Colors::of(theme);
+    let spec = &look.columns[column];
+    let value = row.cells.get(&spec.id).unwrap_or(&Value::Null);
+    let words = cell_text(spec.kind, value, look.now_ms);
+    let first = column == 0;
+    let dot = first && look.marked.contains(&row.id);
+    let ink = match row.tone {
+        _ if spec.kind == ColumnKind::Time => colors.muted,
+        Some(RowTone::Color(color)) if first => crate::accent_of(Some(color), theme).unwrap_or(colors.ink),
+        _ if matches!(spec.kind, ColumnKind::Number | ColumnKind::Bytes) => {
+            look.ruled(theme, spec, value).unwrap_or(colors.ink)
+        }
+        _ => colors.ink,
+    };
+    let Some(icon) = icon(theme, spec.kind, value, ink) else {
+        let words = if dot { format!("● {words}") } else { words };
+        return shown.text_color(ink).child(SharedString::from(words));
+    };
+    shown
+        .flex()
+        .items_center()
+        .text_color(ink)
+        .children(dot.then(|| div().flex_none().child("● ")))
+        .child(icon)
+        .child(div().min_w_0().truncate().child(SharedString::from(words)))
+}
+
+/// A text cell's icon (0.38), drawn before its words in its color (none: `ink`, the words'),
+/// at most [`ICON_WIDTH`] wide; none for a cell without one.
+fn icon(theme: &Theme, kind: ColumnKind, cell: &Value, ink: Hsla) -> Option<gpui::Div> {
+    if !matches!(kind, ColumnKind::Text | ColumnKind::Unknown) {
+        return None;
+    }
+    let written = text_cell_of(cell)?;
+    let glyph = written.icon.filter(|icon| !icon.trim().is_empty())?;
+    let color = crate::accent_of(written.icon_color, theme).unwrap_or(ink);
+    Some(
+        div()
+            .flex_none()
+            .max_w(px(ICON_WIDTH))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .mr(px(6.))
+            .text_color(color)
+            .child(SharedString::from(glyph)),
+    )
 }
 
 /// How many lines the table's list has: the rows shown, then a line when more rows can be read.
@@ -1157,12 +1222,13 @@ pub(crate) fn table(theme: &Theme, table: &Table, title: &str, look: &Look<'_>, 
     div().flex_1().min_w_0().min_h_0().overflow_hidden().flex().flex_col().child(head).child(title_row).child(body)
 }
 
-/// The details of the row at the cursor, beside the table, `width` wide: its fields, its text.
+/// The details of the row at the cursor, beside the table, `width` wide: its fields, then `body`
+/// (its file or its text, which the view draws: [`crate::plugin_view`]).
 pub(crate) fn details(
     theme: &Theme,
     table: &Table,
     current: Option<&str>,
-    font: &str,
+    body: Option<gpui::AnyElement>,
     width: f32,
 ) -> gpui::Stateful<gpui::Div> {
     let colors = Colors::of(theme);
@@ -1197,17 +1263,7 @@ pub(crate) fn details(
                     )
                     .child(div().min_w_0().child(SharedString::from(field.value.clone())))
             }))
-            .children((!details.text.is_empty()).then(|| {
-                div()
-                    .mt_1()
-                    .p_2()
-                    .rounded(px(6.))
-                    .bg(colors.well)
-                    .text_size(px(11.5))
-                    .font_family(SharedString::from(font.to_owned()))
-                    .text_color(colors.muted)
-                    .child(SharedString::from(details.text.clone()))
-            })),
+            .children(body),
     };
     div()
         .id("table-details")

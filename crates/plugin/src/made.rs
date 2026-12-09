@@ -419,8 +419,20 @@ fn row_text(details: &RowDetails) -> String {
     for field in &details.fields {
         let _ = writeln!(text, "- {}: {}", one_line(&field.label), one_line(&field.value));
     }
+    if let Some(file) = &details.file {
+        let _ = writeln!(text, "- file: {}", one_line(file));
+    }
     if !details.text.trim().is_empty() {
-        text.push_str(&indented(&details.text));
+        // As a message's (0.38): HTML as the words shown, with links' addresses; the rest as written.
+        let words = match details.format() {
+            Ok(unifyterm_rich::Format::Html) => {
+                unifyterm_rich::read(unifyterm_rich::Format::Html, &details.text, None, unifyterm_rich::Quotes::Keep)
+                    .doc
+                    .for_agents()
+            }
+            _ => details.text.clone(),
+        };
+        text.push_str(&indented(&words));
     }
     text
 }
@@ -522,6 +534,22 @@ fn time(millis: i64) -> String {
 mod tests {
     use super::*;
     use crate::types::Message;
+
+    #[test]
+    fn a_row_s_details_for_an_agent_name_its_file_and_give_html_as_words() {
+        let details = |format: Option<&str>, text: &str, file: Option<&str>| RowDetails {
+            title: "a.md".into(),
+            text: text.into(),
+            format: format.map(str::to_owned),
+            file: file.map(str::to_owned),
+            ..RowDetails::default()
+        };
+        let html = row_text(&details(Some("html"), "<p>Hi <b>there</b></p>", Some("/tmp/a.png")));
+        assert!(html.contains("- file: /tmp/a.png") && html.contains("Hi there") && !html.contains("<b>"), "{html}");
+        let markdown = row_text(&details(Some("markdown"), "# Title", None));
+        assert!(markdown.contains("# Title") && !markdown.contains("file:"), "markdown as written: {markdown}");
+        assert_eq!(details(Some("yaml"), "", None).format(), Err("yaml"), "a format not known");
+    }
 
     #[test]
     fn a_moment_is_written_as_a_utc_date_and_time() {

@@ -24,8 +24,9 @@
 //! `--panels`; 0.26): rules color the CPU and memory, a column and the numbers show the CPU's trend,
 //! the CPU chart its steps, the logs their volume (and the last twenty minutes' lines at once), and
 //! a timeline, History, the containers' states over the last hour (`c` its row's CPU);
-//! `FAKE_CONTAINERS_LATE` (0.26.2): History's first read refused while it is being read, and the view
-//! said changed 2 seconds later, as a plugin does that reads slowly; `FAKE_CONTAINERS_MANY=N` (0.33):
+//! `FAKE_CONTAINERS_RICH` (0.38): names with an icon, and details in Markdown, JSON or a file
+//! (`FAKE_CONTAINERS_FILE`); `FAKE_CONTAINERS_LATE` (0.26.2): History's first read refused while
+//! it is being read, and the view said changed 2 seconds later, as a plugin does that reads slowly; `FAKE_CONTAINERS_MANY=N` (0.33):
 //! N running batch containers more, in the table and in History, for a long list.
 
 use std::io::{BufRead as _, Write as _};
@@ -285,6 +286,12 @@ fn rows(params: &Value, removed: &Mutex<Vec<String>>) -> Value {
             } else {
                 Vec::new()
             };
+            // `FAKE_CONTAINERS_RICH` (0.38): the name with an icon in its own color.
+            let name = if std::env::var_os("FAKE_CONTAINERS_RICH").is_some() {
+                json!({"text": name, "icon": "◆", "iconColor": if running { "blue" } else { "magenta" }})
+            } else {
+                json!(name)
+            };
             json!({"id": id, "tone": tone, "parent": parent, "cells": {
                 "name": name, "image": image, "state": state, "cpu": cpu, "trend": trend,
                 "memory": memory * MIB, "up": now - up * 1000
@@ -389,6 +396,26 @@ fn details(params: &Value) -> Result<Value, (i64, String)> {
     let Some((_, name, image, state, ..)) = CONTAINERS.iter().find(|(known, ..)| *known == id) else {
         return Err((wire::INVALID_PARAMS, format!("no container {id}")));
     };
+    // `FAKE_CONTAINERS_RICH` (0.38): the first api container's details in Markdown, the second's
+    // in JSON, the third's a file (`FAKE_CONTAINERS_FILE`, a picture or a PDF), its text the same.
+    if std::env::var_os("FAKE_CONTAINERS_RICH").is_some() {
+        let rich = match id {
+            "a1f3" => Some(json!({"format": "markdown", "text": format!(
+                "## {name}\n\nRuns **{image}**, `8080/tcp`.\n\n- healthy\n- restarts: 0\n\n```json\n{{\"port\": 8080, \"tls\": false}}\n```"
+            )})),
+            "a2c7" => Some(json!({"format": "json", "text": format!(
+                "{{\"name\":\"{name}\",\"image\":\"{image}\",\"ports\":[8080,8443],\"healthy\":true,\"exit\":null,\"cpu\":0.25}}"
+            )})),
+            "a3d9" => Some(json!({"file": std::env::var("FAKE_CONTAINERS_FILE").unwrap_or_default(),
+                "text": "Health: healthy (the file could not be shown)"})),
+            _ => None,
+        };
+        if let Some(mut rich) = rich {
+            rich["title"] = json!(name);
+            rich["fields"] = json!([{"label": "Image", "value": image}, {"label": "State", "value": state}]);
+            return Ok(rich);
+        }
+    }
     let text = if id == "c9d0" {
         "Restarting (1) 12 seconds ago\nLast exit: 1\n  Error: REDIS_URL is not set\n  at worker/src/main.rs:41"
     } else {

@@ -8878,6 +8878,7 @@ dependencies = [
  "unifyterm-config",
  "unifyterm-history",
  "unifyterm-mail",
+ "unifyterm-pdf",
  "unifyterm-plugin",
  "unifyterm-process",
  "unifyterm-programs",
@@ -9004,6 +9005,8 @@ dependencies = [
  "ego-tree",
  "pulldown-cmark",
  "scraper",
+ "serde",
+ "serde_json",
  "url",
 ]
 

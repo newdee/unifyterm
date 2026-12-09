@@ -156,6 +156,23 @@ impl From<TagForm> for Tag {
     }
 }
 
+/// A text cell of a table (a column of the kind `text`): words, or (0.38) words with an icon
+/// before them in a color of its own, `{"text": "src", "icon": "\u{f07b}", "iconColor": "blue"}`.
+/// Sorting and the search read `text` only; as a tree, the icon is after the indent and the fold.
+/// A plain string is words without an icon. Before 0.38 UnifyTerm drew such an object as nothing:
+/// send it only to a host at least 0.38 (`initialize`'s `host.version`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TextCell {
+    pub text: String,
+    /// A few characters (a Nerd Font glyph, an emoji), drawn before the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The icon's color; none: the words' color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<Color>,
+}
+
 /// One of the theme's colors, by name: UnifyTerm draws it as the theme in use has it, so a
 /// plugin looks right in every theme, dark or light. A name this version does not know is no color.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,9 +655,30 @@ pub struct RowDetails {
     pub title: String,
     #[serde(default)]
     pub fields: Vec<DetailField>,
-    /// Plain text, shown as it is in a fixed-width font (`kubectl describe`).
+    /// Plain text, shown as it is in a fixed-width font (`kubectl describe`); or (0.38) read as
+    /// `format` says.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// How `text` is read (0.38): `text` (none: the same), `markdown`, `html`, `diff` or `json`,
+    /// as a message's `format`, drawn as messages are; a word this version does not know is text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// A file on this machine that UnifyTerm shows itself in place of `text` when it can (0.38): a
+    /// picture (PNG, JPEG, GIF, WebP, BMP), or a PDF's first page; a full path, read up to 64 MB.
+    /// `text` is shown when the file cannot be shown, and by an older UnifyTerm, which does not
+    /// read this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl RowDetails {
+    /// How its text is read; `Err` with the word when this version does not know it (read as text).
+    pub fn format(&self) -> Result<unifyterm_rich::Format, &str> {
+        match self.format.as_deref() {
+            None => Ok(unifyterm_rich::Format::Text),
+            Some(word) => unifyterm_rich::Format::of(word).ok_or(word),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]

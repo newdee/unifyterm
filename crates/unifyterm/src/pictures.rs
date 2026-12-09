@@ -1,9 +1,10 @@
 //! Images named in messages: fetched in the background when the settings' `[images]` or a click
 //! lets it, and kept in memory while the window is open.
 //!
-//! Only `https` is fetched, at most [`MOST_BYTES`], within [`WAIT`]; only PNG, JPEG, GIF and WebP
-//! no larger than [`MOST_SIDE`] each way are kept. Nothing about the person is sent: the address,
-//! and `unifyterm/VERSION` as the program.
+//! Only `https` is fetched, at most [`MOST_BYTES`], within [`WAIT`]; only PNG, JPEG, GIF, WebP and
+//! BMP no larger than [`MOST_SIDE`] each way are kept. Nothing about the person is sent: the
+//! address, and `unifyterm/VERSION` as the program. A file on this machine that a plugin's row
+//! names is read too (0.38, [`load_file_apart`]): a picture, or a PDF's first page drawn.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -112,6 +113,72 @@ pub(crate) async fn fetch_apart(src: String) -> Result<Got, String> {
     answered.recv().await.map_err(|_| "the fetch ended without an answer".to_owned())?
 }
 
+/// The most of a file on this machine read to show it (a plugin's row's `file`, 0.38).
+const MOST_FILE_BYTES: u64 = 64 << 20;
+/// How a file shown is told apart from an address among the pictures kept.
+const FILE: &str = "file:";
+
+/// The name a file at `path` is kept under among the pictures: never an address's.
+pub(crate) fn file_key(path: &str) -> String {
+    format!("{FILE}{path}")
+}
+
+/// The file at `path` on this machine as a picture, `pixels` wide when it is drawn here: a picture
+/// as it is, a PDF's first page drawn (as `ut view` draws it). On a thread of its own, as a fetch.
+pub(crate) async fn load_file_apart(path: String, pixels: u32) -> Result<Got, String> {
+    apart(move || load_file(std::path::Path::new(&path), pixels)).await?
+}
+
+/// When the file at `path` last changed, in milliseconds since 1970 (0: not known), asked on a
+/// thread of its own: a file on a disk far away answers slowly, and the window must not wait.
+pub(crate) async fn file_changed_apart(path: String) -> u128 {
+    apart(move || {
+        std::fs::metadata(&path)
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_millis())
+    })
+    .await
+    .unwrap_or(0)
+}
+
+/// `work` done on a thread of its own, its answer awaited: what reads a file never holds the window.
+async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (answer, answered) = smol::channel::bounded(1);
+    std::thread::Builder::new()
+        .name("picture file".to_owned())
+        .spawn(move || {
+            let _ = answer.send_blocking(work());
+        })
+        .map_err(|error| error.to_string())?;
+    answered.recv().await.map_err(|_| "the reading ended without an answer".to_owned())
+}
+
+/// The file at `path` read and checked as [`load_file_apart`] says.
+fn load_file(path: &std::path::Path, pixels: u32) -> Result<Got, String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MOST_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MOST_FILE_BYTES {
+        return Err("larger than 64 MB".to_owned());
+    }
+    if !unifyterm_pdf::is_pdf(&bytes) {
+        return image_of(bytes);
+    }
+    let mut first = None;
+    unifyterm_pdf::draw(bytes, &unifyterm_pdf::PageList::first(), pixels, |page| {
+        first = Some(page.picture);
+        std::ops::ControlFlow::Break(())
+    })
+    .map_err(|problem| problem.to_string())?;
+    let page = first.ok_or_else(|| "the PDF's first page was not drawn".to_owned())?;
+    let mut png = Vec::new();
+    page.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).map_err(|error| error.to_string())?;
+    image_of(png)
+}
+
 /// The image at `src`, fetched and checked.
 fn fetch(src: &str) -> Result<Got, String> {
     if !src.starts_with("https://") {
@@ -139,7 +206,8 @@ fn image_of(bytes: Vec<u8>) -> Result<Got, String> {
         Some(image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
         Some(image::ImageFormat::Gif) => ImageFormat::Gif,
         Some(image::ImageFormat::WebP) => ImageFormat::Webp,
-        _ => return Err("not a PNG, JPEG, GIF or WebP image".to_owned()),
+        Some(image::ImageFormat::Bmp) => ImageFormat::Bmp,
+        _ => return Err("not a PNG, JPEG, GIF, WebP or BMP image".to_owned()),
     };
     let (width, height) = reader.into_dimensions().map_err(|error| error.to_string())?;
     if width > MOST_SIDE || height > MOST_SIDE {
@@ -178,7 +246,7 @@ mod tests {
         assert!(image_of(png(3, 2)).is_ok(), "a small png");
         assert_eq!(
             image_of(b"<html>not an image</html>".to_vec()).err().as_deref(),
-            Some("not a PNG, JPEG, GIF or WebP image")
+            Some("not a PNG, JPEG, GIF, WebP or BMP image")
         );
         let wide = image_of(png(MOST_SIDE + 1, 1)).err().unwrap_or_default();
         assert!(wide.contains("larger than"), "{wide}");
@@ -200,6 +268,73 @@ mod tests {
         assert!(matches!(pictures.look("https://e.com/a.png"), Picture::Ready(_)), "ready");
         assert!(!pictures.begin("https://e.com/a.png"), "a ready one is not fetched again");
         assert_eq!(fetch("http://e.com/a.png").err().as_deref(), Some("only https is fetched"));
+    }
+
+    /// A two-page PDF written by hand: a US Letter page filled red, then one on its side (wider than
+    /// tall), so which page was drawn is told by its shape.
+    fn red_pdf() -> Vec<u8> {
+        use std::fmt::Write as _;
+        let content = "1 0 0 rg 0 0 792 792 re f";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Contents 4 0 R >>".to_owned(),
+        ];
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (at, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            write!(out, "{} 0 obj\n{object}\nendobj\n", at + 1).expect("writing to a String");
+        }
+        let xref = out.len();
+        write!(out, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).expect("writing to a String");
+        for offset in offsets {
+            writeln!(out, "{offset:010} 00000 n ").expect("writing to a String");
+        }
+        write!(out, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1)
+            .expect("writing to a String");
+        out.into_bytes()
+    }
+
+    #[test]
+    fn a_file_shown_is_a_picture_or_a_pdf_s_first_page() {
+        let dir = std::env::temp_dir().join(format!("unifyterm-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).expect("written");
+            path
+        };
+        let shown = load_file(&write("a.png", &png(3, 2)), 600).expect("a picture");
+        assert_eq!((shown.width, shown.height), (3, 2), "a picture as it is");
+        let mut bmp = Vec::new();
+        image::RgbImage::new(4, 5).write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp).expect("a BMP");
+        let shown = load_file(&write("a.bmp", &bmp), 600).expect("a BMP shown");
+        assert_eq!((shown.width, shown.height), (4, 5));
+        let page = load_file(&write("a.pdf", &red_pdf()), 600).expect("a PDF's page");
+        assert_eq!(page.width, 600, "drawn as wide as asked");
+        assert_eq!(page.height, 776, "the first page only, its shape kept: 792 / 612 × 600");
+        let not = load_file(&write("a.txt", b"words"), 600).err().unwrap_or_default();
+        assert!(not.contains("not a PNG"), "{not}");
+        let broken = load_file(&write("b.pdf", b"%PDF-1.4 nothing"), 600).err().unwrap_or_default();
+        assert_eq!(broken, "not a PDF this can read");
+        assert!(load_file(&dir.join("gone.png"), 600).is_err(), "no file");
+        let sized = |name: &str, bytes: u64| {
+            let path = dir.join(name);
+            std::fs::File::create(&path).and_then(|file| file.set_len(bytes)).expect("a file of a size");
+            load_file(&path, 600).err().unwrap_or_default()
+        };
+        assert!(sized("most.bin", MOST_FILE_BYTES).contains("not a PNG"), "64 MB is read");
+        assert_eq!(sized("over.bin", MOST_FILE_BYTES + 1), "larger than 64 MB");
+        assert_eq!(file_key("/a"), "file:/a", "never taken for an address");
+        let png_path = dir.join("a.png").to_string_lossy().into_owned();
+        assert!(smol::block_on(file_changed_apart(png_path.clone())) > 0, "when it changed, read apart");
+        assert_eq!(smol::block_on(file_changed_apart(dir.join("gone").to_string_lossy().into_owned())), 0);
+        let apart = smol::block_on(load_file_apart(png_path, 600)).expect("read on its own thread");
+        assert_eq!((apart.width, apart.height), (3, 2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

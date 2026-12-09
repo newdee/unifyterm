@@ -35,6 +35,9 @@ pub enum Format {
     Html,
     /// A unified diff (0.25), drawn as a code block in the language `diff`.
     Diff,
+    /// JSON (0.38), laid out with its keys indented (when it can be read) and drawn as a code
+    /// block in the language `json`, its keys, strings, numbers and words in colors.
+    Json,
 }
 
 impl Format {
@@ -45,6 +48,7 @@ impl Format {
             "markdown" => Some(Self::Markdown),
             "html" => Some(Self::Html),
             "diff" => Some(Self::Diff),
+            "json" => Some(Self::Json),
             _ => None,
         }
     }
@@ -53,6 +57,122 @@ impl Format {
 /// Whether a code block's language names a diff: then it is drawn as one (see [`diff_lines`]).
 pub fn is_diff(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("diff") || lang.eq_ignore_ascii_case("patch")
+}
+
+/// Whether a code block's language is JSON (0.38): its words are drawn in colors ([`json_marks`]).
+pub fn is_json(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("json")
+}
+
+/// JSON that reads, laid out two spaces an indent, a key or an item a line, its keys in their order
+/// and its numbers as written (what `serde_json` would lay out sorts the keys and rewrites numbers).
+/// `None` when laid out it would be longer than [`MOST_BYTES`]: the indents of JSON nested deep grow
+/// as the square of its depth, so such JSON is shown as it came.
+fn laid_out(json: &str) -> Option<String> {
+    let mut out = String::with_capacity(json.len() + json.len() / 2);
+    let mut depth = 0_usize;
+    let mut chars = json.chars().peekable();
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.extend(std::iter::repeat_n("  ", depth));
+    };
+    while let Some(c) = chars.next() {
+        if out.len() > MOST_BYTES {
+            return None;
+        }
+        match c {
+            '"' => {
+                out.push(c);
+                while let Some(inside) = chars.next() {
+                    out.push(inside);
+                    match inside {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '{' | '[' => {
+                out.push(c);
+                // An empty one stays on its line: {} and [].
+                while chars.peek().is_some_and(|next| next.is_whitespace()) {
+                    chars.next();
+                }
+                if chars.peek().is_some_and(|next| matches!(next, '}' | ']')) {
+                    out.extend(chars.next());
+                } else {
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            blank if blank.is_whitespace() => {}
+            other => out.push(other),
+        }
+    }
+    (out.len() <= MOST_BYTES).then_some(out)
+}
+
+/// What a part of a JSON text is, for its color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonKind {
+    /// A string before a `:`.
+    Key,
+    /// Any other string.
+    Text,
+    Number,
+    /// `true`, `false`, `null`.
+    Word,
+}
+
+/// The parts of a JSON text that are drawn in colors, as byte ranges of it, in order. It reads
+/// what it can: text that is no JSON (cut, or broken) gets its strings, numbers and words marked
+/// where they look so, and nothing else; nothing in it is an error.
+pub fn json_marks(text: &str) -> Vec<(std::ops::Range<usize>, JsonKind)> {
+    let bytes = text.as_bytes();
+    let mut marks = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at = (at + 1).min(bytes.len());
+                let next = bytes[at..].iter().find(|byte| !byte.is_ascii_whitespace());
+                let kind = if next == Some(&b':') { JsonKind::Key } else { JsonKind::Text };
+                marks.push((start..at, kind));
+            }
+            b'-' | b'0'..=b'9' => {
+                at += 1;
+                while at < bytes.len() && matches!(bytes[at], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                    at += 1;
+                }
+                marks.push((start..at, JsonKind::Number));
+            }
+            b'a'..=b'z' => {
+                while at < bytes.len() && bytes[at].is_ascii_lowercase() {
+                    at += 1;
+                }
+                if matches!(&text[start..at], "true" | "false" | "null") {
+                    marks.push((start..at, JsonKind::Word));
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    marks
 }
 
 /// What a line of a unified diff is.
@@ -236,7 +356,7 @@ pub fn read(format: Format, text: &str, base: Option<&str>, quotes: Quotes) -> R
             pulldown_cmark::html::push_html(&mut made, pulldown_cmark::Parser::new_ext(text, options));
             html::read(&made, base, quotes)
         }
-        Format::Text | Format::Html | Format::Diff => html::read(text, base, quotes),
+        Format::Text | Format::Html | Format::Diff | Format::Json => html::read(text, base, quotes),
     };
     match (format, cut(text)) {
         (Format::Text, _) => Read { doc: Doc::text(text), ..Read::default() },
@@ -244,6 +364,14 @@ pub fn read(format: Format, text: &str, base: Option<&str>, quotes: Quotes) -> R
             let code = |text: &str| Read { doc: Doc::diff(text), ..Read::default() };
             match kept {
                 Ok(whole) => code(whole),
+                Err(kept) => said_cut(code(kept)),
+            }
+        }
+        (Format::Json, kept) => {
+            let code = |text: &str| Read { doc: Doc::json(text), ..Read::default() };
+            match kept {
+                Ok(whole) => code(whole),
+                // Cut, it is no JSON to lay out: as it came, as far as it is kept.
                 Err(kept) => said_cut(code(kept)),
             }
         }
@@ -291,6 +419,17 @@ impl Doc {
             return Self::default();
         }
         Self { blocks: vec![Block::Code { lang: "diff".to_owned(), text: text.to_owned() }] }
+    }
+
+    /// A JSON text (0.38) as a code block in the language `json`: laid out with its keys indented
+    /// when it can be read, else as it came.
+    pub fn json(text: &str) -> Self {
+        let laid = serde_json::from_str::<serde::de::IgnoredAny>(text).ok().and_then(|_| laid_out(text));
+        let text = laid.as_deref().unwrap_or(text).trim_end_matches('\n');
+        if text.trim().is_empty() {
+            return Self::default();
+        }
+        Self { blocks: vec![Block::Code { lang: "json".to_owned(), text: text.to_owned() }] }
     }
 
     pub fn is_empty(&self) -> bool {

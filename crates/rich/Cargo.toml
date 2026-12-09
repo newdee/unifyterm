@@ -14,4 +14,7 @@ workspace = true
 ego-tree = "0.11.1"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 scraper = { version = "0.29.0", default-features = false }
+# A JSON text (format "json", 0.38) laid out with its keys indented before it is drawn.
+serde = "1"
+serde_json = "1"
 url = "2.5.9"

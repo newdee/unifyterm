@@ -68,6 +68,8 @@ const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runti
 /// The share of a table's height its chart takes, and the least it takes (0.23).
 /// How high the log's volume is drawn (0.26).
 const VOLUME_HEIGHT: f32 = 48.;
+/// The tallest a file the details of a row show is drawn (0.38), in pixels.
+const DETAILS_TALLEST: f32 = 600.;
 const CHART_SHARE: f32 = 1. / 3.;
 const CHART_LEAST: f32 = 140.;
 
@@ -1321,13 +1323,128 @@ impl PluginView {
         }
         self.table.details_asked += 1;
         let asked = self.table.details_asked;
-        self.ask(Ask::Row(RowGetParams { view, id: id.clone() }), cx, move |this, got, _| {
+        self.ask(Ask::Row(RowGetParams { view, id: id.clone() }), cx, move |this, got, cx| {
             if asked == this.table.details_asked
                 && let Ok(Answer::Row(details)) = this.read_said(Read::Details, got)
             {
                 this.table.details = Some((id, details));
+                this.show_details_file(cx);
             }
         });
+    }
+
+    /// The file the details of the row shown name (0.38), read in the background to be shown in
+    /// place of their text: kept by its path and when it last changed, so a file changed since the
+    /// details were last read is read anew. Nothing of it is asked on the window's thread.
+    fn show_details_file(&mut self, cx: &mut Context<'_, Self>) {
+        self.table.details_file = None;
+        let Some(path) = self.table.details.as_ref().and_then(|(_, details)| details.file.clone()) else {
+            return;
+        };
+        if !std::path::Path::new(&path).is_absolute() {
+            // Never read against wherever the window was started from.
+            let key = crate::pictures::file_key(&path);
+            self.table.details_file = Some(key.clone());
+            if self.pictures.begin(&key) {
+                self.pictures.end(&key, Err("not a full path".to_owned()));
+            }
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let changed = crate::pictures::file_changed_apart(path.clone()).await;
+            let _ = this.update(cx, |this, cx| this.read_details_file(path, changed, cx));
+        })
+        .detach();
+    }
+
+    /// The file of [`Self::show_details_file`], when it last changed known: read, unless the row
+    /// shown has moved on to other details meanwhile, or it was read already.
+    fn read_details_file(&mut self, path: String, changed: u128, cx: &mut Context<'_, Self>) {
+        let still = self.table.details.as_ref().is_some_and(|(_, details)| details.file.as_ref() == Some(&path));
+        if !still {
+            return;
+        }
+        let key = crate::pictures::file_key(&format!("{changed}:{path}"));
+        self.table.details_file = Some(key.clone());
+        cx.notify();
+        if !self.pictures.begin(&key) {
+            return;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::as_conversions,
+            reason = "300 pixels"
+        )]
+        let pixels = (table::DETAILS_WIDTH * 2.) as u32;
+        cx.spawn(async move |this, cx| {
+            let got = crate::pictures::load_file_apart(path, pixels).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pictures.end(&key, got);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What the details of the row shown draw in place of their text: the file they name, when it
+    /// is shown; their text as its format says (plain text as it always was, in the terminal's font).
+    fn details_body(
+        &self,
+        details: &unifyterm_plugin::types::RowDetails,
+        id: &str,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<gpui::AnyElement> {
+        let theme = &self.settings.theme;
+        let colors = crate::inbox::look::Colors::of(theme);
+        let widest = table::DETAILS_WIDTH - 24.;
+        let mut said = None;
+        if let (Some(path), Some(key)) = (&details.file, &self.table.details_file) {
+            match self.pictures.look(key) {
+                crate::pictures::Picture::Ready(got) => {
+                    let (width, height) = crate::pictures::fitted(got.width, got.height, widest, DETAILS_TALLEST);
+                    return Some(gpui::img(got.image).w(px(width)).h(px(height)).into_any_element());
+                }
+                crate::pictures::Picture::Failed(why) => said = Some(format!("{path}: not shown: {why}")),
+                crate::pictures::Picture::Wait | crate::pictures::Picture::Loading => {
+                    said = Some(format!("Reading {path}…"));
+                }
+            }
+        }
+        let note = said.map(|said| div().text_size(px(11.5)).text_color(colors.muted).child(SharedString::from(said)));
+        let text = (!details.text.is_empty()).then(|| match details.format() {
+            Ok(unifyterm_rich::Format::Text) | Err(_) => div()
+                .p_2()
+                .rounded(px(6.))
+                .bg(colors.well)
+                .text_size(px(11.5))
+                .font_family(SharedString::from(self.settings.config.font.family.clone()))
+                .text_color(colors.muted)
+                .child(SharedString::from(details.text.clone()))
+                .into_any_element(),
+            Ok(format) => {
+                let parts = ["details", id, details.text.as_str(), details.format.as_deref().unwrap_or_default()];
+                let body = self.bodies.get(&parts, || {
+                    let read = unifyterm_rich::read(format, &details.text, None, unifyterm_rich::Quotes::Keep);
+                    Body::of(read.doc, unifyterm_rich::Doc::default())
+                });
+                let picture = |src: &str| self.pictures.look(src);
+                let fetch = |src: String| -> crate::inbox::body::OnClick {
+                    Box::new(cx.listener(move |this, _, _, cx| this.fetch_picture(src.clone(), cx)))
+                };
+                let media = crate::inbox::body::Media {
+                    mono: SharedString::from(self.settings.config.font.family.clone()),
+                    picture: &picture,
+                    fetch: &fetch,
+                };
+                let how = crate::inbox::body::Draw { theme, media: &media, key: usize::MAX, selected: None, widest };
+                div().text_size(px(12.5)).child(crate::inbox::body::draw(body.shown(Open::No), &how)).into_any_element()
+            }
+        });
+        if note.is_none() && text.is_none() {
+            return None;
+        }
+        Some(div().mt_1().flex().flex_col().gap_1().children(note).children(text).into_any_element())
     }
 
     /// The window shows the view, or no longer: a log's stream is opened (going on from its newest
@@ -3109,9 +3226,13 @@ impl PluginView {
             .track_scroll(self.rows_scroll.clone())
         };
         let main = table::table(theme, &self.table, &view.title, &look, rows);
-        let font = self.settings.config.font.family.clone();
-        let details =
-            with_details.then(|| table::details(theme, &self.table, current.as_deref(), &font, details_width));
+        let body = self
+            .table
+            .details
+            .as_ref()
+            .filter(|(id, _)| with_details && Some(id) == current.as_ref())
+            .and_then(|(id, details)| self.details_body(details, id, cx));
+        let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), body, details_width));
         let rows = div().flex_1().min_w_0().min_h_0().flex().child(main).children(details);
         let Some(spec) = self.chart_spec().cloned().filter(|_| self.chart_below().is_some()) else {
             return self.under_strip(rows, cx);

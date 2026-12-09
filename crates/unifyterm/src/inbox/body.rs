@@ -210,6 +210,7 @@ fn line(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors)
             .child(text(flat, line, line.range.clone(), how.id(number, 0), how))
             .into_any_element(),
         LineKind::Code { lang } if unifyterm_rich::is_diff(lang) => diff(flat, line, number, how, colors),
+        LineKind::Code { lang } if unifyterm_rich::is_json(lang) => json(flat, line, number, how, colors),
         LineKind::Code { lang } => div()
             .rounded(px(6.))
             .bg(colors.well)
@@ -303,6 +304,48 @@ fn diff_marks(words: &str, lines: &[unifyterm_rich::DiffLine], theme: &Theme) ->
         }
     }
     marks
+}
+
+/// JSON (0.38): keys blue, strings green, numbers yellow, `true` `false` `null` magenta, as `jq`
+/// colors them; its lines not wrapped, the block scrolled sideways. Its words are the JSON as
+/// shown, so what is copied is JSON.
+fn json(flat: &Flat, line: &Line, number: usize, how: &Draw<'_>, colors: Colors) -> gpui::AnyElement {
+    let marks = json_marks(&flat.text[line.range.clone()], how.theme);
+    div()
+        .rounded(px(6.))
+        .bg(colors.well)
+        .px_2()
+        .py_1()
+        .flex()
+        .flex_col()
+        .child(div().text_size(px(11.)).text_color(colors.muted).child("json"))
+        .child(
+            div()
+                .id(how.id(number, 1))
+                .overflow_x_scroll()
+                .whitespace_nowrap()
+                .font_family(how.media.mono.clone())
+                .text_size(px(12.5))
+                .child(text_marked(flat, line, line.range.clone(), how.id(number, 0), how, marks)),
+        )
+        .into_any_element()
+}
+
+/// The colors of a JSON text's parts, as ranges of its words.
+fn json_marks(words: &str, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+    use unifyterm_rich::JsonKind;
+    unifyterm_rich::json_marks(words)
+        .into_iter()
+        .map(|(range, kind)| {
+            let ansi = match kind {
+                JsonKind::Key => 4,
+                JsonKind::Text => 2,
+                JsonKind::Number => 3,
+                JsonKind::Word => 5,
+            };
+            (range, HighlightStyle { color: Some(solid(theme.ansi[ansi])), ..HighlightStyle::default() })
+        })
+        .collect()
 }
 
 /// A table: its rows, each cell an equal share of the width.
