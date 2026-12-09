@@ -400,7 +400,7 @@ The mailboxes' passwords and sign-ins and the plugins' tokens are kept in `secre
 
 | Variable | What it does |
 |---|---|
-| `UNIFYTERM_CONFIG` | The settings file `ut setting` changes, when it is not the default one. UnifyTerm sets it in its tabs when it was started with `--config` |
+| `UNIFYTERM_CONFIG` | The settings file `ut setting` changes, when it is not the default one. UnifyTerm sets it in its tabs, and for the plugins and agents it starts, when it was started with `--config`: a `ut` they run reads the settings the window reads |
 | `UNIFYTERM_PROMPT` | Set by UnifyTerm in its tabs when `prompt.enabled` is on, to `ut`'s path: the shell's hook then runs `ut prompt` at every prompt (see [The prompt](#the-prompt)) |
 | `UNIFYTERM_DATA_DIR` | Keep UnifyTerm's data (history, log, command links, shell hooks) in this directory instead of the system's |
 | `UNIFYTERM_LOG` | `info` or `debug`: the log file (`unifyterm.log` in the data directory) also gets what is not a warning, as what the system was told about the window. For looking into a problem |

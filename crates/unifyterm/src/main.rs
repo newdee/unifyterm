@@ -2439,6 +2439,25 @@ fn complain(text: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{APP_NAME}: {text}");
 }
 
+/// The settings file: the one `--config` names, else the default one; with it, the file as the
+/// tabs' programs name it, whatever directory they are in.
+///
+/// The programs the window starts (plugins, agents) read it too, as its tabs do (`FILE_VARIABLE`
+/// where a tab's program starts): a `ut md` a plugin runs takes the Markdown theme of these
+/// settings. Not named: the default file, whatever this process was given.
+fn settings_file(named: Option<PathBuf>) -> (Option<PathBuf>, Option<SettingsFile>) {
+    let asked = if named.is_some() { Asked::WithConfig } else { Asked::Default };
+    let path = named.or_else(Config::default_path);
+    let file = path
+        .as_deref()
+        .map(|path| SettingsFile { path: std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()), asked });
+    let given = file.as_ref().filter(|file| file.asked == Asked::WithConfig).map(|file| file.path.clone().into());
+    if unifyterm_process::give_children(vec![(unifyterm_config::FILE_VARIABLE.into(), given)]).is_err() {
+        log::warn!("the programs the window starts were given their settings file before");
+    }
+    (path, file)
+}
+
 fn main() {
     use_parent_console();
     let args = match parse_args(std::env::args().skip(1)) {
@@ -2475,12 +2494,7 @@ fn main() {
     logging::init();
     // A settings file with a mistake does not keep the terminal from
     // opening: it opens with the defaults and says what is wrong.
-    let asked = if args.config.is_some() { Asked::WithConfig } else { Asked::Default };
-    let path = args.config.or_else(Config::default_path);
-    // The file as the tabs' programs name it, whatever directory they are in.
-    let file = path
-        .as_deref()
-        .map(|path| SettingsFile { path: std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()), asked });
+    let (path, file) = settings_file(args.config);
     let (config, mut notices) = match path.as_deref().map(Config::load) {
         // The file is not touched: put right, it is used again (your mailboxes are in it).
         Some(Err(error)) => {

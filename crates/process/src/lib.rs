@@ -36,15 +36,39 @@ pub struct Place {
 }
 
 impl Place {
-    /// A command for the program, with the `PATH` it is to run with.
+    /// A command for the program, with the `PATH` it is to run with and what every program
+    /// started is given ([`give_children`]).
     #[must_use]
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         if let Some(path) = &self.path {
             command.env("PATH", path);
         }
+        for (name, value) in FOR_CHILDREN.get().into_iter().flatten() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
         command
     }
+}
+
+/// A variable a program started is given (`Some`), or is not given though this process has it.
+pub type Given = (OsString, Option<OsString>);
+
+/// The variables every program started through [`Place::command`] is given, set once.
+static FOR_CHILDREN: std::sync::OnceLock<Vec<Given>> = std::sync::OnceLock::new();
+
+/// Gives every program started after this through [`Place::command`] (a plugin, an agent, a
+/// command it runs) `variables` over this process's own: the settings file the window reads,
+/// so that a `ut` they run reads it too. Set once, as the window starts; a second call is
+/// refused and given back.
+///
+/// # Errors
+/// The variables, when they were set before.
+pub fn give_children(variables: Vec<Given>) -> Result<(), Vec<Given>> {
+    FOR_CHILDREN.set(variables)
 }
 
 /// Where `program` is: as named when the name is a path, else in the person's `PATH`
