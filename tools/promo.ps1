@@ -648,6 +648,14 @@ try {
             # The points are of this window's size (860 by 680): the processes' view has a line of numbers over it.
             $keys = '{SIZE:860,680}{WAIT:300000}' + $open + '{WAIT:1500}{ENTER}{WAIT:1200}' + (Shots 'procs' 16 200) + '{CLICK:122,153}{WAIT:800}' + (Shots 'procs' 18 250) + '{CLICK:177,122}{WAIT:800}' + (Shots 'procs' 12 250)
             Record-Plugin 'procs' $toml $keys
+            # Under the four busy ones, the table lists this machine's other programs (a proxy, keepane...): their
+            # names are blurred in the table's 16 pictures, the rows from the fifth down (in the window's picture,
+            # before Join-Scene -Fit scales it: the name column from x 254, the fifth row's top at y 303 to the table's foot at 486).
+            foreach ($f in Get-ChildItem $work -Filter 'procs-0*.png' | Sort-Object Name | Select-Object -First 16) {
+                $blurred = Join-Path $work "blur-$($f.Name)"
+                ffmpeg -v error -y -i $f.FullName -filter_complex '[0:v]split[a][b];[b]crop=246:183:254:303,boxblur=10:3[c];[a][c]overlay=254:303' $blurred
+                Move-Item -Force $blurred $f.FullName
+            }
         } finally {
             $spinning | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
             Start-Sleep -Milliseconds 500
@@ -736,7 +744,7 @@ try {
             $log = "`"--log`", `"${drive}:\\ssh-demo\\calls.log`""
             $toml = (Theme 'paper-dark') + (Plugin 'ssh' ("folder = `"${drive}:/ssh-demo/ssh`"`nssh = [$fake, `"--as`", `"ssh`", $log]`n" +
                     "ssh_add = [$fake, `"--as`", `"ssh-add`", $log, `"--agent`", `"${drive}:\\ssh-demo\\agent.txt`"]`n"))
-            $keys = $open + (Shots 'ssh' 10 150) + '{KEY:SHIFT+P}' + (Shots 'ssh' 30 200) + '{KEY:RBRACKET}' + (Shots 'ssh' 8 150) + '{KEY:U}' + (Shots 'ssh' 12 150) +
+            $keys = $open + (Shots 'ssh' 10 150) + '{KEY:SHIFT+P}' + (Shots 'ssh' 30 200) + '{KEY:RBRACKET}' + (Shots 'ssh' 8 150) + '{KEY:U}' + (Shots 'ssh' 26 150) +
                 '{KEY:RBRACKET}' + (Shots 'ssh' 14 150)
             Record-Plugin 'ssh' $toml $keys
         } finally { Stop-Process -Id $banners.Id -Force -ErrorAction SilentlyContinue; Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
@@ -759,12 +767,13 @@ try {
         } finally { Stop-Process -Id $nacos.Id -Force -ErrorAction SilentlyContinue; Remove-Item $world -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
-    # Databases: a made-up shop's SQLite file; the tables as a tree, a table's rows, a statement's result.
+    # Databases: a made-up shop's SQLite file; the tables as a tree, a table's rows (v), a statement written in the form (r) and its result.
     if (Wanted 'db') {
         $script:frame = 0
         pwsh -NoProfile -File "$PSScriptRoot\promo\db-world.ps1" -Out "${drive}:\shop.db" | Out-Null
         $toml = (Theme 'paper-dark') + (Plugin 'db' "[[plugins.db.settings.connections]]`nname = `"shop`"`nengine = `"sqlite`"`naddress = `"${drive}:\\shop.db`"`n")
-        $keys = $open + (Shots 'db' 8 150) + '{KEY:RBRACKET}' + (Shots 'db' 10 150) + ('{KEY:J}{WAIT:150}' * 5) + (Shots 'db' 8 150) + '{KEY:V}' + (Shots 'db' 16 150)
+        $keys = $open + (Shots 'db' 8 150) + '{KEY:RBRACKET}' + (Shots 'db' 10 150) + ('{KEY:J}{WAIT:150}' * 5) + (Shots 'db' 8 150) + '{KEY:V}' + (Shots 'db' 16 150) +
+            '{KEY:R}' + (Shots 'db' 6 150) + '{TAB}{ENTER}' + 'select customer, status, total from order_totals order by total desc limit 8' + (Shots 'db' 8 150) + '{ESC}{KEY:CTRL+ENTER}' + (Shots 'db' 12 150)
         try { Record-Plugin 'db' $toml $keys } finally { Remove-Item "${drive}:\shop.db" -ErrorAction SilentlyContinue }
     }
 
