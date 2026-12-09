@@ -1,6 +1,6 @@
 //! A plugin's `agenda` view (`docs/plan-plugins.md`): the events of a day, or of a week, as the
-//! plugin gives them for the week shown (`events/list`). The day moves with `h`/`l`, the event with
-//! `j`/`k`; `w` shows the week, `t` today. What the keys do is here, apart from the window, and
+//! plugin gives them for the week shown (`events/list`). The day moves as in the small month (`h`/`l`
+//! a day, `j`/`k` a week), the event with `n`/`N`; `w` shows the week, `t` today. What the keys do is here, apart from the window, and
 //! tested; so is which events a day has and in which order.
 
 use chrono::{Datelike as _, Days, Local, NaiveDate, TimeZone as _, Timelike as _};
@@ -76,10 +76,14 @@ pub(crate) fn move_of(key: &Key) -> Option<Move> {
         return None;
     }
     Some(match (key.name.as_str(), key.typed) {
-        (_, Some('j')) | ("down", _) => Move::Event(1),
-        (_, Some('k')) | ("up", _) => Move::Event(-1),
+        // The days move as in the small month (0.39): down and up a week, right and left a day.
+        (_, Some('j')) | ("down", _) => Move::Day(7),
+        (_, Some('k')) | ("up", _) => Move::Day(-7),
         (_, Some('l')) | ("right", _) => Move::Day(1),
         (_, Some('h')) | ("left", _) => Move::Day(-1),
+        // The day's events, as a log's hits (0.39).
+        (_, Some('n')) => Move::Event(1),
+        (_, Some('N')) => Move::Event(-1),
         // A week: capitals, a big step (0.37); [ ] are the views, as in every part.
         (_, Some('L')) => Move::Day(7),
         (_, Some('H')) => Move::Day(-7),
@@ -786,11 +790,23 @@ mod tests {
             let step = move_of(&key(name, typed)).expect("a move");
             agenda.step(step, tue);
         };
-        press(&mut agenda, "j", Some('j'));
-        press(&mut agenda, "j", Some('j'));
+        press(&mut agenda, "n", Some('n'));
+        press(&mut agenda, "n", Some('n'));
         assert_eq!(agenda.chosen().map(|event| event.id.as_str()), Some("b"), "the last stays the last");
+        press(&mut agenda, "n", Some('N'));
+        assert_eq!(agenda.at, 0, "N: the event before");
+        press(&mut agenda, "n", Some('n'));
         press(&mut agenda, "g", Some('g'));
         assert_eq!(agenda.at, 0);
+        // j k: a week down and up, as in the small month; so do the arrows.
+        press(&mut agenda, "j", Some('j'));
+        assert_eq!((agenda.day, agenda.wanted()), (date(2026, 12, 8), Some(date(2026, 12, 7))), "j: a week on");
+        press(&mut agenda, "k", Some('k'));
+        assert_eq!(agenda.day, tue, "k: a week back");
+        press(&mut agenda, "down", None);
+        press(&mut agenda, "up", None);
+        assert_eq!(agenda.day, tue, "down and up as j and k");
+        agenda.read(monday(tue), agenda.events.clone());
         press(&mut agenda, "l", Some('l'));
         assert_eq!((agenda.day, agenda.at, agenda.chosen().is_none()), (date(2026, 12, 2), 0, true), "an empty day");
         assert_eq!(agenda.wanted(), None, "the same week: nothing to read");
@@ -817,6 +833,24 @@ mod tests {
         assert!(move_of(&key("x", Some('x'))).is_none());
         assert!(agenda.choose("b") && agenda.at == 1);
         assert!(!agenda.choose("gone"));
+    }
+
+    #[test]
+    fn a_week_down_crosses_the_year_and_n_on_an_empty_day_does_nothing() {
+        let mon = date(2026, 12, 28);
+        let mut agenda = Agenda::new(mon);
+        agenda.read(monday(mon), Vec::new());
+        let typed = |c: char| Key { name: c.to_string(), typed: Some(c), ctrl: false, shift: false };
+        for c in ['n', 'N', 'n'] {
+            agenda.step(move_of(&typed(c)).expect("a move"), mon);
+        }
+        assert_eq!((agenda.day, agenda.at, agenda.chosen().is_none()), (mon, 0, true), "no event: nowhere to go");
+        agenda.step(move_of(&typed('j')).expect("a move"), mon);
+        assert_eq!((agenda.day, agenda.wanted()), (date(2027, 1, 4), Some(date(2027, 1, 4))), "into the next year");
+        agenda.step(move_of(&typed('k')).expect("a move"), mon);
+        agenda.step(move_of(&typed('k')).expect("a move"), mon);
+        assert_eq!(agenda.day, date(2026, 12, 21));
+        assert!(move_of(&Key { ctrl: true, ..typed('n') }).is_none(), "Ctrl+N is not a move");
     }
 
     #[test]

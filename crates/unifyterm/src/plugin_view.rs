@@ -1795,7 +1795,8 @@ impl PluginView {
             return true;
         }
         if key.typed == Some('/') {
-            self.note = Some(("a calendar is not searched: h and l go through the days".into(), Tone::Fine));
+            self.note =
+                Some(("a calendar is not searched: h l j k go through the days, n N the events".into(), Tone::Fine));
             return true;
         }
         // UnifyTerm's own keys come before a plugin's, as on a table's rows.
@@ -2576,8 +2577,8 @@ const KIND_HELP: [(ViewKind, &str, HelpKeys); 6] = [
         ViewKind::Agenda,
         "[2] Calendar",
         &[
-            ("j k", "event"),
-            ("h l, H L", "day, week"),
+            ("n N", "next, previous event"),
+            ("h l, j k", "day, week (as in the small month); H L a week too"),
             ("w", "the week, or the day"),
             ("t", "today"),
             ("g G", "first, last event"),
@@ -3953,7 +3954,7 @@ impl PluginView {
                 &[("h/l", "view"), ("j", "to the list"), ("[ ]", "view, anywhere"), ("f", "filter")]
             }
             (None, Mode::Normal, Zone::List) if self.is_agenda() => {
-                &[("j/k", "event"), ("h/l H/L", "day, week"), ("w", "week or day"), ("t", "today")]
+                &[("n/N", "event"), ("h/l j/k", "day, week"), ("w", "week or day"), ("t", "today")]
             }
             (None, Mode::Normal, Zone::List) if self.table_rows().is_tree() && self.chart_below().is_some() => &[
                 ("j/k", "row"),

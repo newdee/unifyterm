@@ -144,11 +144,14 @@ const CHART: [Taken; 14] = [
     key(' ', "the series shown or hidden"),
 ];
 
-const EVENTS: [Taken; 11] = [
-    key('j', "next event"),
-    key('k', "event before"),
+const EVENTS: [Taken; 13] = [
+    // 0.39: the days move as in the small month (j k a week, h l a day); the events as a log's hits.
+    key('j', "a week on"),
+    key('k', "a week back"),
     key('l', "next day"),
     key('h', "day before"),
+    key('n', "next event"),
+    key('N', "event before"),
     // 0.37: capitals a big step, as a timeline's and a log's; [ ] are the views, as everywhere.
     key('L', "next week"),
     key('H', "week before"),
@@ -552,7 +555,7 @@ mod tests {
         assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnN&vtwyojkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=nN q?/fF1234[]");
         assert_eq!(shown(ViewKind::Timeline, Scope::Item), "jkgGoOhlHLq?/fF1234[]");
-        assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklhLHtwgG/q?fF1234[]");
+        assert_eq!(shown(ViewKind::Agenda, Scope::Item), "jklhnNLHtwgG/q?fF1234[]");
         assert_eq!(shown(ViewKind::Agenda, Scope::View), "hlgGjkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Inbox, Scope::Item), "jkgGlcq?/fF1234[]");
         assert_eq!(shown(ViewKind::Table, Scope::View), "gGjkq?/fF1234[]");
