@@ -12299,6 +12299,7 @@ Used by:
   unifyterm-config 0.38.0
   unifyterm-history 0.38.0
   unifyterm-mail 0.38.0
+  unifyterm-pdf 0.38.0
   unifyterm-plugin 0.38.0
   unifyterm-process 0.38.0
   unifyterm-programs 0.38.0

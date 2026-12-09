@@ -1,0 +1,16 @@
+[package]
+name = "unifyterm-pdf"
+description = "A PDF's pages as pictures, drawn by hayro: for ut view and the window's details."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# A PDF's pages drawn as pictures, in pure Rust (with the 14 standard fonts and CMaps built in).
+hayro = "0.10.0"
+image = { version = "0.25", default-features = false }

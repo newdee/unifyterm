@@ -8956,6 +8956,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "unifyterm-pdf"
+version = "0.38.0"
+dependencies = [
+ "hayro",
+ "image",
+]
+
+[[package]]
 name = "unifyterm-plugin"
 version = "0.38.0"
 dependencies = [
@@ -9133,7 +9141,6 @@ dependencies = [
  "grep-matcher",
  "grep-regex",
  "grep-searcher",
- "hayro",
  "image",
  "jaq-all",
  "log",
@@ -9150,6 +9157,7 @@ dependencies = [
  "unifyterm-config",
  "unifyterm-history",
  "unifyterm-mail",
+ "unifyterm-pdf",
  "unifyterm-plugin",
  "unifyterm-programs",
  "unifyterm-secrets",
