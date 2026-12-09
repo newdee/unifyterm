@@ -128,6 +128,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 terminal_size = "0.4"
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-width = "0.2"
+# ut md: whether the terminal is light or dark (OSC 11), for a Markdown theme's colors.
+terminal-colorsaurus = "1"
 # The time of day in the prompt: already in the build through uu_date and uu_ls.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 anyhow = "1"

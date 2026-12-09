@@ -423,7 +423,7 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut history search TEXT` | Commands that begin with or contain TEXT |
 | `ut history forget TEXT` | Remove a command from the history |
 | `ut view FILE [--mode M] [--width N] [--pages P]` | A picture, a PDF's pages (`--pages 1-3`, `all`; default the first), or a video with ffmpeg (no sound; `q` stops it) |
-| `ut md [FILE]` | Markdown, or a PDF's text, as styled text |
+| `ut md [FILE]` | Markdown, or a PDF's text, as styled text, in the Markdown theme's colors (`markdown.theme`, or `--theme`) |
 | `ut mcp` | An MCP server on standard input and output (below) |
 | `ut skill [--install DIR]` | The agents' skill file, printed or written to `DIR/unifyterm/SKILL.md` |
 | `ut --opencli` | The list of `ut`'s own commands, options and arguments (OpenCLI), as UnifyTerm offers them |

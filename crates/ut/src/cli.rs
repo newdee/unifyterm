@@ -113,7 +113,11 @@ const VIEW: Command = Command {
 const MD: Command = Command {
     name: "md",
     about: "markdown, or a PDF's text, as styled text",
-    options: &[WIDTH, choice("--color", "WHEN", &["always", "never", "auto"], "colors and styles")],
+    options: &[
+        WIDTH,
+        choice("--color", "WHEN", &["always", "never", "auto"], "colors and styles"),
+        choice("--theme", "NAME", &unifyterm_config::markdown::NAMES, "the Markdown theme's colors, this time"),
+    ],
     arguments: &[maybe("FILE")],
     ..LEAF
 };

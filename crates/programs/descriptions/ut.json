@@ -251,6 +251,32 @@
                 ]
               }
             ]
+          },
+          {
+            "name": "--theme",
+            "description": "the Markdown theme's colors, this time",
+            "arguments": [
+              {
+                "name": "NAME",
+                "arity": {
+                  "minimum": 1,
+                  "maximum": 1
+                },
+                "acceptedValues": [
+                  "follow",
+                  "book",
+                  "book-dark",
+                  "paper",
+                  "paper-dark",
+                  "github",
+                  "newsprint",
+                  "night",
+                  "sepia",
+                  "solarized-light",
+                  "solarized-dark"
+                ]
+              }
+            ]
           }
         ],
         "arguments": [

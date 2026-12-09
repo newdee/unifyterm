@@ -4,6 +4,10 @@
 //! width (CJK takes two columns), links as terminal hyperlinks. Paragraphs
 //! are wrapped to the width. Output that is no terminal gets no colors
 //! (unless `--color=always`), but the same layout.
+//!
+//! With a Markdown theme (`markdown.theme`, or `--theme`) the headings, links,
+//! code and quotes take its colors on the terminal's own background: those of
+//! its member for a light or a dark terminal, as the terminal says (OSC 11).
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -11,23 +15,66 @@ use std::io::{self, IsTerminal as _, Write as _};
 
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_width::UnicodeWidthStr as _;
+use unifyterm_config::markdown::{Ground, MarkdownTheme, NAMES, Palette};
 
-pub(crate) const USAGE: &str = "usage: ut md [--width COLUMNS] [--color=always|never|auto] [FILE]
+pub(crate) const USAGE: &str = "usage: ut md [--width COLUMNS] [--color=always|never|auto] [--theme NAME] [FILE]
 
   Shows markdown (FILE, or standard input) as styled text; a PDF's text as
   markdown (its pages as pictures: 'ut view FILE.pdf').
   --width   wrap at this many columns (default: the terminal's width, at most 100)
-  --color   styles: always, never, or auto (only when the output is a terminal)";
+  --color   styles: always, never, or auto (only when the output is a terminal)
+  --theme   the colors, this time: follow (the terminal's), book, book-dark, paper,
+            paper-dark, github, newsprint, night, sepia, solarized-light,
+            solarized-dark (default: the setting markdown.theme)";
 
 const USAGE_ERROR: i32 = 2;
 const TROUBLE: i32 = 1;
 const DEFAULT_WIDTH: usize = 100;
+/// The columns of a code block's board around its text: two on each side.
+const CODE_MARGINS: usize = 4;
 
-/// Whether styles are written.
+/// Whether styles are written, and in whose colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Color {
+    /// In the terminal's colors (the theme follow).
     Styled,
+    /// In a Markdown theme's colors, on the terminal's background.
+    Inked(Inks),
     Plain,
+}
+
+/// The colors a Markdown theme gives the words, each `[red, green, blue]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Inks {
+    /// Links, the first two headings, a quote's bar, a list's marks.
+    accent: [u8; 3],
+    /// A quote's words.
+    muted: [u8; 3],
+    /// A table's lines, the rule, a link's address.
+    faint: [u8; 3],
+    /// Behind code.
+    code: [u8; 3],
+}
+
+impl Inks {
+    pub(crate) fn of(palette: &Palette) -> Self {
+        Self { accent: palette.link, muted: palette.muted, faint: palette.faint, code: palette.code_background }
+    }
+}
+
+/// The SGR code of `color` for the words.
+fn ink([red, green, blue]: [u8; 3]) -> String {
+    format!("38;2;{red};{green};{blue}")
+}
+
+/// The SGR code of `color` behind the words.
+fn behind([red, green, blue]: [u8; 3]) -> String {
+    format!("48;2;{red};{green};{blue}")
+}
+
+/// `text` with the SGR `codes` on, and the styles reset after it.
+fn sgr(codes: &str, text: &str) -> String {
+    format!("\x1b[{codes}m{text}\x1b[0m")
 }
 
 /// A piece of inline text and the styles it has.
@@ -39,30 +86,56 @@ struct Style {
     strike: bool,
     code: bool,
     underline: bool,
+    /// In the accent: the first two headings, with a theme.
+    accent: bool,
+    /// In a quote: softer, with a theme.
+    quote: bool,
     link: Option<String>,
 }
 
 impl Style {
-    /// The SGR codes that turn this style on.
-    fn codes(&self) -> String {
+    /// The SGR codes that turn this style on, with a theme's `inks` or in the terminal's colors.
+    fn codes(&self, inks: Option<Inks>) -> String {
         let mut codes = Vec::new();
         if self.bold {
-            codes.push("1");
+            codes.push("1".to_owned());
         }
         if self.italic {
-            codes.push("3");
+            codes.push("3".to_owned());
         }
         if self.underline || self.link.is_some() {
-            codes.push("4");
+            codes.push("4".to_owned());
         }
         if self.strike {
-            codes.push("9");
+            codes.push("9".to_owned());
         }
-        if self.code {
-            codes.push("36");
+        match inks {
+            None if self.code => codes.push("36".to_owned()),
+            None => {}
+            Some(inks) => {
+                if self.link.is_some() || self.accent {
+                    codes.push(ink(inks.accent));
+                } else if self.quote {
+                    codes.push(ink(inks.muted));
+                }
+                if self.code {
+                    codes.push(behind(inks.code));
+                }
+            }
         }
         if codes.is_empty() { String::new() } else { format!("\x1b[{}m", codes.join(";")) }
     }
+}
+
+/// What on the page is not words, drawn in a color of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// A table's lines, the rule, a link's address.
+    Line,
+    /// A quote's bar.
+    Bar,
+    /// A list's mark: a bullet, a number.
+    Mark,
 }
 
 /// A word to lay out: its text, style, and whether a space comes before it.
@@ -115,9 +188,32 @@ struct Writer {
     space: bool,
 }
 
-/// How many columns `text` takes on screen.
+/// How many columns `text` takes on screen. Its escape sequences (styles, links) take none: a
+/// prefix and a word may be written with them.
 fn width(text: &str) -> usize {
-    text.width()
+    let mut columns = 0;
+    let mut rest = text;
+    while let Some(at) = rest.find('\x1b') {
+        columns += rest[..at].width();
+        rest = after_escape(&rest[at..]);
+    }
+    columns + rest.width()
+}
+
+/// What follows the escape sequence `text` begins with: a CSI's ends at its final byte, an
+/// OSC's at ST or BEL; a lone ESC is one byte.
+fn after_escape(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let end = match bytes.get(1) {
+        Some(b'[') => bytes.iter().skip(2).position(|byte| (0x40..=0x7e).contains(byte)).map(|at| at + 3),
+        Some(b']') => (2..bytes.len()).find_map(|at| match bytes[at] {
+            0x07 => Some(at + 1),
+            0x1b if bytes.get(at + 1) == Some(&b'\\') => Some(at + 2),
+            _ => None,
+        }),
+        _ => Some(1),
+    };
+    text.get(end.unwrap_or(bytes.len())..).unwrap_or_default()
 }
 
 impl Writer {
@@ -184,10 +280,11 @@ impl Writer {
             return;
         }
         let words = std::mem::take(&mut self.words);
-        let heading_style = self.heading.map(|level| {
-            let mut style = Style { bold: true, ..Style::default() };
-            style.underline = level == HeadingLevel::H1;
-            style
+        let heading_style = self.heading.map(|level| Style {
+            bold: true,
+            underline: level == HeadingLevel::H1,
+            accent: matches!(level, HeadingLevel::H1 | HeadingLevel::H2),
+            ..Style::default()
         });
         let mut line = String::new();
         let mut used = 0;
@@ -196,7 +293,9 @@ impl Writer {
         let room = |prefix: &str| total.saturating_sub(width(prefix)).max(10);
         for word in words {
             let style = match &heading_style {
-                Some(heading) => Style { bold: true, underline: heading.underline, ..word.style.clone() },
+                Some(heading) => {
+                    Style { bold: true, underline: heading.underline, accent: heading.accent, ..word.style.clone() }
+                }
                 None => word.style.clone(),
             };
             let gap = usize::from(word.space_before && used > 0);
@@ -219,10 +318,11 @@ impl Writer {
 
     /// `text` in `style`, with the styles reset after it; a link as a terminal hyperlink.
     fn styled(&self, text: &str, style: &Style) -> String {
-        if self.color == Color::Plain {
-            return text.to_owned();
-        }
-        let codes = style.codes();
+        let codes = match self.color {
+            Color::Plain => return text.to_owned(),
+            Color::Styled => style.codes(None),
+            Color::Inked(inks) => style.codes(Some(inks)),
+        };
         let body = if codes.is_empty() { text.to_owned() } else { format!("{codes}{text}\x1b[0m") };
         match &style.link {
             Some(url) => format!("\x1b]8;;{url}\x1b\\{body}\x1b]8;;\x1b\\"),
@@ -230,8 +330,19 @@ impl Writer {
         }
     }
 
+    /// `text` drawn as the part `part` of the page: dim in the terminal's colors (a mark as it is),
+    /// in the accent or faint with a theme.
+    fn part(&self, text: &str, part: Part) -> String {
+        match (self.color, part) {
+            (Color::Plain, _) | (Color::Styled, Part::Mark) => text.to_owned(),
+            (Color::Styled, Part::Line | Part::Bar) => sgr("2", text),
+            (Color::Inked(inks), Part::Line) => sgr(&ink(inks.faint), text),
+            (Color::Inked(inks), Part::Bar | Part::Mark) => sgr(&ink(inks.accent), text),
+        }
+    }
+
     fn dim(&self, text: &str) -> String {
-        if self.color == Color::Plain { text.to_owned() } else { format!("\x1b[2m{text}\x1b[0m") }
+        self.part(text, Part::Line)
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -256,8 +367,9 @@ impl Writer {
             }
             Tag::BlockQuote(_) => {
                 self.gap();
-                let bar = format!("{} ", self.dim("│"));
+                let bar = format!("{} ", self.part("│", Part::Bar));
                 self.indents.push(Indent { first: bar.clone(), rest: bar });
+                self.push_style(|style| style.quote = true);
             }
             Tag::CodeBlock(_) => {
                 self.gap();
@@ -281,7 +393,7 @@ impl Writer {
                     _ => if depth % 2 == 1 { "•" } else { "◦" }.to_owned(),
                 };
                 let pad = " ".repeat(width(&marker) + 1);
-                self.indents.push(Indent { first: format!("{marker} "), rest: pad });
+                self.indents.push(Indent { first: format!("{} ", self.part(&marker, Part::Mark)), rest: pad });
             }
             Tag::Emphasis => self.push_style(|style| style.italic = true),
             Tag::Strong => self.push_style(|style| style.bold = true),
@@ -320,15 +432,32 @@ impl Writer {
                 self.flush();
                 self.heading = None;
             }
-            TagEnd::BlockQuote(_) | TagEnd::Item => {
+            TagEnd::BlockQuote(_) => {
+                self.flush();
+                self.indents.pop();
+                self.styles.pop();
+            }
+            TagEnd::Item => {
                 self.flush();
                 self.indents.pop();
             }
             TagEnd::CodeBlock => {
                 let block = self.code_block.take().unwrap_or_default();
-                for line in block.trim_end_matches('\n').lines() {
+                let lines: Vec<&str> = block.trim_end_matches('\n').lines().collect();
+                // With a theme, a block on the theme's code color: its lines as wide as the widest,
+                // but not past the width (a longer line is left as it is, not the others padded to it).
+                let widest = lines.iter().map(|line| width(line)).max().unwrap_or(0);
+                for line in lines {
                     let prefix = self.prefix(Line::Later);
-                    let _ = writeln!(self.out, "{prefix}  {}", self.dim(line));
+                    let board = widest.min(self.width.saturating_sub(width(&prefix) + CODE_MARGINS));
+                    let shown = match self.color {
+                        Color::Inked(inks) => {
+                            let padded = format!("  {line}{}  ", " ".repeat(board.saturating_sub(width(line))));
+                            sgr(&behind(inks.code), &padded)
+                        }
+                        Color::Styled | Color::Plain => format!("  {}", self.dim(line)),
+                    };
+                    let _ = writeln!(self.out, "{prefix}{shown}");
                 }
             }
             TagEnd::List(_) => {
@@ -480,7 +609,7 @@ pub(crate) fn render(markdown: &str, columns: usize, color: Color) -> String {
 
 pub(crate) fn main(args: &[OsString]) -> i32 {
     let mut words = args.iter().map(|arg| arg.to_string_lossy().into_owned());
-    let (mut columns, mut color, mut file) = (None, None, None);
+    let (mut columns, mut color, mut file, mut theme) = (None, None, None, None);
     while let Some(word) = words.next() {
         match word.as_str() {
             "--help" | "-h" => {
@@ -496,6 +625,10 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
             "--color=always" => color = Some(Color::Styled),
             "--color=never" => color = Some(Color::Plain),
             "--color=auto" => color = None,
+            "--theme" => match words.next().as_deref().and_then(MarkdownTheme::parse) {
+                Some(named) => theme = Some(named),
+                None => return usage(&format!("--theme is one of: {}", NAMES.join(", "))),
+            },
             other if other.starts_with("--") => return usage(&format!("unknown option '{other}'")),
             _ if file.is_none() => file = Some(word),
             _ => return usage(&format!("unexpected argument '{word}'")),
@@ -524,7 +657,8 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
         }
     };
     let terminal = io::stdout().is_terminal();
-    let color = color.unwrap_or(if terminal { Color::Styled } else { Color::Plain });
+    let styles = color.unwrap_or(if terminal { Color::Styled } else { Color::Plain });
+    let color = color_of(styles, || theme.unwrap_or_else(theme_set), ground);
     let columns = columns.unwrap_or_else(|| {
         let width = if terminal {
             terminal_size::terminal_size().map(|(terminal_size::Width(w), _)| usize::from(w))
@@ -539,6 +673,42 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
             TROUBLE
         }
         _ => 0,
+    }
+}
+
+/// The Markdown theme the settings ask for (`markdown.theme`); follow when they cannot be read,
+/// and that is said: the words are shown all the same.
+fn theme_set() -> MarkdownTheme {
+    let read = crate::setting::file_path(None).and_then(|file| unifyterm_config::Config::load(&file));
+    match read {
+        Ok(config) => config.markdown.theme,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "ut md: the settings: {error:#}; shown in the terminal's colors");
+            MarkdownTheme::Follow
+        }
+    }
+}
+
+/// How the words are written, `styles` being whether they are styled (`--color`, or whether the
+/// output is a terminal): styled, in the colors of the Markdown `theme`'s member for the
+/// terminal's `ground`, each found only when needed (the settings read, the terminal asked);
+/// the terminal's own colors for follow, and for a theme with no member for that ground.
+fn color_of(styles: Color, theme: impl FnOnce() -> MarkdownTheme, ground: impl FnOnce() -> Ground) -> Color {
+    match styles {
+        Color::Styled => match theme() {
+            MarkdownTheme::Follow => Color::Styled,
+            theme => theme.on(ground()).map_or(Color::Styled, |palette| Color::Inked(Inks::of(&palette))),
+        },
+        other => other,
+    }
+}
+
+/// Whether the terminal is light or dark, as it answers OSC 11 (UnifyTerm does, and most
+/// terminals); dark when it does not answer, as most terminals are.
+fn ground() -> Ground {
+    match terminal_colorsaurus::theme_mode(terminal_colorsaurus::QueryOptions::default()) {
+        Ok(terminal_colorsaurus::ThemeMode::Light) => Ground::Light,
+        Ok(terminal_colorsaurus::ThemeMode::Dark) | Err(_) => Ground::Dark,
     }
 }
 
@@ -596,5 +766,76 @@ mod tests {
         assert_eq!(heading, "\x1b[1;4mBig\x1b[0m\n");
         assert_eq!(render("", 80, Color::Plain), "");
         assert_eq!(render("---", 20, Color::Plain), "────────────────────\n");
+    }
+
+    /// `text` without its escape sequences: what is seen.
+    fn seen(text: &str) -> String {
+        let mut shown = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('\x1b') {
+            shown.push_str(&rest[..at]);
+            rest = after_escape(&rest[at..]);
+        }
+        shown.push_str(rest);
+        shown
+    }
+
+    #[test]
+    fn escape_sequences_take_no_columns() {
+        assert_eq!(width("\x1b[2mab\x1b[0m"), 2, "a style");
+        assert_eq!(width("\x1b[38;2;221;98;94m中文\x1b[0m"), 4, "a color of its own, around wide letters");
+        assert_eq!(width("\x1b]8;;https://x.org\x1b\\link\x1b]8;;\x1b\\"), 4, "a link ended by ST");
+        assert_eq!(width("\x1b]8;;https://x.org\x07link"), 4, "ended by BEL");
+        assert_eq!((width("a\x1b"), width("a\x1b[12"), width("\x1b]8;;open")), (1, 1, 0), "cut short: to the end");
+        assert_eq!(width("plain 中文"), 10, "no escape: as before");
+        // A link's address is a word written dim: it wraps as it is seen, as in plain output.
+        let long = "Read [the notes](https://example.org/a/long/address) before the next release of it.";
+        let (plain, styled) = (render(long, 40, Color::Plain), render(long, 40, Color::Styled));
+        assert_eq!(seen(&styled), plain, "styles change no line");
+    }
+
+    #[test]
+    fn a_theme_colors_the_words_and_keeps_the_layout() {
+        let inks = Inks::of(&MarkdownTheme::BookDark.palette().expect("a palette"));
+        let markdown = "# Title\n\n## Part\n\n### Small\n\nSome `code` and a [link](https://x.org).\n\n- one\n- two\n\n> quoted words\n\n```\nfn main() {}\nlet x = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n";
+        let inked = render(markdown, 40, Color::Inked(inks));
+        assert_eq!(seen(&inked).lines().map(str::trim_end).collect::<Vec<_>>(), {
+            let plain = render(markdown, 40, Color::Plain).replace("# Title", "Title");
+            let plain = plain.replace("## Part", "Part").replace("### Small", "Small");
+            plain.lines().map(str::trim_end).map(str::to_owned).collect::<Vec<_>>()
+        });
+        let accent = "38;2;221;98;94";
+        assert!(inked.contains(&format!("\x1b[1;4;{accent}mTitle\x1b[0m")), "the first heading in the accent");
+        assert!(inked.contains(&format!("\x1b[1;{accent}mPart\x1b[0m")), "the second too");
+        assert!(inked.contains("\x1b[1mSmall\x1b[0m"), "the third only bold");
+        assert!(inked.contains("\x1b[48;2;42;39;34mcode\x1b[0m"), "code on the theme's code color: {inked:?}");
+        assert!(inked.contains(&format!("\x1b[4;{accent}mlink\x1b[0m")), "a link in the accent");
+        assert!(inked.contains("\x1b[38;2;140;133;121m(https://x.org)\x1b[0m"), "its address faint");
+        assert!(inked.contains(&format!("\x1b[{accent}m•\x1b[0m one")), "a list's marks in the accent");
+        assert!(
+            inked.contains(&format!("\x1b[{accent}m│\x1b[0m \x1b[38;2;179;171;158mquoted")),
+            "a quote: bar, softer words"
+        );
+        assert!(inked.contains("\x1b[48;2;42;39;34m  fn main() {}  \x1b[0m"), "a block, its lines as wide");
+        assert!(inked.contains("\x1b[48;2;42;39;34m  let x = 1;    \x1b[0m"));
+        // A line wider than the width: the others are padded to the width, not to it.
+        let long = render(&format!("```\n{}\nb\n```\n", "x".repeat(60)), 30, Color::Inked(inks));
+        assert!(long.contains(&format!("\x1b[48;2;42;39;34m  b{}  \x1b[0m", " ".repeat(25))), "{long:?}");
+        assert!(long.contains(&format!("\x1b[48;2;42;39;34m  {}  \x1b[0m", "x".repeat(60))), "left as it is");
+        assert!(inked.contains("\x1b[38;2;140;133;121m┌───┬───┐\x1b[0m"), "a table's lines faint");
+        // The colors chosen: the theme read and the terminal asked only when they matter.
+        let book_dark = Color::Inked(inks);
+        let never = || -> MarkdownTheme { panic!("not read") };
+        let unasked = || -> Ground { panic!("not asked") };
+        assert_eq!(color_of(Color::Plain, never, unasked), Color::Plain, "plain: nothing read, nothing asked");
+        assert_eq!(color_of(Color::Styled, || MarkdownTheme::Follow, unasked), Color::Styled, "follow: not asked");
+        assert_eq!(color_of(Color::Styled, || MarkdownTheme::Book, || Ground::Dark), book_dark, "book on dark");
+        assert_eq!(color_of(Color::Styled, || MarkdownTheme::BookDark, || Ground::Dark), book_dark);
+        let book = Inks::of(&MarkdownTheme::Book.palette().expect("a palette"));
+        assert_eq!(color_of(Color::Styled, || MarkdownTheme::BookDark, || Ground::Light), Color::Inked(book));
+        assert_eq!(color_of(Color::Styled, || MarkdownTheme::Sepia, || Ground::Dark), Color::Styled, "no dark sepia");
+        // Follow is what ut md always wrote.
+        let follow = render("Some `code`.\n\n> q\n\n- a\n", 40, Color::Styled);
+        assert_eq!(follow, "Some \x1b[36mcode\x1b[0m.\n\n\x1b[2m│\x1b[0m q\n\n• a\n");
     }
 }
