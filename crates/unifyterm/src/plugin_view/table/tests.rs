@@ -625,9 +625,52 @@ fn the_list_draws_only_the_lines_asked_for_and_after_the_rows_one_that_says_more
 
 #[test]
 fn the_details_take_at_most_their_width_and_at_most_half_the_room() {
-    assert!((details_width(1200.) - DETAILS_WIDTH).abs() < f32::EPSILON, "a wide window: as before");
-    assert!((details_width(600.) - DETAILS_WIDTH).abs() < f32::EPSILON, "half is exactly the width");
-    assert!((details_width(360.) - 180.).abs() < f32::EPSILON, "a narrow window: half for the table");
-    assert!(details_width(0.).abs() < f32::EPSILON);
-    assert!(details_width(-50.).abs() < f32::EPSILON, "no room: none, not less");
+    // No share given or chosen: as before 0.40.
+    assert!((details_width(1200., None) - DETAILS_WIDTH).abs() < f32::EPSILON, "a wide window: as before");
+    assert!((details_width(600., None) - DETAILS_WIDTH).abs() < f32::EPSILON, "half is exactly the width");
+    assert!((details_width(360., None) - 180.).abs() < f32::EPSILON, "a narrow window: half for the table");
+    assert!(details_width(0., None).abs() < f32::EPSILON);
+    assert!(details_width(-50., None).abs() < f32::EPSILON, "no room: none, not less");
+}
+
+#[test]
+fn a_share_of_the_room_is_kept_within_bounds() {
+    let close = |got: f32, want: f32| (got - want).abs() < 0.01;
+    assert!(close(details_width(1200., Some(0.5)), 600.), "half: wider than 300 px");
+    assert!(close(details_width(1000., Some(0.95)), 800.), "the table keeps a fifth");
+    assert!(close(details_width(1000., Some(0.01)), 200.), "the details keep a fifth");
+    assert!(close(details_width(1000., Some(f64::NAN)), 200.), "not a number: the least");
+    assert!(details_width(-5., Some(0.5)).abs() < f32::EPSILON, "no room: none");
+}
+
+#[test]
+fn the_line_moves_by_round_steps_within_bounds() {
+    let close = |got: f64, want: f64| (got - want).abs() < 1e-9;
+    // 300 of 1000: `<` (details wider) to 0.35, `>` to 0.25.
+    assert!(close(share_moved(300., 1000., 1), 0.35), "{}", share_moved(300., 1000., 1));
+    assert!(close(share_moved(300., 1000., -1), 0.25), "{}", share_moved(300., 1000., -1));
+    // Between steps (0.47, as dragged): the next round share that way.
+    assert!(close(share_moved(470., 1000., 1), 0.5), "up to the next step");
+    assert!(close(share_moved(470., 1000., -1), 0.45), "down to the next step");
+    assert!(close(share_moved(800., 1000., 1), 0.8), "no wider than the most");
+    assert!(close(share_moved(200., 1000., -1), 0.2), "no narrower than the least");
+    // 0.1 + 0.2 is not 0.3 in floats: a step from a share made of steps still lands on the next.
+    assert!(close(share_moved(550., 1000., 1), 0.6), "{}", share_moved(550., 1000., 1));
+    assert!(close(share_moved(0., 0., 1), 0.55), "no room: from half");
+}
+
+#[test]
+fn the_line_dragged_leaves_the_details_the_room_right_of_the_pointer() {
+    let close = |got: Option<f64>, want: f64| got.is_some_and(|got| (got - want).abs() < 1e-6);
+    assert!(close(share_at(700., 100., 1000.), 0.4), "{:?}", share_at(700., 100., 1000.));
+    assert!(close(share_at(100., 100., 1000.), 0.8), "far left: the most");
+    assert!(close(share_at(2000., 100., 1000.), 0.2), "past the right: the least");
+    assert_eq!(share_at(500., 0., 0.), None, "no room");
+}
+
+#[test]
+fn the_line_keys_are_the_table_s() {
+    let key = |typed: char| Key { name: typed.to_string(), typed: Some(typed), ctrl: false, shift: true };
+    assert_eq!(asked_of(&key('<'), 0), Some(Asked::Line(1)), "< widens the details");
+    assert_eq!(asked_of(&key('>'), 0), Some(Asked::Line(-1)), "> narrows them");
 }

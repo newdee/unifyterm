@@ -78,7 +78,7 @@ const SOURCES: [Taken; 9] = [
 /// A table with a chart under it (0.23): the part with the keys fills the view, or no longer.
 const ZOOM: [Taken; 1] = [key('z', "the part fills the view, or no longer")];
 
-const TABLE_ROWS: [Taken; 7] = [
+const TABLE_ROWS: [Taken; 9] = [
     key('j', "move down"),
     key('k', "move up"),
     key('g', "first row"),
@@ -86,6 +86,9 @@ const TABLE_ROWS: [Taken; 7] = [
     key('s', "sort"),
     key('S', "sort the other way"),
     key(' ', "mark the row"),
+    // 0.40: the line between the table and its details moves left or right (ut-plugins 2026-12-10).
+    key('<', "details wider"),
+    key('>', "details narrower"),
 ];
 
 /// A table drawn as a tree (0.25): folding, and the tree or the rows flat.
@@ -551,7 +554,7 @@ mod tests {
     #[test]
     fn the_list_as_released() {
         let shown = |kind, on| -> String { taken(kind, on).iter().map(|taken| taken.key).collect() };
-        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS q?/fF1234[]");
+        assert_eq!(shown(ViewKind::Table, Scope::Item), "jkgGsS <>q?/fF1234[]");
         assert_eq!(shown(ViewKind::Log, Scope::Item), " GgnN&vtwyojkq?/fF1234[]");
         assert_eq!(shown(ViewKind::Chart, Scope::Item), "hlHLgGty-+=nN q?/fF1234[]");
         assert_eq!(shown(ViewKind::Timeline, Scope::Item), "jkgGoOhlHLq?/fF1234[]");
@@ -608,7 +611,7 @@ mod tests {
         }))
         .expect("a view");
         let shown = |part| -> String { taken_at_of(&with_chart, part).iter().map(|taken| taken.key).collect() };
-        assert_eq!(shown(Part::Rows), "jkgGsS zq?/fF1234[]");
+        assert_eq!(shown(Part::Rows), "jkgGsS <>zq?/fF1234[]");
         assert_eq!(shown(Part::Chart), "hlHLgGty-+=nN zq?/fF1234[]");
         assert_eq!(parts_of(&with_chart, Scope::View), [Part::Views, Part::Rows, Part::Chart]);
         assert_eq!(parts_of(&with_chart, Scope::Item), [Part::Rows], "an item's actions on the rows only");

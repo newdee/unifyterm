@@ -131,6 +131,12 @@ pub struct View {
     /// A table: the row chosen is shown beside it (`row/get`).
     #[serde(default)]
     pub details: bool,
+    /// A table with details (0.40): the share of the room beside the table they take,
+    /// [`DETAILS_SHARE_LEAST`] to [`DETAILS_SHARE_MOST`] (0.5: half), for details that are the
+    /// thing itself (a picture, a page); none: 300 px at most, at most half, as before. The person
+    /// moves the line between them (`<` `>`, or by dragging it), and that is kept for the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details_share: Option<f64>,
     /// A table: read again each so many seconds while it shows ([`REFRESH_LEAST`] to
     /// [`REFRESH_MOST`]); none: when the plugin says it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,6 +485,11 @@ pub fn range_of(text: &str) -> Option<std::time::Duration> {
     };
     Some(std::time::Duration::from_secs(number.checked_mul(seconds)?))
 }
+
+/// The least and the most of the room beside a table its details take, when a share is given or
+/// chosen ([`View::details_share`]): each keeps a fifth at least.
+pub const DETAILS_SHARE_LEAST: f64 = 0.2;
+pub const DETAILS_SHARE_MOST: f64 = 0.8;
 
 /// The shortest and the longest wait between two reads of a table that is read again by itself.
 pub const REFRESH_LEAST: u32 = 2;
@@ -866,8 +877,8 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
     }
 }
 
-/// What of a view can be mended is: ranges that cannot be read go, a refresh out of bounds is
-/// brought into them, a view of one item has no keys and no place at the side, keys that are not
+/// What of a view can be mended is: ranges that cannot be read go, a refresh or a details share
+/// out of bounds is brought into them, a view of one item has no keys and no place at the side, keys that are not
 /// view keys go; each said in `said`.
 fn mend_view(view: &mut View, said: &mut Vec<String>) {
     if let Some(chart) = &mut view.chart {
@@ -887,6 +898,17 @@ fn mend_view(view: &mut View, said: &mut Vec<String>) {
                 view.id
             ));
             view.refresh = Some(kept);
+        }
+    }
+    // JSON has no number that is not finite: a share is always one that can be brought in.
+    if let Some(asked) = view.details_share {
+        let kept = asked.clamp(DETAILS_SHARE_LEAST, DETAILS_SHARE_MOST);
+        if kept.total_cmp(&asked).is_ne() {
+            said.push(format!(
+                "view {:?}: detailsShare {asked} is not {DETAILS_SHARE_LEAST} to {DETAILS_SHARE_MOST}; {kept} is used",
+                view.id
+            ));
+            view.details_share = Some(kept);
         }
     }
     if view.opened == Opened::Unknown {
@@ -1276,6 +1298,34 @@ mod tests {
         }
         let written = serde_json::to_value(&manifest.actions[0]).expect("written");
         assert_eq!(written["input"], "compose", "written back as it came");
+    }
+
+    #[test]
+    fn a_details_share_is_kept_within_bounds_and_none_is_as_before() {
+        let mut json = feishu();
+        let table = |id: &str, share: Option<f64>| {
+            let mut view = serde_json::json!({"id": id, "kind": "table", "title": id, "details": true,
+                "columns": [{"id": "a", "title": "A"}]});
+            if let Some(share) = share {
+                view["detailsShare"] = serde_json::json!(share);
+            }
+            view
+        };
+        json["views"] = serde_json::json!([
+            table("half", Some(0.5)),
+            table("wide", Some(0.95)),
+            table("thin", Some(0.05)),
+            table("plain", None),
+        ]);
+        let (manifest, said) = checked(json).expect("used");
+        let shares: Vec<Option<f64>> = manifest.views.iter().map(|view| view.details_share).collect();
+        assert_eq!(shares, [Some(0.5), Some(0.8), Some(0.2), None], "{said:?}");
+        for (id, says) in [("wide", "detailsShare 0.95"), ("thin", "detailsShare 0.05")] {
+            assert!(said.iter().any(|line| line.contains(&format!("{id:?}")) && line.contains(says)), "{id}: {said:?}");
+        }
+        assert!(!said.iter().any(|line| line.contains("\"half\"") || line.contains("\"plain\"")), "{said:?}");
+        let written = serde_json::to_value(&manifest.views[3]).expect("written");
+        assert!(written.get("detailsShare").is_none(), "none is not written: {written}");
     }
 
     #[test]

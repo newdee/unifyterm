@@ -70,6 +70,13 @@ const ACTION_ANSWER_MOST: Duration = Duration::from_secs(unifyterm_plugin::runti
 const VOLUME_HEIGHT: f32 = 48.;
 /// The tallest a file the details of a row show is drawn (0.38), in pixels.
 const DETAILS_TALLEST: f32 = 600.;
+/// How tall a picture in the details may be for each point of their width (0.40): a page of a
+/// book is about 1.3 times as tall as wide.
+const DETAILS_TALL_SHARE: f32 = 1.5;
+/// The steps of width the details' file is drawn at, in pixels (0.40); and the least, which is
+/// what it was always drawn at before (300 points, two pixels each).
+const DETAILS_PIXELS_STEP: f32 = 200.;
+const DETAILS_PIXELS_LEAST: u32 = 600;
 /// The size of a row's details in a format (Markdown, HTML, JSON, a diff), in pixels.
 const DETAILS_WORDS: f32 = 12.5;
 const CHART_SHARE: f32 = 1. / 3.;
@@ -289,6 +296,11 @@ pub(crate) struct PluginView {
     timeline: timeline::Timeline,
     /// Each tree's view laid flat or as a tree with `t`, by its id: kept while the window is open.
     shapes: HashMap<String, table::Shape>,
+    /// The share of the room each table's details take, as the person moved the line between them
+    /// (0.40: `<` `>`, or dragging it), by the view's id: kept while the window is open.
+    details_shares: HashMap<String, f64>,
+    /// The window's pixels to a point, as last drawn: what a picture in the details is drawn at.
+    scale: f32,
     /// Which part of a table with a chart under it fills the view (`z`), if one does.
     zoom: Zoom,
     chart_scroll: ScrollHandle,
@@ -359,6 +371,8 @@ impl PluginView {
             stats: stats::Stats::default(),
             timeline: timeline::Timeline::default(),
             shapes: HashMap::new(),
+            details_shares: HashMap::new(),
+            scale: 1.,
             zoom: Zoom::Both,
             chart_scroll: ScrollHandle::new(),
             log_seen_end: 0,
@@ -1366,19 +1380,15 @@ impl PluginView {
         if !still {
             return;
         }
-        let key = crate::pictures::file_key(&format!("{changed}:{path}"));
+        // Drawn as wide as the details are, in the window's pixels (0.40: they may be wide).
+        let pixels = self.details_pixels();
+        let key = crate::pictures::file_key(&format!("{changed}:{pixels}:{path}"));
         self.table.details_file = Some(key.clone());
+        self.table.details_pixels = pixels;
         cx.notify();
         if !self.pictures.begin(&key) {
             return;
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::as_conversions,
-            reason = "300 pixels"
-        )]
-        let pixels = (table::DETAILS_WIDTH * 2.) as u32;
         cx.spawn(async move |this, cx| {
             let got = crate::pictures::load_file_apart(path, pixels).await;
             let _ = this.update(cx, |this, cx| {
@@ -1387,6 +1397,59 @@ impl PluginView {
             });
         })
         .detach();
+    }
+
+    /// How many pixels wide the details' file is drawn: as wide as what they draw is in the window
+    /// now, in steps of [`DETAILS_PIXELS_STEP`] up (so that moving the line does not draw it at each
+    /// pixel), never less than it was drawn before 0.40.
+    fn details_pixels(&self) -> u32 {
+        let wide = table::details_inside(self.details_width()) * self.scale.max(1.);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::as_conversions,
+            reason = "a width in pixels, a few thousand at most"
+        )]
+        let steps = (wide / DETAILS_PIXELS_STEP).ceil().max(0.) as u32;
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::as_conversions, reason = "200")]
+        let step = DETAILS_PIXELS_STEP as u32;
+        (steps * step).max(DETAILS_PIXELS_LEAST)
+    }
+
+    /// The details' file drawn again when the details are now wider or narrower than it was drawn
+    /// for, past a step: read anew at their width (a picture as it is; a page drawn so wide).
+    fn fit_details_file(&mut self, cx: &mut Context<'_, Self>) {
+        let shown = self.table.details_file.is_some() && self.table.open == table::Open::Shown;
+        if shown && self.table.details_pixels != 0 && self.table.details_pixels != self.details_pixels() {
+            self.show_details_file(cx);
+        }
+    }
+
+    /// The room beside a table for it and its details: the window, less the column of a chart's
+    /// series at the left when a chart is under the table.
+    fn table_room(&self) -> f32 {
+        let side = if self.chart_below().is_some() { self.widths.side() } else { 0. };
+        (self.widths.window - side).max(0.)
+    }
+
+    /// The share of the room the details of the view shown take (0.40): as the person moved the
+    /// line, else as the view says; none: 300 px, as before.
+    fn details_share(&self) -> Option<f64> {
+        let view = self.current_view()?;
+        self.details_shares.get(&view.id).copied().or(view.details_share)
+    }
+
+    /// How wide the details of the view shown are, when they show.
+    fn details_width(&self) -> f32 {
+        table::details_width(self.table_room(), self.details_share())
+    }
+
+    /// The line between the table and its details moved to `share` of the room: kept for the view.
+    fn move_details_line(&mut self, share: f64, cx: &mut Context<'_, Self>) {
+        let Some(id) = self.current_view().map(|view| view.id.clone()) else { return };
+        self.details_shares.insert(id, share);
+        self.fit_details_file(cx);
+        cx.notify();
     }
 
     /// What the details of the row shown draw in place of their text: the file they name, when it
@@ -1399,12 +1462,14 @@ impl PluginView {
     ) -> Option<gpui::AnyElement> {
         let theme = &self.settings.theme;
         let colors = crate::inbox::look::Colors::of(theme);
-        let widest = table::DETAILS_WIDTH - 24.;
+        let widest = table::details_inside(self.details_width());
         let mut said = None;
         if let (Some(path), Some(key)) = (&details.file, &self.table.details_file) {
             match self.pictures.look(key) {
                 crate::pictures::Picture::Ready(got) => {
-                    let (width, height) = crate::pictures::fitted(got.width, got.height, widest, DETAILS_TALLEST);
+                    // A wide pane's page is not made small to fit the height a narrow one was given.
+                    let tallest = DETAILS_TALLEST.max(widest * DETAILS_TALL_SHARE);
+                    let (width, height) = crate::pictures::fitted(got.width, got.height, widest, tallest);
                     return Some(gpui::img(got.image).w(px(width)).h(px(height)).into_any_element());
                 }
                 crate::pictures::Picture::Failed(why) => said = Some(format!("{path}: not shown: {why}")),
@@ -1674,7 +1739,17 @@ impl PluginView {
                 // Shown again after the cursor moved: the row at the cursor's details.
                 self.read_details(cx);
             }
-            Some(table::Asked::Details) => {
+            Some(table::Asked::Line(by)) if view.details => {
+                // The details shown first, where they are hidden: what moves is what is seen.
+                if self.table.open == table::Open::Hidden {
+                    self.table.open = table::Open::Shown;
+                    self.read_details(cx);
+                }
+                let share = table::share_moved(self.details_width(), self.table_room(), by);
+                self.move_details_line(share, cx);
+                self.note = Some((format!("details: {:.0}% of the width", share * 100.), Tone::Fine));
+            }
+            Some(table::Asked::Details | table::Asked::Line(_)) => {
                 self.note = Some(("this table has no details: its plugin gives none".into(), Tone::Fine));
             }
             // A tree's folding keys, before the plugin's (`keys::taken_at_of`).
@@ -3206,10 +3281,8 @@ impl PluginView {
         let Some(view) = self.current_view().cloned() else { return div().flex_1() };
         let shown = self.table_shown();
         let with_details = view.details && self.table.open == table::Open::Shown;
-        // The column at the left only with a chart under the table: its series are listed there.
-        let side = if self.chart_below().is_some() { self.widths.side() } else { 0. };
-        let room = (self.widths.window - side).max(0.);
-        let details_width = if with_details { table::details_width(room) } else { 0. };
+        let room = self.table_room();
+        let details_width = if with_details { self.details_width() } else { 0. };
         let query = self.query();
         let note = self
             .note
@@ -3248,7 +3321,15 @@ impl PluginView {
             .filter(|(id, _)| with_details && Some(id) == current.as_ref())
             .and_then(|(id, details)| self.details_body(details, id, cx));
         let details = with_details.then(|| table::details(theme, &self.table, current.as_deref(), body, details_width));
-        let rows = div().flex_1().min_w_0().min_h_0().flex().child(main).children(details);
+        // The line between them dragged: the details take the room right of the pointer (0.40).
+        let rows = div().flex_1().min_w_0().min_h_0().flex().child(main).children(details).on_drag_move(cx.listener(
+            |this, moved: &gpui::DragMoveEvent<table::DetailsLine>, _, cx| {
+                let (left, room) = (f32::from(moved.bounds.left()), f32::from(moved.bounds.size.width));
+                if let Some(share) = table::share_at(f32::from(moved.event.position.x), left, room) {
+                    this.move_details_line(share, cx);
+                }
+            },
+        ));
         let Some(spec) = self.chart_spec().cloned().filter(|_| self.chart_below().is_some()) else {
             return self.under_strip(rows, cx);
         };
@@ -4408,6 +4489,10 @@ impl gpui::EntityInputHandler for PluginView {
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
+        self.scale = window.scale_factor();
+        // The details made wider or narrower (the window, `<` `>`, the line dragged): their file
+        // drawn again as wide, when it is a page that is drawn to a width.
+        self.fit_details_file(cx);
         self.fetch_shown_pictures(cx);
         // The question before a tab: when it is first drawn (its `y` waits from then).
         let asks_tab = matches!(&self.nav.overlay, Some(inbox::Overlay::Confirm { then: Pending::Tab(_), .. }));

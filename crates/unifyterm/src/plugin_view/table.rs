@@ -19,10 +19,13 @@ use crate::inbox::keys::Key;
 use crate::inbox::look::Colors;
 use crate::theme::Theme;
 
-/// The widest the details are beside the table.
+/// The widest the details are beside the table, when no share is given or chosen.
 pub(crate) const DETAILS_WIDTH: f32 = 300.;
-/// The most of the room the details take: in a narrow window the table keeps the other half.
+/// The most of the room those details take: in a narrow window the table keeps the other half.
 const DETAILS_SHARE: f32 = 0.5;
+/// How far `<` and `>` move the line between the table and its details (0.40): a twentieth of
+/// the room.
+const SHARE_STEP: f64 = 0.05;
 /// A row's height: a line of 13 px words, the cells' padding and the rule under it. Every row is
 /// this high, so the list draws only the rows in sight.
 pub(crate) const ROW_HEIGHT: f32 = 32.;
@@ -60,6 +63,9 @@ pub(crate) enum Asked {
     Mark,
     /// The details shown, or not.
     Details,
+    /// The line between the table and its details moved by so many steps (0.40): one to the left
+    /// (`<`, the details wider), or to the right (`>`, -1).
+    Line(i8),
     /// The marks cleared.
     Unmark,
 }
@@ -81,6 +87,8 @@ pub(crate) fn asked_of(key: &Key, marked: usize) -> Option<Asked> {
         (_, Some('S')) => Asked::Reverse,
         (_, Some(' ')) | ("space", _) => Asked::Mark,
         ("enter", _) => Asked::Details,
+        (_, Some('<')) => Asked::Line(1),
+        (_, Some('>')) => Asked::Line(-1),
         ("escape", _) if marked > 0 => Asked::Unmark,
         _ => return None,
     })
@@ -291,9 +299,13 @@ pub(crate) struct Table {
     pub(crate) marked: BTreeSet<String>,
     /// The details of a row, as the plugin gave them.
     pub(crate) details: Option<(String, RowDetails)>,
-    /// The name the file the details name is kept under among the pictures (0.38): its path and
-    /// when it last changed, as read when the details came.
+    /// The name the file the details name is kept under among the pictures (0.38): its path,
+    /// when it last changed, and (0.40) how many pixels wide it was drawn, as read when the details
+    /// came.
     pub(crate) details_file: Option<String>,
+    /// How many pixels wide the file the details name was last asked to be drawn (0.40): drawn
+    /// again when the details are made wider or narrower past a step.
+    pub(crate) details_pixels: u32,
     pub(crate) open: Open,
     /// How many pages and details were asked for: an answer to one asked before the last is let go.
     pub(crate) asked: u64,
@@ -322,6 +334,7 @@ impl Default for Table {
             marked: BTreeSet::new(),
             details: None,
             details_file: None,
+            details_pixels: 0,
             open: Open::Shown,
             asked: 0,
             details_asked: 0,
@@ -801,10 +814,39 @@ pub(crate) fn fitting(columns: &[Column], width: f32) -> (Vec<usize>, usize) {
     (kept, hidden)
 }
 
-/// The width the details take beside a table that has `room` pixels with them: at most
-/// [`DETAILS_WIDTH`], at most half the room.
-pub(crate) fn details_width(room: f32) -> f32 {
-    DETAILS_WIDTH.min(room * DETAILS_SHARE).max(0.)
+/// The width the details take beside a table that has `room` pixels with them: their `share` of
+/// it (0.40: the person's, or the view's), kept within bounds; with none, at most
+/// [`DETAILS_WIDTH`], at most half the room, as before.
+pub(crate) fn details_width(room: f32, share: Option<f64>) -> f32 {
+    let room = room.max(0.);
+    match share {
+        None => DETAILS_WIDTH.min(room * DETAILS_SHARE),
+        #[expect(clippy::cast_possible_truncation, clippy::as_conversions, reason = "a share, within 0.2 to 0.8")]
+        Some(share) => room * share_kept(share) as f32,
+    }
+}
+
+/// `share` within the bounds a share of the room is kept in.
+fn share_kept(share: f64) -> f64 {
+    use unifyterm_plugin::manifest::{DETAILS_SHARE_LEAST, DETAILS_SHARE_MOST};
+    if share.is_nan() { DETAILS_SHARE_LEAST } else { share.clamp(DETAILS_SHARE_LEAST, DETAILS_SHARE_MOST) }
+}
+
+/// The share the details take once `<` or `>` moved the line `by` steps from where it is, at `width`
+/// of `room`: on the next step of [`SHARE_STEP`] that way, kept within bounds; the steps land on
+/// round shares (0.45, 0.5), whatever the line was at.
+pub(crate) fn share_moved(width: f32, room: f32, by: i8) -> f64 {
+    let now = if room > 0. { f64::from(width / room) } else { 0.5 };
+    let steps = now / SHARE_STEP;
+    // The next step that way, not the one the line is on: from 0.47, `<` goes to 0.5, `>` to 0.45.
+    let near = if by > 0 { (steps + 1e-6).floor() } else { (steps - 1e-6).ceil() };
+    share_kept((near + f64::from(by)) * SHARE_STEP)
+}
+
+/// The share the details take when the line between them and the table is dragged to `x`, the two
+/// taking the room from `left`, `room` wide; none while there is no room.
+pub(crate) fn share_at(x: f32, left: f32, room: f32) -> Option<f64> {
+    (room > 0.).then(|| share_kept(f64::from((left + room - x) / room)))
 }
 
 /// A row of a table in the side column: its first cell, its first tag, how it is marked.
@@ -1222,8 +1264,26 @@ pub(crate) fn table(theme: &Theme, table: &Table, title: &str, look: &Look<'_>, 
     div().flex_1().min_w_0().min_h_0().overflow_hidden().flex().flex_col().child(head).child(title_row).child(body)
 }
 
+/// What is dragged when the line between a table and its details is (0.40): the view moves the
+/// line as it is dragged ([`share_at`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DetailsLine;
+
+/// What follows the pointer while the line is dragged: nothing, the line itself moves.
+struct Dragged;
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<'_, Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// How wide the line between a table and its details is to the pointer, which drags it.
+const LINE_WIDTH: f32 = 5.;
+
 /// The details of the row at the cursor, beside the table, `width` wide: its fields, then `body`
-/// (its file or its text, which the view draws: [`crate::plugin_view`]).
+/// (its file or its text, which the view draws: [`crate::plugin_view`]); at their left the line
+/// between them and the table, which the pointer drags (0.40).
 pub(crate) fn details(
     theme: &Theme,
     table: &Table,
@@ -1265,16 +1325,30 @@ pub(crate) fn details(
             }))
             .children(body),
     };
-    div()
-        .id("table-details")
-        .w(px(width))
+    let line = div()
+        .id("details-line")
+        .w(px(LINE_WIDTH))
+        .h_full()
         .flex_none()
+        .cursor_col_resize()
+        .on_drag(DetailsLine, |_, _, _, cx| cx.new(|_| Dragged));
+    let pane = div()
+        .id("table-details")
+        .flex_1()
+        .min_w_0()
         .h_full()
         .p_3()
         .overflow_y_scroll()
         .border_l_1()
         .border_color(colors.rule)
-        .child(body)
+        .child(body);
+    div().id("details-beside").w(px(width)).flex_none().h_full().flex().child(line).child(pane)
+}
+
+/// The room inside the details for what they draw (a picture, a page), at `width`: less the line
+/// and the padding.
+pub(crate) fn details_inside(width: f32) -> f32 {
+    (width - LINE_WIDTH - 24.).max(0.)
 }
 
 #[cfg(test)]
