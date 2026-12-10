@@ -5,7 +5,7 @@ description: UnifyTerm's commands - the same Unix commands (cat, ls, grep, sed, 
 
 # Working in UnifyTerm
 
-UnifyTerm is a terminal. Its shells are the system's own (PowerShell, cmd, bash, zsh, fish); what it adds is below. Its commands are in the shells its tabs start, and in every shell once `ut shell enable` ran: other terminals, keepane's panes, the shell an agent's tool starts. When they are there, prefer them on Windows too: the same command and options work on every system.
+UnifyTerm is a terminal. Its shells are the system's own (PowerShell, cmd, bash, zsh, fish); what it adds is below. Its commands are in the shells its tabs start, and in every shell once `ut shell enable` ran (UnifyTerm runs it itself when it starts, unless `commands.everywhere` is set `false`): other terminals, keepane's panes, the shell an agent's tool starts. When they are there, prefer them on Windows too: the same command and options work on every system.
 
 ## The same commands everywhere
 
