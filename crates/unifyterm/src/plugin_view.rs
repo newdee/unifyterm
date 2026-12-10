@@ -14,6 +14,7 @@ mod agenda;
 pub(crate) mod chart;
 mod form;
 mod log;
+mod preview;
 mod sources;
 mod stats;
 pub(crate) mod table;
@@ -301,6 +302,15 @@ pub(crate) struct PluginView {
     details_shares: HashMap<String, f64>,
     /// The window's pixels to a point, as last drawn: what a picture in the details is drawn at.
     scale: f32,
+    /// The window's height, as last drawn, in points: the room a preview has.
+    room_height: f32,
+    /// The file an action asked to show whole in place of the view (0.40), while it shows; how
+    /// many have been shown (each its number); where its text is scrolled to.
+    preview: Option<preview::Preview>,
+    previews: u64,
+    preview_scroll: ScrollHandle,
+    /// A video's frames no longer shown: let go of by the window when it draws next.
+    frames_gone: Vec<Arc<gpui::RenderImage>>,
     /// Which part of a table with a chart under it fills the view (`z`), if one does.
     zoom: Zoom,
     chart_scroll: ScrollHandle,
@@ -373,6 +383,11 @@ impl PluginView {
             shapes: HashMap::new(),
             details_shares: HashMap::new(),
             scale: 1.,
+            room_height: 0.,
+            preview: None,
+            previews: 0,
+            preview_scroll: ScrollHandle::new(),
+            frames_gone: Vec::new(),
             zoom: Zoom::Both,
             chart_scroll: ScrollHandle::new(),
             log_seen_end: 0,
@@ -2076,6 +2091,21 @@ impl PluginView {
             cx.notify();
             return;
         }
+        // A file shown whole takes the keys (0.40): its own, `q` closing it as the page is left,
+        // and the window's with Ctrl; any other does nothing while it shows.
+        if self.nav.overlay.is_none() && self.preview.is_some() {
+            if self.preview_key(&key, cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key.typed == Some('q') {
+                self.close_preview();
+            } else if !key.ctrl {
+                cx.stop_propagation();
+                return;
+            }
+        }
         // A calendar's events have keys of their own; the rest are the inbox's (the views, help,
         // a confirmation, leaving).
         if self.is_agenda()
@@ -2481,7 +2511,7 @@ impl PluginView {
                 // What it opens, or the tab it asks for, says what came of it; else its word, or "done".
                 self.note = match done.note {
                     Some(note) => Some((note, Tone::Fine)),
-                    None if done.open.is_some() || done.tab.is_some() => None,
+                    None if done.open.is_some() || done.tab.is_some() || done.preview.is_some() => None,
                     None => Some(("done".into(), Tone::Fine)),
                 };
                 // A form went: closed (a newer one, of another action, stays).
@@ -2512,6 +2542,11 @@ impl PluginView {
                         let then = Pending::Tab(tab);
                         self.nav.overlay = Some(inbox::Overlay::Confirm { text, then });
                     }
+                }
+                // A file to show whole (0.40): in place of the view, which is as it was beneath.
+                if let Some(path) = done.preview {
+                    self.open_preview(path, cx);
+                    return;
                 }
                 // What it opens may be in another view: that view first, then its list.
                 let open = done.open.map(|open| (self.views().iter().position(|view| view.id == open.view), open.item));
@@ -4150,6 +4185,19 @@ impl PluginView {
 
     /// The keys there are where the keys are now: the inbox's and the plugin's actions.
     fn hints(&self) -> Vec<(SharedString, SharedString)> {
+        // A file shown whole (0.40): its own keys alone; the actions and `?` wait for the view.
+        if let (None, Some(preview)) = (&self.nav.overlay, &self.preview) {
+            return preview
+                .keys()
+                .iter()
+                .map(|(key, what)| (SharedString::from(*key), SharedString::from(*what)))
+                .collect();
+        }
+        self.view_hints()
+    }
+
+    /// The keys of where the cursor is, in the view.
+    fn view_hints(&self) -> Vec<(SharedString, SharedString)> {
         let editing = self.filling.as_ref().map(|filling| filling.editing);
         let fixed: &[(&str, &str)] = match (&self.nav.overlay, self.nav.mode, self.nav.zone) {
             (None, _, _) if editing == Some(true) => {
@@ -4366,6 +4414,7 @@ impl PluginView {
                 format!("[form] {}", label.unwrap_or_default())
             }
             None if self.nav.typing_search() => "search".to_owned(),
+            None if self.preview.is_some() => "Preview".to_owned(),
             None => {
                 let name = match self.nav.zone {
                     Zone::Side => "Views",
@@ -4490,6 +4539,15 @@ impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.widths = Widths::of((f32::from(window.viewport_size().width) - self.beside).max(0.));
         self.scale = window.scale_factor();
+        self.room_height = f32::from(window.viewport_size().height);
+        // A video's frames no longer shown: out of the window's memory of pictures, else it grows
+        // by a frame each frame.
+        if let Some(preview::Preview { shown: preview::Shown::Video(playing), .. }) = &mut self.preview {
+            self.frames_gone.append(&mut playing.retired);
+        }
+        for frame in self.frames_gone.drain(..) {
+            let _ = window.drop_image(frame);
+        }
         // The details made wider or narrower (the window, `<` `>`, the line dragged): their file
         // drawn again as wide, when it is a page that is drawn to a width.
         self.fit_details_file(cx);
@@ -4515,7 +4573,9 @@ impl Render for PluginView {
         }
         let theme = &self.settings.theme;
         let colors = self.colors();
-        let body = if self.is_agenda() {
+        let body = if self.preview.is_some() {
+            self.preview_body(cx)
+        } else if self.is_agenda() {
             self.agenda_body(cx)
         } else if self.is_table() || self.is_sources() {
             self.table_body(cx)

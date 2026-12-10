@@ -146,7 +146,7 @@ pub(crate) async fn file_changed_apart(path: String) -> u128 {
 }
 
 /// `work` done on a thread of its own, its answer awaited: what reads a file never holds the window.
-async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+pub(crate) async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
     let (answer, answered) = smol::channel::bounded(1);
     std::thread::Builder::new()
         .name("picture file".to_owned())
@@ -159,30 +159,43 @@ async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> 
 
 /// The file at `path` read and checked as [`load_file_apart`] says.
 fn load_file(path: &std::path::Path, pixels: u32) -> Result<Got, String> {
-    use std::io::Read as _;
     // A video is named as one (as `ut view` tells it): ffmpeg reads it, not this.
     if unifyterm_video::is_video(&path.to_string_lossy()) {
         return image_of(first_frame(path)?);
     }
+    let bytes = read_file(path)?;
+    if !unifyterm_pdf::is_pdf(&bytes) {
+        return image_of(bytes);
+    }
+    pdf_page(bytes, 0, pixels).map(|(page, _)| page)
+}
+
+/// The file at `path`, read whole, up to [`MOST_FILE_BYTES`].
+pub(crate) fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     file.take(MOST_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MOST_FILE_BYTES {
         return Err("larger than 64 MB".to_owned());
     }
-    if !unifyterm_pdf::is_pdf(&bytes) {
-        return image_of(bytes);
-    }
-    let mut first = None;
-    unifyterm_pdf::draw(bytes, &unifyterm_pdf::PageList::first(), pixels, |page| {
-        first = Some(page.picture);
+    Ok(bytes)
+}
+
+/// The page `index` (from 0) of the PDF `bytes` drawn `pixels` wide, and how many pages it has.
+pub(crate) fn pdf_page(bytes: Vec<u8>, index: usize, pixels: u32) -> Result<(Got, usize), String> {
+    let number = index.saturating_add(1).to_string();
+    let wanted = unifyterm_pdf::PageList::parse(&number).unwrap_or_else(unifyterm_pdf::PageList::first);
+    let mut drawn = None;
+    unifyterm_pdf::draw(bytes, &wanted, pixels, |page| {
+        drawn = Some((page.picture, page.count));
         std::ops::ControlFlow::Break(())
     })
     .map_err(|problem| problem.to_string())?;
-    let page = first.ok_or_else(|| "the PDF's first page was not drawn".to_owned())?;
+    let (page, count) = drawn.ok_or_else(|| "the PDF's page was not drawn".to_owned())?;
     let mut png = Vec::new();
     page.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).map_err(|error| error.to_string())?;
-    image_of(png)
+    Ok((image_of(png)?, count))
 }
 
 /// The first frame of the video at `path`, as PNG bytes, from the ffmpeg the person's shell finds
@@ -194,6 +207,11 @@ fn first_frame(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let mut ffmpeg = place.command();
     unifyterm_process::no_window(&mut ffmpeg);
     unifyterm_video::first_frame(ffmpeg, &path.to_string_lossy()).map_err(|why| why.to_string())
+}
+
+/// A picture's bytes (PNG, JPEG, GIF, WebP, BMP), checked, as the window draws it.
+pub(crate) fn picture_of(bytes: Vec<u8>) -> Result<Got, String> {
+    image_of(bytes)
 }
 
 /// The image at `src`, fetched and checked.

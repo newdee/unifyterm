@@ -464,6 +464,11 @@ pub struct ActionDone {
     /// A command to run in a new tab (a shell in a container): UnifyTerm asks first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabOpen>,
+    /// A file on this machine to show whole in place of the view (0.40), by its full path:
+    /// UnifyTerm reads it, draws it and turns its pages (a PDF's pages, a picture, a video played,
+    /// Markdown, JSON or other text); `h` or Esc goes back. An older UnifyTerm does not read this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
@@ -1287,6 +1292,11 @@ mod tests {
             serde_json::from_str(r#"{"tab":{"title":"sh","command":["kubectl","exec","-it","p1","--","sh"]}}"#)
                 .expect("a tab");
         assert_eq!(done.tab.expect("its tab").command.len(), 6);
+        let done: ActionDone =
+            serde_json::from_str(r#"{"note":"opened","preview":"/data/report.pdf"}"#).expect("a preview");
+        assert_eq!((done.preview.as_deref(), done.note.as_deref()), (Some("/data/report.pdf"), Some("opened")));
+        let done: ActionDone = serde_json::from_str(r#"{"note":"done"}"#).expect("as before 0.40");
+        assert!(done.preview.is_none(), "no preview when none is asked");
         let run = ActionRunParams { items: Some(vec!["p1".into(), "p2".into()]), ..ActionRunParams::default() };
         assert_eq!(serde_json::to_value(&run).expect("written")["items"], serde_json::json!(["p1", "p2"]));
         assert!(serde_json::to_value(ActionRunParams::default()).expect("written").get("items").is_none());
