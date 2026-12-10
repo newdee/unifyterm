@@ -2515,6 +2515,8 @@ fn main() {
     });
     let (commands, told) = Commands::prepare(&config.commands);
     notices.extend(told);
+    // The commands, and the prompt, in every shell as the settings say (`commands.everywhere`).
+    shell::everywhere(&config.commands, path);
     // The history and the hooks that feed it go together: one without the other is no use.
     let (recorder, hooks) = if config.history.enabled {
         let opened = unifyterm_history::default_path().and_then(|path| recorder::Recorder::start(&path));

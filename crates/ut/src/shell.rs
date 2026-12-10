@@ -36,13 +36,25 @@ pub(crate) const USAGE: &str =
 
 enable puts a line at the end of each shell's start file (PowerShell's profile,
 .zshrc, .bashrc, fish's config.fish) between two marked lines, and on Windows
-the commands' directory first in your PATH. disable removes only those.
+the commands' directory first in your PATH. disable removes only those. With
+prompt.enabled the line writes the prompt too. UnifyTerm runs enable when it
+starts, or disable with commands.everywhere = false.
 A shell that is open now keeps what it has: open a new one.";
 
 /// The line before what `enable` adds to a start file.
 const BEGIN: &str = "# >>> unifyterm: added by 'ut shell enable'; 'ut shell disable' takes it out >>>";
 /// The line after it.
 const END: &str = "# <<< unifyterm <<<";
+
+/// The prompt each kind of shell gets from its start script, when the settings say
+/// `prompt.enabled` (`UNIFYTERM_UT` stands for `ut`): bash's and zsh's in files of their own,
+/// which `init.sh` reads in that shell alone (a POSIX `sh` reading it would not take them).
+const POWERSHELL_PROMPT: &str = include_str!("shell/prompt.ps1");
+const BASH_PROMPT: &str = include_str!("shell/prompt.bash");
+const ZSH_PROMPT: &str = include_str!("shell/prompt.zsh");
+const FISH_PROMPT: &str = include_str!("shell/prompt.fish");
+/// The files of bash's and zsh's prompts, beside `init.sh`.
+const POSIX_PROMPT_FILES: [&str; 2] = ["prompt.bash", "prompt.zsh"];
 
 /// A kind of shell, as far as its start file and its script go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,8 +105,36 @@ impl Kind {
         }
     }
 
-    /// The start script, for the commands in `directory` of which `names` are in use.
-    fn script_text(self, directory: &Path, names: &[&str]) -> String {
+    /// The start script, for the commands in `directory` of which `names` are in use; with
+    /// `prompt` (`ut`, when the settings say `prompt.enabled`), the prompt `ut prompt` writes too,
+    /// in any shell as in UnifyTerm's tabs (whose own hook writes it there: this leaves it to it).
+    /// `folder` is where the scripts are.
+    fn script_text(self, directory: &Path, names: &[&str], prompt: Option<&Path>, folder: &Path) -> String {
+        let commands = self.commands_text(directory, names);
+        let Some(ut) = prompt else { return commands };
+        let prompt = match self {
+            Self::PowerShell => POWERSHELL_PROMPT.replace("UNIFYTERM_UT", &self.quoted(&ut.display().to_string())),
+            Self::Fish => FISH_PROMPT.replace("UNIFYTERM_UT", &self.quoted(&ut.display().to_string())),
+            Self::Posix => {
+                let [bash, zsh] = POSIX_PROMPT_FILES.map(|name| self.quoted(&folder.join(name).display().to_string()));
+                format!(
+                    "\n# The prompt (prompt.enabled), from a file of the shell's own.\nif [ -n \"${{ZSH_VERSION-}}\" ]; then\n    \
+                     [ -f {zsh} ] && . {zsh}\nelif [ -n \"${{BASH_VERSION-}}\" ]; then\n    [ -f {bash} ] && . {bash}\nfi\n"
+                )
+            }
+        };
+        format!("{commands}{prompt}")
+    }
+
+    /// bash's and zsh's prompt files for `ut`, each with its name.
+    fn posix_prompt_files(ut: &Path) -> [(&'static str, String); 2] {
+        let ut = Self::Posix.quoted(&ut.display().to_string());
+        let [bash, zsh] = POSIX_PROMPT_FILES;
+        [(bash, BASH_PROMPT.replace("UNIFYTERM_UT", &ut)), (zsh, ZSH_PROMPT.replace("UNIFYTERM_UT", &ut))]
+    }
+
+    /// The part of the start script that puts the commands first.
+    fn commands_text(self, directory: &Path, names: &[&str]) -> String {
         let head = format!("{}# Written by 'ut shell enable': changes here are lost.\n", self.empty_file());
         let directory = self.quoted(&directory.display().to_string());
         match self {
@@ -137,6 +177,8 @@ struct Places {
     skipped: Vec<String>,
     /// The program the links lead to.
     program: PathBuf,
+    /// Whether the settings say `prompt.enabled`: the scripts then write the prompt too.
+    prompt: Prompted,
     /// Where the user's `PATH` is kept (Windows); `None` elsewhere.
     #[cfg(windows)]
     environment: Option<winreg::RegKey>,
@@ -189,6 +231,7 @@ impl Places {
             commands: crate::commands().into_iter().map(|(name, _)| name).collect(),
             skipped: config.commands.system,
             program: std::env::current_exe().context("ut cannot find its own file")?,
+            prompt: if config.prompt.enabled { Prompted::Yes } else { Prompted::No },
             #[cfg(windows)]
             environment: Some(
                 winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
@@ -206,7 +249,17 @@ impl Places {
     }
 
     fn script(&self, kind: Kind) -> PathBuf {
-        self.data.join("shell").join(kind.script())
+        self.folder().join(kind.script())
+    }
+
+    /// Where the start scripts are.
+    fn folder(&self) -> PathBuf {
+        self.data.join("shell")
+    }
+
+    /// `ut` in the directory of links, when the scripts write the prompt.
+    fn prompt_ut(&self) -> Option<PathBuf> {
+        (self.prompt == Prompted::Yes).then(|| self.links().join(if cfg!(windows) { "ut.exe" } else { "ut" }))
     }
 }
 
@@ -390,6 +443,27 @@ fn new_texts(places: &Places, edit: impl Fn(&StartFile, &str) -> Result<String>)
     Ok(changes)
 }
 
+/// Whether the start scripts write the prompt (`prompt.enabled`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompted {
+    Yes,
+    No,
+}
+
+/// Removes a file of ours; one that is not there is fine.
+fn remove(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("remove {}", path.display())),
+    }
+}
+
+/// Removes bash's and zsh's prompt files from `folder`.
+fn remove_posix_prompts(folder: &Path) -> Result<()> {
+    POSIX_PROMPT_FILES.iter().try_for_each(|name| remove(&folder.join(name)))
+}
+
 fn enable(places: &Places) -> Result<Done> {
     let changes = new_texts(places, |file, before| {
         let start = if before.is_empty() { file.kind.empty_file() } else { before };
@@ -405,12 +479,23 @@ fn enable(places: &Places) -> Result<Done> {
         places.commands.iter().copied().filter(|name| !places.skipped.iter().any(|s| s == name)).collect();
     done.push(format!("{} commands in {}", in_use.len(), links.display()));
     // The scripts first: a start file's line loads one.
+    let folder = places.folder();
+    std::fs::create_dir_all(&folder).with_context(|| format!("make {}", folder.display()))?;
+    let ut = places.prompt_ut();
     for file in &places.start_files {
         let script = places.script(file.kind);
-        let folder = script.parent().context("the scripts are in a folder")?;
-        std::fs::create_dir_all(folder).with_context(|| format!("make {}", folder.display()))?;
-        std::fs::write(&script, file.kind.script_text(&links, &in_use))
+        std::fs::write(&script, file.kind.script_text(&links, &in_use, ut.as_deref(), &folder))
             .with_context(|| format!("write {}", script.display()))?;
+    }
+    // bash's and zsh's prompts, while the settings ask for it; else none left from before.
+    match &ut {
+        Some(ut) if places.start_files.iter().any(|file| file.kind == Kind::Posix) => {
+            for (name, text) in Kind::posix_prompt_files(ut) {
+                let path = folder.join(name);
+                std::fs::write(&path, text).with_context(|| format!("write {}", path.display()))?;
+            }
+        }
+        _ => remove_posix_prompts(&folder)?,
     }
     for (file, after) in changes {
         write(&file.path, &after)?;
@@ -436,12 +521,9 @@ fn disable(places: &Places) -> Result<Done> {
         done.push(format!("took the line out of {}", file.path.display()));
     }
     for kind in [Kind::PowerShell, Kind::Posix, Kind::Fish] {
-        match std::fs::remove_file(places.script(kind)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).with_context(|| format!("remove {}", places.script(kind).display())),
-        }
+        remove(&places.script(kind))?;
     }
+    remove_posix_prompts(&places.folder())?;
     #[cfg(windows)]
     if let Some(key) = &places.environment {
         let (path, kind) = user_path(key)?;
@@ -565,7 +647,7 @@ mod tests {
             Kind::PowerShell.line(script),
             "if (Test-Path -LiteralPath '/data/it''s/init.sh') { . '/data/it''s/init.sh' }"
         );
-        let powershell = Kind::PowerShell.script_text(Path::new("C:/d/bin"), &["cat"]);
+        let powershell = Kind::PowerShell.script_text(Path::new("C:/d/bin"), &["cat"], None, Path::new("C:/d/shell"));
         assert!(
             powershell.contains("$env:UNIFYTERM_COMMANDS = 'C:/d/bin'")
                 && powershell.contains("@('cat','Get-Content')")
@@ -596,8 +678,82 @@ mod tests {
             commands: vec!["cat", "ls", "grep"],
             skipped: vec!["grep".into()],
             program,
+            prompt: Prompted::No,
             #[cfg(windows)]
             environment: None,
+        }
+    }
+
+    /// With prompt.enabled the scripts write the prompt, `ut` in the directory of links named in
+    /// each; bash's and zsh's come from files of their own, gone when it is off again and with
+    /// disable. Without it, a script is as before: no prompt.
+    #[test]
+    fn the_scripts_write_the_prompt_while_the_settings_ask() {
+        let root = tempfile::tempdir().unwrap();
+        let mut places = places(root.path());
+        enable(&places).unwrap();
+        let folder = places.folder();
+        for kind in [Kind::PowerShell, Kind::Posix, Kind::Fish] {
+            let script = std::fs::read_to_string(places.script(kind)).unwrap();
+            assert!(!script.contains("__unifyterm_init_"), "{kind:?}: no prompt asked, none written: {script}");
+        }
+        places.prompt = Prompted::Yes;
+        assert_eq!(enable(&places).unwrap().len(), 1, "no start file changes: the scripts do");
+        let ut = places.prompt_ut().unwrap().display().to_string();
+        for (kind, quoted) in [(Kind::PowerShell, Kind::PowerShell.quoted(&ut)), (Kind::Fish, Kind::Fish.quoted(&ut))] {
+            let script = std::fs::read_to_string(places.script(kind)).unwrap();
+            assert!(
+                script.contains(
+                    &format!("__unifyterm_init_ut {}", if kind == Kind::Fish { "" } else { "= " }).replace("  ", " ")
+                ),
+                "{script}"
+            );
+            assert!(script.contains(&quoted) && !script.contains("UNIFYTERM_UT"), "{kind:?}: {script}");
+        }
+        let posix = std::fs::read_to_string(places.script(Kind::Posix)).unwrap();
+        for name in POSIX_PROMPT_FILES {
+            let file = folder.join(name);
+            assert!(posix.contains(&Kind::Posix.quoted(&file.display().to_string())), "{posix}");
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.contains(&Kind::Posix.quoted(&ut)) && !text.contains("UNIFYTERM_UT"), "{name}: {text}");
+        }
+        places.prompt = Prompted::No;
+        enable(&places).unwrap();
+        assert!(POSIX_PROMPT_FILES.iter().all(|name| !folder.join(name).exists()), "off again: the files go");
+        assert!(!std::fs::read_to_string(places.script(Kind::Posix)).unwrap().contains("prompt.bash"));
+        places.prompt = Prompted::Yes;
+        enable(&places).unwrap();
+        disable(&places).unwrap();
+        assert!(POSIX_PROMPT_FILES.iter().all(|name| !folder.join(name).exists()), "disable takes them too");
+    }
+
+    /// The prompt in a real PowerShell: ut prompt's words (here a script in its place that
+    /// says its arguments), the shell's own prompt when it says nothing, and how the last
+    /// command ended kept. Read twice, the prompt it falls back to is still the shell's own.
+    #[test]
+    fn powershell_s_prompt_is_ut_s_and_the_shell_s_own_when_ut_says_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("init.ps1");
+        let ut = root.path().join("ut.ps1");
+        let text = Kind::PowerShell.script_text(Path::new("/d/bin"), &["cat"], Some(&ut), root.path());
+        std::fs::write(&script, text).unwrap();
+        std::fs::write(&ut, "if ($env:UT_SILENT) { return }\n'UT>' + ($args -join ' ')\n").unwrap();
+        let (script, ut_shown) = (script.display().to_string(), ut.display().to_string());
+        let ask = format!(
+            "function global:prompt {{ 'OWN> ' }}; . '{script}'; . '{script}'; $global:LASTEXITCODE = 7; \
+             prompt; $global:LASTEXITCODE; $env:UT_SILENT = 1; prompt"
+        );
+        for shell in ["pwsh", "powershell"] {
+            let Ok(output) = std::process::Command::new(shell).args(["-NoProfile", "-Command", &ask]).output() else {
+                continue;
+            };
+            let said = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+            let lines: Vec<&str> = said.lines().collect();
+            assert!(
+                lines.first().is_some_and(|line| line.starts_with("UT>prompt --shell pwsh --width")),
+                "{shell}: {said} ({ut_shown})"
+            );
+            assert_eq!(lines.get(1..), Some(["7", "OWN> "].as_slice()), "{shell}: {said}");
         }
     }
 
@@ -737,7 +893,7 @@ mod tests {
         let in_use = ["cat", "ls"];
         for kind in [Kind::PowerShell, Kind::Posix] {
             std::fs::create_dir_all(places.script(kind).parent().unwrap()).unwrap();
-            std::fs::write(places.script(kind), kind.script_text(&links, &in_use)).unwrap();
+            std::fs::write(places.script(kind), kind.script_text(&links, &in_use, None, &places.folder())).unwrap();
         }
         let run = |program: &str, args: &[&str]| {
             std::process::Command::new(program)
@@ -776,6 +932,52 @@ mod tests {
             assert_eq!(said, links.join("cat").display().to_string());
         }
     }
+    /// The prompt in real bash, zsh and fish (each skipped where it is not): ut prompt's words,
+    /// here a script in its place that says its arguments, kept where the prompt names them.
+    /// Read twice, bash runs it once a prompt.
+    #[cfg(unix)]
+    #[test]
+    fn bash_zsh_and_fish_prompts_are_ut_s() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let ut = folder.join("ut");
+        std::fs::write(&ut, "#!/bin/sh\necho \"UT>$*\"\n").unwrap();
+        std::fs::set_permissions(&ut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for kind in [Kind::Posix, Kind::Fish] {
+            let text = kind.script_text(Path::new("/d/bin"), &["cat"], Some(&ut), folder);
+            std::fs::write(folder.join(kind.script()), text).unwrap();
+        }
+        for (name, text) in Kind::posix_prompt_files(&ut) {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        let script = folder.join("init.sh").display().to_string();
+        let run = |program: &str, command: &str| {
+            std::process::Command::new(program)
+                .args(["-c", command])
+                .output()
+                .ok()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let bash = format!(
+            ". '{script}'; . '{script}'; eval \"$PROMPT_COMMAND\"; printf '%s|%s|%s' \"$__unifyterm_init_ps\" \"$PS1\" \"$PROMPT_COMMAND\""
+        );
+        if let Some(said) = run("bash", &bash) {
+            let parts: Vec<&str> = said.split('|').collect();
+            assert!(parts[0].starts_with("UT>prompt --shell bash --cwd "), "{said}");
+            assert_eq!(parts[1], "${__unifyterm_init_ps}", "{said}");
+            assert_eq!(parts[2].matches("__unifyterm_init_ps1").count(), 1, "read twice, once a prompt: {said}");
+        }
+        let zsh = format!(". '{script}'; __unifyterm_init_precmd; print -r -- \"$__unifyterm_init_ps\"");
+        if let Some(said) = run("zsh", &zsh) {
+            assert!(said.starts_with("UT>prompt --shell zsh --cwd "), "{said}");
+        }
+        let fish = format!("source '{}'; fish_prompt", folder.join("init.fish").display());
+        if let Some(said) = run("fish", &fish) {
+            assert!(said.starts_with("UT>prompt --shell fish --cwd "), "{said}");
+        }
+    }
+
     /// The registry part, in a key of the test's own (never the user's environment).
     #[cfg(windows)]
     #[test]

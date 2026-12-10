@@ -164,7 +164,7 @@ pub const NOT_TO_PLUGINS: [&str; 5] = ["mail", "secrets", "ai", "agents", "plugi
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 101] = [
+pub const KEYS: [Key; 102] = [
     setting(
         "language.shown",
         Kind::OneOf(&["system", "en", "zh"]),
@@ -288,7 +288,7 @@ pub const KEYS: [Key; 101] = [
     setting(
         "prompt.enabled",
         Kind::Switch,
-        "UnifyTerm writes the prompt (the line left of the cursor) in new tabs: PowerShell, bash, zsh, fish. Off: your own.",
+        "UnifyTerm writes the prompt (the line left of the cursor) in new tabs, and every shell with commands.everywhere. Off: your own.",
     ),
     setting(
         "prompt.style",
@@ -344,6 +344,11 @@ pub const KEYS: [Key; 101] = [
     ),
     setting("commands.builtin", Kind::Switch, "Put UnifyTerm's commands before the system's in each shell's PATH."),
     setting("commands.system", Kind::Words, "Commands that stay the system's although builtin is on: find, sort."),
+    setting(
+        "commands.everywhere",
+        Kind::Switch,
+        "The commands, and the prompt, in every shell (another terminal's, keepane's, an agent's): ut shell enable at start.",
+    ),
     setting("history.enabled", Kind::Switch, "Keep the commands shells run. Off: no shell hook, no history file."),
     setting("history.candidates", Kind::Switch, "Show the list of earlier commands while typing."),
     setting("history.limit", Kind::Whole { least: 1, most: 20 }, "The most commands the list shows."),

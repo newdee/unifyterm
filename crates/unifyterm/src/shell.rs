@@ -135,6 +135,47 @@ impl Commands {
     }
 }
 
+/// What `commands.everywhere` asks of `ut shell`: `enable` while the commands are on and asked
+/// for in every shell, else `disable`; nothing from a UnifyTerm started with its own data directory
+/// (`UNIFYTERM_DATA_DIR`: a check, a demonstration), for the shells' start files and `PATH` are the
+/// person's, and would then name a directory that goes away.
+fn everywhere_asks(config: &CommandsConfig, data_directory: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    if data_directory.is_some_and(|directory| !directory.is_empty()) {
+        return None;
+    }
+    Some(if config.builtin && config.everywhere { "enable" } else { "disable" })
+}
+
+/// Does what `commands.everywhere` asks (see [`everywhere_asks`]), on a thread of its own: the
+/// window does not wait for it. `settings` is the settings file in use, which `ut` is told. What
+/// it did or why it could not goes to the log.
+pub(crate) fn everywhere(config: &CommandsConfig, settings: Option<PathBuf>) {
+    let directory = std::env::var_os(unifyterm_history::DATA_DIRECTORY_VARIABLE);
+    let Some(ask) = everywhere_asks(config, directory.as_deref()) else { return };
+    let started = std::thread::Builder::new().name("ut shell".into()).spawn(move || {
+        let done = ut_program().and_then(|ut| {
+            let mut command = Command::new(&ut);
+            command.args(["shell", ask]);
+            if let Some(file) = settings {
+                command.env(unifyterm_config::FILE_VARIABLE, file);
+            }
+            unifyterm_process::no_window(&mut command);
+            let output = command.output().with_context(|| format!("start {}", ut.display()))?;
+            if !output.status.success() {
+                bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        });
+        match done {
+            Ok(said) => log::info!("ut shell {ask}: {}", said.trim().replace('\n', "; ")),
+            Err(error) => log::warn!("ut shell {ask}: {error:#}"),
+        }
+    });
+    if let Err(error) = started {
+        log::warn!("ut shell {ask} not started: {error}");
+    }
+}
+
 /// Which shell a program is, by its file's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShellKind {
@@ -599,7 +640,23 @@ mod tests {
 
     #[test]
     fn commands_turned_off_are_not_prepared() {
-        let off = CommandsConfig { builtin: false, system: vec!["cat".into()] };
+        let off = CommandsConfig { builtin: false, system: vec!["cat".into()], everywhere: true };
         assert_eq!(Commands::prepare(&off), (None, Vec::new()));
+    }
+
+    /// `ut shell enable` while the commands are on in every shell (the default), `disable` when
+    /// either is off; nothing at all from a UnifyTerm with a data directory of its own.
+    #[test]
+    fn everywhere_enables_disables_or_leaves_the_shells_alone() {
+        let on = CommandsConfig::default();
+        assert_eq!(everywhere_asks(&on, None), Some("enable"), "the default");
+        assert_eq!(everywhere_asks(&on, Some(std::ffi::OsStr::new(""))), Some("enable"), "set empty is not set");
+        let off = CommandsConfig { everywhere: false, ..CommandsConfig::default() };
+        assert_eq!(everywhere_asks(&off, None), Some("disable"));
+        let no_commands = CommandsConfig { builtin: false, ..CommandsConfig::default() };
+        assert_eq!(everywhere_asks(&no_commands, None), Some("disable"), "no commands: none in other shells");
+        for config in [&on, &off, &no_commands] {
+            assert_eq!(everywhere_asks(config, Some(std::ffi::OsStr::new("/tmp/check"))), None, "a check's data");
+        }
     }
 }

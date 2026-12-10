@@ -389,11 +389,14 @@ pub struct CommandsConfig {
     pub builtin: bool,
     /// Commands that stay the system's although `builtin` is on.
     pub system: Vec<String>,
+    /// The commands (and the prompt, with `prompt.enabled`) in every shell, not only in the tabs:
+    /// UnifyTerm does `ut shell enable` when it starts, and `ut shell disable` when this is off.
+    pub everywhere: bool,
 }
 
 impl Default for CommandsConfig {
     fn default() -> Self {
-        Self { builtin: true, system: Vec::new() }
+        Self { builtin: true, system: Vec::new(), everywhere: true }
     }
 }
 
@@ -1545,7 +1548,7 @@ mod tests {
         assert_eq!(config.shell.program, None);
         assert_eq!(
             config.commands,
-            CommandsConfig { builtin: true, system: Vec::new() },
+            CommandsConfig { builtin: true, system: Vec::new(), everywhere: true },
             "UnifyTerm's commands are on"
         );
         assert_eq!(config.history, HistoryConfig { enabled: true, candidates: true, limit: 8 }, "and the history");
@@ -1586,7 +1589,10 @@ mod tests {
             (Some("nu"), &["-l".to_string()][..])
         );
         assert_eq!(config.terminal.scrollback, 500);
-        assert_eq!(config.commands, CommandsConfig { builtin: false, system: vec!["curl".into(), "tar".into()] });
+        assert_eq!(
+            config.commands,
+            CommandsConfig { builtin: false, system: vec!["curl".into(), "tar".into()], everywhere: true }
+        );
         assert_eq!(config.history, HistoryConfig { enabled: true, candidates: false, limit: 3 });
         assert_eq!(config.theme.background.as_deref(), Some("#000000"));
         assert_eq!(parse_color("#1a2B3c"), Some([0x1a, 0x2b, 0x3c]));

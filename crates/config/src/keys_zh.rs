@@ -32,7 +32,7 @@ const SECTIONS: [(&str, &str); 17] = [
 ];
 
 /// Name in the file, Chinese name, Chinese help.
-const ZH: [(&str, &str, &str); 101] = [
+const ZH: [(&str, &str, &str); 102] = [
     ("language.shown", "显示语言", "设置名称和说明用的语言，也告诉插件：en 英文，zh 中文。不设置：跟随系统。"),
     ("font.family", "字体", "字体。"),
     ("font.size", "字号", "字的大小，单位是像素。"),
@@ -100,7 +100,7 @@ const ZH: [(&str, &str, &str); 101] = [
     (
         "prompt.enabled",
         "提示符",
-        "新标签页里由 UnifyTerm 写提示符（光标左边那段）：PowerShell、bash、zsh、fish。关闭：用你自己的。",
+        "新标签页里由 UnifyTerm 写提示符（光标左边那段），commands.everywhere 打开时每个 shell 都是。关闭：用你自己的。",
     ),
     (
         "prompt.style",
@@ -132,6 +132,11 @@ const ZH: [(&str, &str, &str); 101] = [
     ("prompt.shine_every", "流光间隔", "shine 为 loop 时两道光之间的秒数。不设置：4。"),
     ("commands.builtin", "内置命令优先", "在每个 shell 的 PATH 里，UnifyTerm 的命令排在系统的前面。"),
     ("commands.system", "保留系统命令", "即使内置命令优先，这些命令仍用系统的：find、sort。"),
+    (
+        "commands.everywhere",
+        "所有 shell 都用",
+        "命令和提示符在每个 shell 里都有（别的终端、keepane、agent 的）：启动时运行 ut shell enable。",
+    ),
     ("history.enabled", "命令历史", "记下 shell 运行过的命令。关闭：没有 shell 钩子，没有历史文件。"),
     ("history.candidates", "历史候选", "输入时显示以前的命令列表。"),
     ("history.limit", "候选条数", "列表最多显示几条命令。"),
