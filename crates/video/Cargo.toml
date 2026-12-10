@@ -1,0 +1,13 @@
+[package]
+name = "unifyterm-video"
+description = "Videos read through ffmpeg: which files are videos, their first frame, their frames at their pace. For ut view and the window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]

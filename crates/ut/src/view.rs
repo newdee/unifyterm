@@ -330,10 +330,10 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
     }
     let Some(file) = file else { return usage("which file?") };
     let output = if io::stdout().is_terminal() { Output::Terminal } else { Output::Other };
-    if crate::video::is_video(&file) && pages.is_some() {
+    if unifyterm_video::is_video(&file) && pages.is_some() {
         return usage("--pages is for a PDF");
     }
-    if crate::video::is_video(&file) && output == Output::Terminal {
+    if unifyterm_video::is_video(&file) && output == Output::Terminal {
         let (chosen, why) = choose(|name| std::env::var(name).ok(), output);
         let mode = mode.unwrap_or(chosen);
         if verbose && mode == chosen {
@@ -343,8 +343,9 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
         let say = if verbose { crate::video::Say::Choices } else { crate::video::Say::Nothing };
         return crate::video::play(&file, mode, columns, say);
     }
-    let read = if crate::video::is_video(&file) {
-        crate::video::first_frame(&file)
+    let read = if unifyterm_video::is_video(&file) {
+        unifyterm_video::first_frame(std::process::Command::new("ffmpeg"), &file)
+            .map_err(|why| crate::video::said(&why))
     } else {
         std::fs::read(&file).map_err(|error| format!("ut view: {file}: {error}"))
     };

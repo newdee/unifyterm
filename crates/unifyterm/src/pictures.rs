@@ -4,7 +4,8 @@
 //! Only `https` is fetched, at most [`MOST_BYTES`], within [`WAIT`]; only PNG, JPEG, GIF, WebP and
 //! BMP no larger than [`MOST_SIDE`] each way are kept. Nothing about the person is sent: the
 //! address, and `unifyterm/VERSION` as the program. A file on this machine that a plugin's row
-//! names is read too (0.38, [`load_file_apart`]): a picture, or a PDF's first page drawn.
+//! names is read too (0.38, [`load_file_apart`]): a picture, or a PDF's first page drawn; or (0.40) a
+//! video's first frame, which ffmpeg gives (the one the person's shell finds).
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -124,7 +125,8 @@ pub(crate) fn file_key(path: &str) -> String {
 }
 
 /// The file at `path` on this machine as a picture, `pixels` wide when it is drawn here: a picture
-/// as it is, a PDF's first page drawn (as `ut view` draws it). On a thread of its own, as a fetch.
+/// as it is, a PDF's first page drawn (as `ut view` draws it), a video's first frame (0.40, as `ut
+/// view` gives it). On a thread of its own, as a fetch.
 pub(crate) async fn load_file_apart(path: String, pixels: u32) -> Result<Got, String> {
     apart(move || load_file(std::path::Path::new(&path), pixels)).await?
 }
@@ -158,6 +160,10 @@ async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> 
 /// The file at `path` read and checked as [`load_file_apart`] says.
 fn load_file(path: &std::path::Path, pixels: u32) -> Result<Got, String> {
     use std::io::Read as _;
+    // A video is named as one (as `ut view` tells it): ffmpeg reads it, not this.
+    if unifyterm_video::is_video(&path.to_string_lossy()) {
+        return image_of(first_frame(path)?);
+    }
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     file.take(MOST_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
@@ -177,6 +183,17 @@ fn load_file(path: &std::path::Path, pixels: u32) -> Result<Got, String> {
     let mut png = Vec::new();
     page.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).map_err(|error| error.to_string())?;
     image_of(png)
+}
+
+/// The first frame of the video at `path`, as PNG bytes, from the ffmpeg the person's shell finds
+/// (started with no window of its own); why not, with how to install it when it is not there.
+fn first_frame(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let Some(place) = unifyterm_process::place("ffmpeg") else {
+        return Err(unifyterm_video::Unread::NoProgram("ffmpeg").to_string());
+    };
+    let mut ffmpeg = place.command();
+    unifyterm_process::no_window(&mut ffmpeg);
+    unifyterm_video::first_frame(ffmpeg, &path.to_string_lossy()).map_err(|why| why.to_string())
 }
 
 /// The image at `src`, fetched and checked.
@@ -296,6 +313,32 @@ mod tests {
         write!(out, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1)
             .expect("writing to a String");
         out.into_bytes()
+    }
+
+    /// A video is shown by its first frame, when ffmpeg is there (made by it here, 64 × 48); without
+    /// it, the reason says how to install it.
+    #[test]
+    fn a_video_shown_is_its_first_frame() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let video = dir.path().join("clip.mp4");
+        let Some(place) = unifyterm_process::place("ffmpeg") else {
+            let why = load_file(&video, 600).err().unwrap_or_default();
+            assert!(why.starts_with("needs ffmpeg (install: "), "{why}");
+            return;
+        };
+        let made = place
+            .command()
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x48:d=1", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .expect("ffmpeg ran");
+        assert!(made.success(), "a video made");
+        let frame = load_file(&video, 600).expect("its first frame");
+        assert_eq!((frame.width, frame.height), (64, 48), "the frame as it is");
+        let named = dir.path().join("words.webm");
+        std::fs::write(&named, b"not a video").expect("written");
+        let why = load_file(&named, 600).err().unwrap_or_default();
+        assert!(why.contains("ffmpeg found no frame"), "named a video, and not one: {why}");
     }
 
     #[test]

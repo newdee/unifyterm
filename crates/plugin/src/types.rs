@@ -673,7 +673,8 @@ pub struct RowDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// A file on this machine that UnifyTerm shows itself in place of `text` when it can (0.38): a
-    /// picture (PNG, JPEG, GIF, WebP, BMP), or a PDF's first page; a full path, read up to 64 MB.
+    /// picture (PNG, JPEG, GIF, WebP, BMP), a PDF's first page, or (0.40) a video's first frame (by its
+    /// name, as `ut view` tells a video; ffmpeg reads it); a full path, read up to 64 MB.
     /// `text` is shown when the file cannot be shown, and by an older UnifyTerm, which does not
     /// read this.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -8910,6 +8910,7 @@ dependencies = [
  "unifyterm-programs",
  "unifyterm-rich",
  "unifyterm-secrets",
+ "unifyterm-video",
  "ureq",
  "url",
  "windows-sys 0.61.2",
@@ -9053,6 +9054,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "unifyterm-video"
+version = "0.39.0"
+
+[[package]]
 name = "unit-prefix"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9191,6 +9196,7 @@ dependencies = [
  "unifyterm-plugin",
  "unifyterm-programs",
  "unifyterm-secrets",
+ "unifyterm-video",
  "uu_arch",
  "uu_b2sum",
  "uu_base32",

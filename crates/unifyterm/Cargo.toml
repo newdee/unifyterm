@@ -64,6 +64,7 @@ unifyterm-secrets = { path = "../secrets" }
 unifyterm-rich = { path = "../rich" }
 # A PDF a plugin's row names (its details' `file`, 0.38): the first page drawn, as `ut view` draws it.
 unifyterm-pdf = { path = "../pdf" }
+unifyterm-video = { path = "../video" }
 # A link's host, said after it (already in the tree through ureq).
 url = "2"
 # The mail's times, in the local time zone (already in the tree through imap).

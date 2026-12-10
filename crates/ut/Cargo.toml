@@ -152,6 +152,7 @@ globset = "0.4"
 walkdir = "2"
 # ut view FILE.pdf: a PDF's pages drawn as pictures (hayro, shared with the window).
 unifyterm-pdf = { path = "../pdf" }
+unifyterm-video = { path = "../video" }
 # ut md FILE.pdf: a PDF's text as markdown (as smep imports a PDF); its default build is pure Rust, no OCR.
 pdf-inspector = "1.27.2"
 

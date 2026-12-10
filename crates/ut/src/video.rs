@@ -9,17 +9,16 @@
 
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Read as _, Write as _};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use image::{DynamicImage, RgbImage};
+use unifyterm_video::{Probe, Step, Unread, step};
 
 use crate::view::{Mode, rounded};
 
-/// The file names `ut view` plays instead of showing.
-const VIDEO_EXTENSIONS: [&str; 9] = ["mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "flv", "mpg"];
 /// The most frames a second it draws.
 const MOST_FPS: f64 = 30.0;
 /// The image number its frames have in kitty's protocol.
@@ -41,81 +40,6 @@ pub(crate) const NO_FFMPEG: &str = "ut view: playing a video needs ffmpeg and ff
   Windows: winget install Gyan.FFmpeg
   macOS:   brew install ffmpeg
   Linux:   sudo apt install ffmpeg (or your system's package manager)";
-
-/// Whether `file` is named as a video.
-pub(crate) fn is_video(file: &str) -> bool {
-    std::path::Path::new(file)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| VIDEO_EXTENSIONS.iter().any(|known| extension.eq_ignore_ascii_case(known)))
-}
-
-/// The video's first frame, as PNG bytes.
-pub(crate) fn first_frame(file: &str) -> Result<Vec<u8>, String> {
-    let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i", file, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                NO_FFMPEG.to_owned()
-            } else {
-                format!("ut view: ffmpeg: {error}")
-            }
-        })?;
-    if output.stdout.is_empty() {
-        return Err(format!(
-            "ut view: {file}: ffmpeg found no frame: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(output.stdout)
-}
-
-/// What ffprobe says of the video's first stream.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Probe {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) fps: f64,
-}
-
-/// ffprobe's `width,height,avg_frame_rate` line, as `64,64,10/1`.
-pub(crate) fn parse_probe(line: &str) -> Option<Probe> {
-    let mut parts = line.trim().split(',');
-    let width = parts.next()?.parse().ok().filter(|width| *width > 0)?;
-    let height = parts.next()?.parse().ok().filter(|height| *height > 0)?;
-    let rate = parts.next()?;
-    let fps = match rate.split_once('/') {
-        Some((top, bottom)) => top.parse::<f64>().ok()? / bottom.parse::<f64>().ok().filter(|bottom| *bottom > 0.0)?,
-        None => rate.parse().ok()?,
-    };
-    (fps.is_finite() && fps > 0.0).then_some(Probe { width, height, fps })
-}
-
-fn probe(file: &str) -> Result<Probe, String> {
-    let output = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate"])
-        .args(["-of", "csv=p=0", file])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                NO_FFMPEG.to_owned()
-            } else {
-                format!("ut view: ffprobe: {error}")
-            }
-        })?;
-    let said = String::from_utf8_lossy(&output.stdout);
-    let first = said.lines().next().unwrap_or_default();
-    parse_probe(first).ok_or_else(|| {
-        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        format!(
-            "ut view: {file}: no video stream ffprobe can read{}",
-            if why.is_empty() { String::new() } else { format!(": {why}") }
-        )
-    })
-}
 
 /// The size, in pixels, frames are decoded to for `mode` at `columns` wide,
 /// and how many rows of cells they take. Even sizes: ffmpeg wants them.
@@ -140,26 +64,6 @@ pub(crate) fn frame_size(probe: &Probe, mode: Mode, columns: u32) -> ((u32, u32)
             let (width, height) = (even(f64::from(columns)), even(f64::from(columns) * ratio));
             ((width, height), height / 2)
         }
-    }
-}
-
-/// What to do with a frame due at `due` when the next is due at `next`, at `now`.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Step {
-    /// Too early: wait this long, then draw it.
-    Wait(Duration),
-    Draw,
-    /// The next frame is due already: this one is skipped.
-    Drop,
-}
-
-pub(crate) fn step(due: Duration, next: Duration, now: Duration) -> Step {
-    if now >= next {
-        Step::Drop
-    } else if now < due {
-        Step::Wait(due.saturating_sub(now))
-    } else {
-        Step::Draw
     }
 }
 
@@ -245,12 +149,20 @@ pub(crate) enum Say {
     Choices,
 }
 
+/// What `ut view` says when a video was not read: how to install ffmpeg, or what went wrong.
+pub(crate) fn said(why: &Unread) -> String {
+    match why {
+        Unread::NoProgram(_) => NO_FFMPEG.to_owned(),
+        Unread::Failed(why) => format!("ut view: {why}"),
+    }
+}
+
 /// Plays `file` in `mode` (kitty, or a text mode), `columns` wide.
 pub(crate) fn play(file: &str, mode: Mode, columns: u32, say: Say) -> i32 {
-    let probe = match probe(file) {
+    let probe = match unifyterm_video::probe(Command::new("ffprobe"), file) {
         Ok(probe) => probe,
-        Err(message) => {
-            let _ = writeln!(io::stderr(), "{message}");
+        Err(why) => {
+            let _ = writeln!(io::stderr(), "{}", said(&why));
             return TROUBLE;
         }
     };
@@ -270,13 +182,7 @@ pub(crate) fn play(file: &str, mode: Mode, columns: u32, say: Say) -> i32 {
             mode.name()
         );
     }
-    let filter = format!("scale={width}:{height},fps={fps}");
-    let started = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i", file, "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
+    let started = unifyterm_video::decoding(Command::new("ffmpeg"), file, (width, height), fps).spawn();
     let mut ffmpeg = match started {
         Ok(child) => child,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -342,23 +248,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn videos_are_told_by_their_names() {
-        assert!(is_video("clip.MP4"));
-        assert!(is_video("C:/a/b.webm"));
-        assert!(!is_video("photo.png"));
-        assert!(!is_video("mp4"));
-    }
-
-    #[test]
-    fn ffprobe_lines_are_read() {
-        assert_eq!(parse_probe("64,64,10/1\n"), Some(Probe { width: 64, height: 64, fps: 10.0 }));
-        assert_eq!(parse_probe("1920,1080,30000/1001").map(|probe| (probe.fps * 1000.0).round()), Some(29970.0));
-        assert_eq!(parse_probe("64,64,0/0"), None, "no rate");
-        assert_eq!(parse_probe("0,64,25/1"), None);
-        assert_eq!(parse_probe(""), None);
-    }
-
-    #[test]
     fn frames_are_sized_for_the_mode() {
         let wide = Probe { width: 1920, height: 1080, fps: 30.0 };
         assert_eq!(frame_size(&wide, Mode::Kitty, 40), ((320, 180), 11));
@@ -377,41 +266,6 @@ mod tests {
         }
         let small = Probe { width: 64, height: 64, fps: 10.0 };
         assert_eq!(frame_size(&small, Mode::Kitty, 20), ((64, 64), 10), "never larger than the video");
-    }
-
-    /// Frames due every 100 ms; drawing frame `n` takes `costs[n]` ms. Which are drawn.
-    fn played(costs: &[u64]) -> Vec<bool> {
-        let period = Duration::from_millis(100);
-        let mut now = Duration::ZERO;
-        let mut drawn = Vec::new();
-        for (number, cost) in costs.iter().enumerate() {
-            let number = u32::try_from(number).unwrap();
-            let (due, next) = (period * number, period * (number + 1));
-            match step(due, next, now) {
-                Step::Wait(left) => {
-                    now += left + Duration::from_millis(*cost);
-                    drawn.push(true);
-                }
-                Step::Draw => {
-                    now += Duration::from_millis(*cost);
-                    drawn.push(true);
-                }
-                Step::Drop => drawn.push(false),
-            }
-        }
-        drawn
-    }
-
-    #[test]
-    fn frames_keep_the_pace_and_late_ones_are_dropped() {
-        assert_eq!(played(&[10, 10, 10, 10]), [true, true, true, true], "fast enough: every frame");
-        // Frame 1 takes 250 ms: it ends at 350 ms, when frames 2 (200) and 3 (300) are past due.
-        assert_eq!(played(&[10, 250, 10, 10, 10]), [true, true, false, true, true]);
-        assert_eq!(played(&[10, 450, 10, 10, 10, 10]), [true, true, false, false, false, true]);
-        assert_eq!(
-            step(Duration::from_millis(100), Duration::from_millis(200), Duration::from_millis(40)),
-            Step::Wait(Duration::from_millis(60))
-        );
     }
 
     #[test]
