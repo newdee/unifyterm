@@ -116,8 +116,10 @@ try {
         foreach ($key in $lines.Keys) { $all[$key] = $lines[$key] }
         $all
     }
+    # The Chinese voice from the sixth video on (chosen by the owner 2026-12-10: a woman of about 30,
+    # low and mature); the fifth keeps the voice it was made with.
     $narration = if ($Cut -eq 'sixth') { [ordered]@{
-        zh = Get-Spoken 'UnifyTerm 中文旁白' $words6.narration.zh
+        zh = Get-Spoken 'UnifyTerm 中文旁白 成熟' $words6.narration.zh
         en = Get-Spoken 'UnifyTerm English narrator' $words6.narration.en
     } } elseif ($Cut -eq 'fifth') { [ordered]@{
         zh = @{
