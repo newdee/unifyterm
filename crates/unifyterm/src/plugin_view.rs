@@ -1026,6 +1026,8 @@ impl PluginView {
     /// one shown (another view may be there now: the plugin's views changed).
     fn reset_view(&mut self, at: usize, cx: &mut Context<'_, Self>) {
         self.close_log(cx);
+        // A file shown whole was of the view before (a video stops).
+        self.close_preview();
         (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
         // What was said of the view before is not of this one.
         (self.note, self.failed_read) = (None, None);
