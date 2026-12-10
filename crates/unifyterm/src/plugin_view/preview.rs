@@ -286,6 +286,7 @@ impl Preview {
             Shown::Pages { at, count, .. } => format!("page {}/{count}", at + 1),
             Shown::Picture(got) => format!("{} × {}", got.width, got.height),
             Shown::Text { cut: true, .. } => "the first 2 MB".to_owned(),
+            Shown::Text { text, .. } if text.is_empty() => "empty".to_owned(),
             Shown::Failed(_) | Shown::Text { .. } => String::new(),
             Shown::Video(playing) if playing.ended => "ended: Space plays it again".to_owned(),
             Shown::Video(playing) if playing.paused() => "paused: Space plays on".to_owned(),
@@ -293,7 +294,7 @@ impl Preview {
         }
     }
 
-    /// The keys it takes, as said at its top.
+    /// The keys it takes, as the line at the window's foot says them.
     pub(crate) fn keys(&self) -> &'static [(&'static str, &'static str)] {
         match self.kind {
             Some(Kind::Pdf) => &[("j/k", "page"), ("g/G", "first, last"), ("h/Esc", "back"), ("q", "leave")],
@@ -613,11 +614,9 @@ impl PluginView {
         let said = |text: String| div().text_size(px(12.5)).text_color(colors.muted).child(SharedString::from(text));
         let shown = match &preview.shown {
             Shown::Reading => said(format!("Reading {}…", preview.path)).into_any_element(),
-            Shown::Failed(why) => div()
-                .text_size(px(12.5))
-                .text_color(colors.wrong)
-                .child(format!("{}: not shown: {why}", preview.path))
-                .into_any_element(),
+            Shown::Failed(why) => {
+                div().text_size(px(12.5)).text_color(colors.wrong).child(format!("Not shown: {why}")).into_any_element()
+            }
             Shown::Pages { page: Some(page), .. } | Shown::Picture(page) => fitted(page),
             Shown::Pages { page: None, at, .. } => said(format!("Drawing page {}…", at + 1)).into_any_element(),
             Shown::Video(playing) => match &playing.frame {
@@ -739,6 +738,21 @@ mod tests {
 
     fn key(name: &str, typed: Option<char>) -> Key {
         Key { name: name.into(), typed, ctrl: false, shift: false }
+    }
+
+    /// What the line over a preview says of it: the page, a text cut or empty, nothing for one not
+    /// shown (its reason is the page itself).
+    #[test]
+    fn the_line_over_a_preview_says_how_it_is() {
+        let preview = |shown: Shown| Preview { path: "/a/b.txt".into(), kind: None, shown, number: 1 };
+        let text = |text: &str, cut: bool| Shown::Text { format: unifyterm_rich::Format::Text, text: text.into(), cut };
+        assert_eq!(preview(text("", false)).state(), "empty");
+        assert_eq!(preview(text("a", false)).state(), "");
+        assert_eq!(preview(text("a", true)).state(), "the first 2 MB");
+        assert_eq!(preview(Shown::Failed("why".into())).state(), "");
+        let pages = Shown::Pages { bytes: Arc::from(Vec::new()), at: 2, count: 12, page: None };
+        assert_eq!(preview(pages).state(), "page 3/12");
+        assert_eq!(preview(Shown::Reading).name(), "b.txt");
     }
 
     #[test]
