@@ -8880,7 +8880,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "unifyterm"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8919,7 +8919,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-assist"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -8934,7 +8934,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-config"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -8949,7 +8949,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-history"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -8960,7 +8960,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-mail"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8985,7 +8985,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-pdf"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "hayro",
  "image",
@@ -8993,7 +8993,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-plugin"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -9008,7 +9008,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-process"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "log",
  "tempfile",
@@ -9017,7 +9017,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-programs"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "log",
  "serde",
@@ -9027,7 +9027,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-rich"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "ego-tree",
  "pulldown-cmark",
@@ -9039,7 +9039,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-secrets"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -9055,7 +9055,7 @@ dependencies = [
 
 [[package]]
 name = "unifyterm-video"
-version = "0.39.0"
+version = "0.40.0"
 
 [[package]]
 name = "unit-prefix"
@@ -9159,7 +9159,7 @@ dependencies = [
 
 [[package]]
 name = "ut"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
