@@ -4551,8 +4551,9 @@ impl Render for PluginView {
             let _ = window.drop_image(frame);
         }
         // The details made wider or narrower (the window, `<` `>`, the line dragged): their file
-        // drawn again as wide, when it is a page that is drawn to a width.
+        // drawn again as wide, when it is a page that is drawn to a width; a preview's page too.
         self.fit_details_file(cx);
+        self.fit_preview_page(cx);
         self.fetch_shown_pictures(cx);
         // The question before a tab: when it is first drawn (its `y` waits from then).
         let asks_tab = matches!(&self.nav.overlay, Some(inbox::Overlay::Confirm { then: Pending::Tab(_), .. }));

@@ -250,6 +250,8 @@ pub(crate) enum Shown {
         at: usize,
         count: usize,
         page: Option<Got>,
+        /// How wide the page shown, or the one being drawn, is drawn.
+        pixels: u32,
     },
     Picture(Got),
     /// Text, as its format reads it; and whether it is only its first part.
@@ -317,6 +319,8 @@ const LINE_SCROLL: f32 = 40.;
 const PAGE_SHARE: f32 = 0.9;
 /// The widest a PDF's page is drawn, in pixels.
 const PAGE_WIDEST: u32 = 2400;
+/// How much wider or narrower than drawn the room grows before a page is drawn again, in pixels.
+const PAGE_REDRAW_STEP: u32 = 200;
 /// How long the pace of a video waits at most at a time (while it is paused, say), so that it
 /// sees a pause, a page left, at once.
 const VIDEO_LOOK: Duration = Duration::from_millis(40);
@@ -325,7 +329,7 @@ const VIDEO_AHEAD: usize = 2;
 
 /// A file read for a preview, on a thread of its own.
 enum Read {
-    Pages { bytes: Arc<[u8]>, count: usize, page: Got },
+    Pages { bytes: Arc<[u8]>, count: usize, page: Got, pixels: u32 },
     Picture(Got),
     Text { format: unifyterm_rich::Format, text: String, cut: bool },
     Video(unifyterm_video::Probe),
@@ -352,7 +356,7 @@ fn read(path: &str, pixels: u32) -> Result<(Kind, Read), String> {
     let read = match kind {
         Kind::Pdf => {
             let (page, count) = crate::pictures::pdf_page(bytes.clone(), 0, pixels)?;
-            Read::Pages { bytes: Arc::from(bytes), count, page }
+            Read::Pages { bytes: Arc::from(bytes), count, page, pixels }
         }
         Kind::Picture => Read::Picture(crate::pictures::picture_of(bytes)?),
         Kind::Text(format) => {
@@ -419,7 +423,9 @@ impl PluginView {
             Ok((kind, read)) => {
                 preview.kind = Some(kind);
                 preview.shown = match read {
-                    Read::Pages { bytes, count, page } => Shown::Pages { bytes, at: 0, count, page: Some(page) },
+                    Read::Pages { bytes, count, page, pixels } => {
+                        Shown::Pages { bytes, at: 0, count, page: Some(page), pixels }
+                    }
                     Read::Picture(got) => Shown::Picture(got),
                     Read::Text { format, text, cut } => Shown::Text { format, text, cut },
                     Read::Video(probe) => {
@@ -537,13 +543,14 @@ impl PluginView {
         match asked {
             Asked::Back => self.close_preview(),
             Asked::Page(step) => {
-                if let Shown::Pages { bytes, at, count, page } = &mut preview.shown {
+                let wanted = self.page_pixels();
+                if let Some(Preview { shown: Shown::Pages { bytes, at, count, page, pixels }, number, .. }) =
+                    &mut self.preview
+                {
                     let to = page_after(*at, *count, step);
                     if to != *at {
-                        *at = to;
-                        *page = None;
-                        let (bytes, number, pixels) = (Arc::clone(bytes), preview.number, self.page_pixels());
-                        Self::draw_page(bytes, (number, to), pixels, cx);
+                        (*at, *page, *pixels) = (to, None, wanted);
+                        Self::draw_page(Arc::clone(bytes), (*number, to), wanted, cx);
                     }
                 }
             }
@@ -588,8 +595,13 @@ impl PluginView {
             let _ = this.update(cx, |this, cx| {
                 let Some(preview) = this.preview.as_mut().filter(|preview| preview.number == number) else { return };
                 match (&mut preview.shown, got) {
-                    // Only the page still asked for: turned on meanwhile, the later one is drawn.
-                    (Shown::Pages { at: shown, page, .. }, Ok((got, _))) if *shown == at => *page = Some(got),
+                    // Only the page still asked for, as wide as asked last: turned on or made wider
+                    // meanwhile, the later one is drawn.
+                    (Shown::Pages { at: shown, page, pixels: asked, .. }, Ok((got, _)))
+                        if *shown == at && *asked == pixels =>
+                    {
+                        *page = Some(got);
+                    }
                     (Shown::Pages { at: shown, .. }, Err(why)) if *shown == at => {
                         this.note = Some((format!("page {}: {why}", at + 1), Tone::Wrong));
                     }
@@ -599,6 +611,20 @@ impl PluginView {
             });
         })
         .detach();
+    }
+
+    /// A PDF's page drawn again when the room is much wider or narrower than it was drawn for (the
+    /// window made larger): until then the page drawn before stays, fitted.
+    pub(super) fn fit_preview_page(&mut self, cx: &mut Context<'_, Self>) {
+        let wanted = self.page_pixels();
+        let Some(Preview { shown: Shown::Pages { bytes, at, pixels, .. }, number, .. }) = &mut self.preview else {
+            return;
+        };
+        if pixels.abs_diff(wanted) < PAGE_REDRAW_STEP {
+            return;
+        }
+        *pixels = wanted;
+        Self::draw_page(Arc::clone(bytes), (*number, *at), wanted, cx);
     }
 
     /// The preview, in place of the view: the file's name, how it is, its keys; then the file.
@@ -750,7 +776,7 @@ mod tests {
         assert_eq!(preview(text("a", false)).state(), "");
         assert_eq!(preview(text("a", true)).state(), "the first 2 MB");
         assert_eq!(preview(Shown::Failed("why".into())).state(), "");
-        let pages = Shown::Pages { bytes: Arc::from(Vec::new()), at: 2, count: 12, page: None };
+        let pages = Shown::Pages { bytes: Arc::from(Vec::new()), at: 2, count: 12, page: None, pixels: 600 };
         assert_eq!(preview(pages).state(), "page 3/12");
         assert_eq!(preview(Shown::Reading).name(), "b.txt");
     }
