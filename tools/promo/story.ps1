@@ -173,13 +173,16 @@ Start-Process pwsh -ArgumentList "-NoProfile -Command Start-Sleep 6; New-Item -I
     }
 
     # 3. ut setting, shown in Chinese: the prompt found and turned on, its light once; a new tab shows it.
-    if (Wanted 's03') {
+    # In Chinese for the Chinese film (its words say the settings are in Chinese), in English for the other.
+    foreach ($one in @(@{ shot = 's03'; shown = 'zh'; search = '提示符' }, @{ shot = 's03-en'; shown = 'en'; search = 'prompt' })) {
+        if (-not (Wanted $one.shot)) { continue }
         $script:frame = 0
+        $k = $one.shot
         New-Repo "${drive}:\order-api"
-        $keys = 'cd order-api{ENTER}cls{ENTER}{WAIT:800}' + (Shots 's03' 4) + (Typed 's03' 'ut setting') + '{ENTER}' + (Shots 's03' 14) + '/' + (Shots 's03' 3) +
-            (Typed 's03' '提示符' 200) + (Shots 's03' 12) + '{ENTER}' + (Shots 's03' 6) + '{ENTER}' + (Shots 's03' 16) + '{KEY:Q}' + (Shots 's03' 4) +
-            '{KEY:CTRL+SHIFT+T}' + (Shots 's03' 12) + (Typed 's03' 'cd order-api') + '{ENTER}' + (Shots 's03' 14) + (Typed 's03' 'git log --oneline -1') + '{ENTER}' + (Shots 's03' 30)
-        try { Record 's03' ((Theme 'clay') + "[language]`nshown = `"zh`"`n") $keys } finally { Remove-Item "${drive}:\order-api" -Recurse -Force -ErrorAction SilentlyContinue }
+        $keys = 'cd order-api{ENTER}cls{ENTER}{WAIT:800}' + (Shots $k 4) + (Typed $k 'ut setting') + '{ENTER}' + (Shots $k 14) + '/' + (Shots $k 3) +
+            (Typed $k $one.search 200) + (Shots $k 12) + '{ENTER}' + (Shots $k 6) + '{ENTER}' + (Shots $k 16) + '{KEY:Q}' + (Shots $k 4) +
+            '{KEY:CTRL+SHIFT+T}' + (Shots $k 12) + (Typed $k 'cd order-api') + '{ENTER}' + (Shots $k 14) + (Typed $k 'git log --oneline -1') + '{ENTER}' + (Shots $k 30)
+        try { Record $k ((Theme 'clay') + "[language]`nshown = `"$($one.shown)`"`n") $keys } finally { Remove-Item "${drive}:\order-api" -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
     # 7. A command written on a Mac, pasted into PowerShell: grep, sort and head are UnifyTerm's.
