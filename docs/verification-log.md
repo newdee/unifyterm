@@ -1,5 +1,22 @@
 # 验收记录
 
+## 2026-12-16 · PowerShell 7 里打错的命令名又能就地改正
+
+录故事片 s09 时看到：在 pwsh 7.6 里输入 `dokcer logs …`，报"找不到命令"，却没有出现改正的卡片。
+
+定性：
+- 根源：`helper.rs` 的 `not_found` 按 shell 的原话认"找不到命令"。PowerShell 7 说 "is not recognized as **a name of** a cmdlet"，Windows PowerShell 5.1 说 "as **the name of** a cmdlet"，规则只认后者。pwsh 报的退出码不是 127，所以 PowerShell 7 里本地改正从来不出现。测试里那句是编的（"not recognized as a cmdlet"），不是 shell 的原话，所以没抓住。
+- 个性，边界遗漏：认这句话的只有这一处（全仓搜 "not recognized"、"command not found"：`helper.rs` 一处，`assist/src/reads.rs` 只是注释）。就地补上 "a name of"，测试换成两种 PowerShell 的原话（本机 pwsh 7.6.11、powershell 5.1 实际输出）。
+- 根治的方向（没做）：不认文字，让 PowerShell 的提示符钩子报 `CommandNotFoundException`；这要改钩子和协议，现在的规则已覆盖英文和中文的原话。
+
+会不会引入新 bug：只放宽了一个词组，原来认的几种说法（cmd、bash、中文、127）测试照旧通过；这句话只在找不到命令时出现。
+
+1. 机制通路（干净 1）：把规则改回原样，新测试失败（1 过 1 败）；改回来通过。实机（s09，临时数据目录）：`dokcer logs order-api --since 8h` 回车后出现卡片"'dokcer' is no command; 'docker' is one keystroke away"，回车放到输入行，没有运行。
+2. 边界（干净 2）：测试里 8 种说法（pwsh 7、5.1、cmd、bash、异常名、两句中文、退出码 127）都认；`ls: cannot access` 不认。
+3. 可复现（干净 3）：unifyterm 全部测试 379 过、0 失败、1 忽略；clippy `-D warnings` 0 个错误；fmt 干净。
+
+连续三轮干净，验收通过。
+
 ## 2026-12-16 · 插件视图：表格行刷新后详情和行图表跟着更新；图表标题写行名不写行号
 
 录故事片时看到两处：checks 插件按 `c` 后上面一行已是 `up 2`，详情还是 `down`，图表没有新点，挪一下光标才变；图表标题写"of creport-api"（AWS 插件写"of pdefault"），是行的 id。
