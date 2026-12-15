@@ -500,7 +500,7 @@ impl Default for AiConfig {
     }
 }
 
-/// The sidebar with the agents keepane watches (Ctrl-Shift-A).
+/// The sidebar with the agents keepane watches (Ctrl-Shift-J, `keys.agents`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentsConfig {
