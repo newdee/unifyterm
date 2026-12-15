@@ -102,6 +102,22 @@ pub(crate) enum Seen {
     No,
 }
 
+/// When what follows the row at the cursor (its details, the chart below) is asked for: only when it
+/// is another row than the one shown (the cursor moved), or again (the rows were read again, the
+/// details shown again: what they say may have changed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowRead {
+    OfAnother,
+    Again,
+}
+
+impl RowRead {
+    /// Whether what follows `row` is asked for, `had` being the row of what shows (none: nothing shows).
+    fn asks(self, had: Option<&str>, row: &str) -> bool {
+        self == Self::Again || had != Some(row)
+    }
+}
+
 /// What a confirmation does on `y`: runs the plugin's action as it was when asked (on what was
 /// chosen then, with what was written), or opens the tab an action's answer asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -602,8 +618,8 @@ impl PluginView {
                     .item
                     .clone()
                     .map(|item| if self.log.title.is_empty() { item } else { self.log.title.clone() }),
-                ViewKind::Chart => self.chart.item.clone(),
-                ViewKind::Timeline => self.timeline.item.clone(),
+                ViewKind::Chart => self.chart.item.as_deref().map(|item| self.item_name(item)),
+                ViewKind::Timeline => self.timeline.item.as_deref().map(|item| self.item_name(item)),
                 ViewKind::Inbox | ViewKind::Agenda | ViewKind::Table | ViewKind::Sources | ViewKind::Unknown => None,
             }
         };
@@ -825,14 +841,17 @@ impl PluginView {
         self.current_view().and_then(View::chart_below).filter(|_| self.chart_spec().is_some())
     }
 
-    /// The chart under the table read: of the row at the cursor when it follows the row (read again
-    /// only when that row is another), else of the whole view.
-    fn read_chart_below(&mut self, cx: &mut Context<'_, Self>) {
+    /// The chart under the table read: of the row at the cursor when it follows the row (of the same
+    /// row: only [`RowRead::Again`], in place, what shows staying until the series come), else of the
+    /// whole view.
+    fn read_chart_below(&mut self, when: RowRead, cx: &mut Context<'_, Self>) {
         match self.chart_below() {
             Some(unifyterm_plugin::manifest::Follows::Row) => {
-                let row = self.table.current(&self.table_shown()).map(|row| row.id.clone());
-                if row.is_some() && (row != self.chart.item || self.chart.series.is_empty()) {
-                    self.chart_of(row, cx);
+                let Some(row) = self.table.current(&self.table_shown()).map(|row| row.id.clone()) else { return };
+                if self.chart.item.as_ref() != Some(&row) || self.chart.series.is_empty() {
+                    self.chart_of(Some(row), cx);
+                } else if when.asks(self.chart.item.as_deref(), &row) {
+                    self.read_series(cx);
                 }
             }
             Some(_) => self.read_series(cx),
@@ -1119,9 +1138,9 @@ impl PluginView {
                 let at = this.table.cursor_place(&shown).unwrap_or(before);
                 this.table.put(&shown, at);
                 reveal(&this.rows_scroll, at, table::ROW_HEIGHT);
-                this.read_details(cx);
+                this.read_details(RowRead::Again, cx);
                 if this.chart_below() == Some(unifyterm_plugin::manifest::Follows::Row) {
-                    this.read_chart_below(cx);
+                    this.read_chart_below(RowRead::Again, cx);
                 }
                 this.read_stats_of_row(cx);
             }
@@ -1342,16 +1361,18 @@ impl PluginView {
         });
     }
 
-    /// Asks for the details of the row at the cursor, when the view has them, they show, and they
-    /// are not those already read.
-    fn read_details(&mut self, cx: &mut Context<'_, Self>) {
+    /// Asks for the details of the row at the cursor, when the view has them and they show: of
+    /// another row only ([`RowRead::OfAnother`], the cursor moved), or again ([`RowRead::Again`], the
+    /// rows were read again: the row may have changed). Details that came the same as those shown
+    /// change nothing (their file is not read again).
+    fn read_details(&mut self, when: RowRead, cx: &mut Context<'_, Self>) {
         let Some(view) = self.current_view().filter(|view| view.details).map(|view| view.id.clone()) else { return };
         if self.table.open == table::Open::Hidden {
             return;
         }
         let shown = self.table_shown();
         let Some(id) = self.table.current(&shown).map(|row| row.id.clone()) else { return };
-        if self.table.details.as_ref().is_some_and(|(had, _)| *had == id) {
+        if !when.asks(self.table.details.as_ref().map(|(had, _)| had.as_str()), &id) {
             return;
         }
         self.table.details_asked += 1;
@@ -1360,8 +1381,11 @@ impl PluginView {
             if asked == this.table.details_asked
                 && let Ok(Answer::Row(details)) = this.read_said(Read::Details, got)
             {
-                this.table.details = Some((id, details));
-                this.show_details_file(cx);
+                let came = Some((id, details));
+                if this.table.details != came {
+                    this.table.details = came;
+                    this.show_details_file(cx);
+                }
             }
         });
     }
@@ -1753,14 +1777,14 @@ impl PluginView {
             Some(table::Asked::Details) if view.details => {
                 self.table.open =
                     if self.table.open == table::Open::Shown { table::Open::Hidden } else { table::Open::Shown };
-                // Shown again after the cursor moved: the row at the cursor's details.
-                self.read_details(cx);
+                // Shown again: the row at the cursor's details as they are now.
+                self.read_details(RowRead::Again, cx);
             }
             Some(table::Asked::Line(by)) if view.details => {
                 // The details shown first, where they are hidden: what moves is what is seen.
                 if self.table.open == table::Open::Hidden {
                     self.table.open = table::Open::Shown;
-                    self.read_details(cx);
+                    self.read_details(RowRead::Again, cx);
                 }
                 let share = table::share_moved(self.details_width(), self.table_room(), by);
                 self.move_details_line(share, cx);
@@ -1805,8 +1829,8 @@ impl PluginView {
         self.table.put(&shown, at);
         reveal(&self.rows_scroll, at, table::ROW_HEIGHT);
         if self.table.current(&shown).map(|row| row.id.clone()) != was {
-            self.read_details(cx);
-            self.read_chart_below(cx);
+            self.read_details(RowRead::OfAnother, cx);
+            self.read_chart_below(RowRead::OfAnother, cx);
             self.read_stats_of_row(cx);
         }
         true
@@ -1911,6 +1935,11 @@ impl PluginView {
                     .unwrap_or_else(|| id.clone())
             })
             .collect()
+    }
+
+    /// The row `id` by its first cell, as the table shows it (not in the table: by its id).
+    fn item_name(&self, id: &str) -> String {
+        self.row_names(&[id.to_owned()]).into_iter().next().unwrap_or_else(|| id.to_owned())
     }
 
     /// The rows marked, in the order shown (those the search hides after them).
@@ -2036,7 +2065,7 @@ impl PluginView {
         }
         if self.is_table() {
             self.table.aim(id);
-            self.read_details(cx);
+            self.read_details(RowRead::OfAnother, cx);
             return;
         }
         if self.is_log() {
@@ -3301,8 +3330,8 @@ impl PluginView {
                     let shown = this.table_shown();
                     this.table.put(&shown, place);
                     this.nav.zone = Zone::List;
-                    this.read_details(cx);
-                    this.read_chart_below(cx);
+                    this.read_details(RowRead::OfAnother, cx);
+                    this.read_chart_below(RowRead::OfAnother, cx);
                     this.read_stats_of_row(cx);
                     cx.notify();
                 });
@@ -3539,7 +3568,7 @@ impl PluginView {
             let on = at == self.chart.range;
             chip(range.clone(), if on { colors.ink } else { colors.muted }, on)
         });
-        let of = self.chart.item.clone().map_or_default(|item| format!("of {item}"));
+        let of = self.chart.item.as_deref().map_or_default(|item| format!("of {}", self.item_name(item)));
         let head = div()
             .flex()
             .flex_none()
@@ -4651,6 +4680,17 @@ fn listed_at(views: &[View], shown: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_follows_the_row_is_asked_for_of_another_row_or_when_nothing_shows_and_again_always() {
+        // The cursor moved: of another row, or nothing yet, only (as before).
+        assert!(!RowRead::OfAnother.asks(Some("a"), "a"), "the same row's: not again");
+        assert!(RowRead::OfAnother.asks(Some("a"), "b"));
+        assert!(RowRead::OfAnother.asks(None, "a"), "nothing shows: asked");
+        // The rows read again: the same row's again too (it may have changed).
+        assert!(RowRead::Again.asks(Some("a"), "a"));
+        assert!(RowRead::Again.asks(Some("a"), "b"));
+    }
 
     #[test]
     fn a_line_out_of_sight_is_scrolled_to_the_least_up_or_down_and_one_in_sight_not_at_all() {
