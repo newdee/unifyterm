@@ -126,7 +126,7 @@ fn not_found(output: &str, exit: Option<i32>) -> bool {
     static WORDS: OnceLock<Regex> = OnceLock::new();
     let words = WORDS.get_or_init(|| {
         Regex::new(
-            r"(?i)not recognized as (the name of )?a cmdlet|is not recognized as an internal or external command|command not found|CommandNotFoundException|识别为 cmdlet|不是内部或外部命令|未找到命令",
+            r"(?i)not recognized as ((the|a) name of )?a cmdlet|is not recognized as an internal or external command|command not found|CommandNotFoundException|识别为 cmdlet|不是内部或外部命令|未找到命令",
         )
         .expect("the pattern is valid")
     });
@@ -427,7 +427,9 @@ mod tests {
     #[test]
     fn not_found_is_read_from_the_output_in_each_shell_s_words() {
         for output in [
-            "gti: The term 'gti' is not recognized as a cmdlet, function, script file, or executable program.",
+            // PowerShell 7, then Windows PowerShell 5.1, as they say it.
+            "gti: The term 'gti' is not recognized as a name of a cmdlet, function, script file, or executable program.",
+            "gti : The term 'gti' is not recognized as the name of a cmdlet, function, script file, or operable program.",
             "'gti' is not recognized as an internal or external command,",
             "bash: gti: command not found",
             "CommandNotFoundException",
