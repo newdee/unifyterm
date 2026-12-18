@@ -20,7 +20,7 @@ use unifyterm_process::Started;
 
 use crate::host::Host;
 use crate::manifest::Manifest;
-use crate::types::InitializeParams;
+use crate::types::{InitializeParams, StartedFor};
 use crate::wire::{self, Call, Incoming, Initialize, LINE_MOST, Notice, Shutdown};
 
 /// How long the plugin may take to answer `initialize`.
@@ -44,6 +44,22 @@ impl std::fmt::Display for NoAnswer {
 }
 
 impl std::error::Error for NoAnswer {}
+
+/// A plugin started for keepane's web page that did not say back it knows what that is
+/// (`startedFor: "web"` in its hello): run so, it would show nothing and write the window's files.
+/// It is ended, and not started again until asked: the person updates it first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outdated {
+    pub name: String,
+}
+
+impl std::fmt::Display for Outdated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} does not know the web page (it did not say startedFor \"web\"): update it", self.name)
+    }
+}
+
+impl std::error::Error for Outdated {}
 
 /// A call the plugin answered with an error: its reason (`message`), which a form shows as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +218,12 @@ impl Client {
             }
         };
         match offered.check() {
+            Ok((manifest, _))
+                if params.started_for == StartedFor::Web && manifest.started_for != Some(StartedFor::Web) =>
+            {
+                client.shutdown();
+                Err(Outdated { name: manifest.name }.into())
+            }
             Ok((manifest, left_out)) => {
                 client.manifest = manifest;
                 Ok((client, left_out))

@@ -34,6 +34,9 @@ pub(crate) const USAGE: &str = "usage: ut plugin                    the plugins 
        ut plugin source list        the same
        ut plugin source add SOURCE [--yes]  a GitHub repository (OWNER/REPO) or the address of a plugins.json
        ut plugin source remove SOURCE  take a source away
+       ut plugin serve              the plugins' views for keepane's web page: JSON-RPC on the
+                                    standard input and output, until the input ends
+       ut plugin schema             the JSON Schema of the plugin protocol and of serve's messages
 
 --yes does not ask (and is needed when not on a terminal).
 
@@ -296,6 +299,12 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
         text.push_str("  (none)\n");
     }
     let actions = width_of(ID_LEAST, m.actions.iter().map(|action| action.id.as_str()));
+    // An action's keys, as `- h`; none: `-`.
+    let keys_of = |action: &unifyterm_plugin::manifest::Action| {
+        let keys: Vec<&str> = action.every_key().collect();
+        if keys.is_empty() { "-".to_owned() } else { keys.join(" ") }
+    };
+    let keys_width = m.actions.iter().map(|action| keys_of(action).chars().count()).max().unwrap_or(1);
     for action in &m.actions {
         let on = match action.on {
             Scope::View => "view",
@@ -303,7 +312,7 @@ pub(crate) fn describe(name: &str, looked: &Looked) -> String {
             Scope::Thread => "thread",
             Scope::Message => "message",
         };
-        let key = action.key.as_deref().unwrap_or("-");
+        let key = padded(&keys_of(action), keys_width);
         let asks = action.confirm.as_ref().map_or_default(|ask| format!("  asks \"{ask}\""));
         let sends = if action.sends { "  sends" } else { "" };
         let many = if action.many { "  on every row marked" } else { "" };
@@ -428,6 +437,35 @@ type Look = dyn Fn(&str, &[String], &Plugin, &Path, &str, Host) -> Result<Looked
 fn host_of(name: &str, config: &Config, data: &Path) -> Host {
     let secrets = Keeper::at(data.join(unifyterm_secrets::FILE), &config.secrets.key_command);
     Host::new(name, Some(secrets))
+}
+
+/// The plugins of the settings `settings`, as `ut plugin serve` starts them for keepane's web page:
+/// each greeted as the window greets it (its folder in `data`, its settings and proxy, the
+/// language, the settings told to every plugin), its secrets the data directory's. The font is
+/// not told: the web page draws with its own.
+fn served(settings: &Path, data: &Path) -> Result<Vec<unifyterm_plugin::serve::Served>> {
+    let config = Config::load(settings)?;
+    Ok(config
+        .plugins
+        .iter()
+        .map(|(name, plugin)| {
+            let mut params = InitializeParams::from_host(
+                env!("CARGO_PKG_VERSION"),
+                folder(data, name),
+                plugin.settings_json(),
+                &plugin.proxy,
+                &config.language.shown.tag(),
+            );
+            params.host.settings = config.to_plugins();
+            params.started_for = StartedFor::Web;
+            unifyterm_plugin::serve::Served {
+                name: name.clone(),
+                command: plugin.command.clone(),
+                params,
+                host: host_of(name, &config, data),
+            }
+        })
+        .collect())
 }
 
 /// Runs `ut plugin` with the settings file `settings` and the data directory `data`; `look` starts
@@ -803,6 +841,31 @@ pub(crate) fn main(args: &[OsString]) -> i32 {
     let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
     let paths =
         crate::setting::file_path(None).and_then(|settings| Ok((settings, unifyterm_history::data_directory()?)));
+    // Needs no settings: the types' own.
+    if args == ["schema"] {
+        let _ = io::stdout().write_all(unifyterm_plugin::schema::schema(env!("CARGO_PKG_VERSION")).as_bytes());
+        return 0;
+    }
+    // Spoken with on the standard input and output, which are not a person's.
+    if args == ["serve"] {
+        return match paths.and_then(|(settings, data)| served(&settings, &data)) {
+            Ok(plugins) => {
+                let log = Box::new(io::stderr());
+                unifyterm_plugin::serve::serve(
+                    plugins,
+                    env!("CARGO_PKG_VERSION"),
+                    io::stdin().lock(),
+                    Box::new(io::stdout()),
+                    log,
+                );
+                0
+            }
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "ut plugin serve: {error:#}");
+                TROUBLE
+            }
+        };
+    }
     let outcome = paths.and_then(|(settings, data): (PathBuf, PathBuf)| {
         let mut stdin = io::stdin().lock();
         // A question is asked only of a person: piped words are no answer.

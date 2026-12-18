@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::client::{Client, NoAnswer};
+use crate::client::{Client, NoAnswer, Outdated};
 use crate::host::{Host, Open};
 use crate::manifest::Manifest;
 use crate::types::{
@@ -219,6 +219,12 @@ pub fn run(spec: &Spec, stop: &Stop, asks: &Receiver<Request>, tell: &mut dyn Fn
                     Ran::Ended => "it ended".to_owned(),
                     Ran::Stuck(why) => why,
                 }
+            }
+            // One that does not know what it was started for is not started again: the person
+            // updates it first (`plugin/start` asks again).
+            Err(error) if error.downcast_ref::<Outdated>().is_some() => {
+                tell(Event::Down { why: format!("{error:#}"), again_in: None });
+                return;
             }
             Err(error) => format!("{error:#}"),
         };

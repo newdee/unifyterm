@@ -15,14 +15,15 @@ pub const ASK_WAIT: Duration = Duration::from_secs(120);
 pub const MESSAGE_MOST: usize = 500;
 
 /// What the plugin asks with.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Asked {
     pub message: String,
 }
 
 /// The person's answer.
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
+#[schemars(rename = "ConfirmAnswer")]
 pub enum Answer {
     Yes,
     No,
@@ -31,7 +32,7 @@ pub enum Answer {
 }
 
 /// What the plugin is given back.
-#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Answered {
     pub answer: Answer,
 }

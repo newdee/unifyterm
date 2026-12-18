@@ -329,6 +329,8 @@ const PLUGIN: Command = Command {
             ],
             ..LEAF
         },
+        Command { name: "serve", about: "the plugins' views for keepane's web page, on stdin and stdout", ..LEAF },
+        Command { name: "schema", about: "the JSON Schema of the plugin protocol and of serve", ..LEAF },
     ],
     ..LEAF
 };

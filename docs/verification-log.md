@@ -1,5 +1,36 @@
 # 验收记录
 
+## 2026-12-18 · `ut plugin serve`、`ut plugin schema`、web 启动方式，协议加 `keys`、`copy`、`of`（0.41.0）
+
+keepane 的网页要显示插件的视图（用户在频道里说"先聊好了再做"，设计稿 `docs/plan-plugin-serve.md`）。
+
+做了什么：
+- `unifyterm_plugin::serve`：JSON-RPC 桥。`hello` 先说；`plugins/list`、`plugin/start`、`plugin/stop`、`plugin/call`（13 个读方法和 `action/run`，其余 -32003）；动作在清单和视图里才转，要确认的没有 `confirmed` 回 -32005 并给出确认文字；动作期间插件要开的放进回答的 `opens`（网址带 `local`、路径带 `folder`），之后来的作为 `plugin/notice` 的 `host/open`；`file/get` 的路径必须在插件目录里；`badge`、`notify` 不转，`host/log` 写标准错误。一个请求一个线程，插件之间不互相等。
+- 插件以 `startedFor: "web"` 启动；不回 `"startedFor": "web"` 的插件不用（`client::Outdated`，运行时不重启，状态 `outdated`，只有 `plugin/start` 再试）。
+- `unifyterm_plugin::schema` 和 `ut plugin schema`：schemars 从类型生成，键排序、`\n`、末尾一个换行；路径字段带 `x-ut-path`；提交为 `docs/plugin-schema.json`，测试比对。
+- 协议：动作的 `keys`（检查后 `key` 是第一个、`keys` 是全部，冲突按每个键查）、回答的 `copy`（窗口写剪贴板）、`open.of` 和 `items/list`、`rows/list`、`stats/get` 的 `of`（窗口记住，切视图清掉）。`StartedFor` 认不出的值读成 `Other`。
+- 假插件：被以 web 启动时回 `"web"`；`--no-web` 装作旧插件。
+
+过程中发现并修掉的（都先定性）：
+- `ut` 的 `main` 在整个分发期间拿着标准输出的锁（`main.rs` 的 `ut()`）：serve 只有 `hello` 有回答，其余从别的线程写的回答全卡住。共性：所有子命令都在这把锁下，只是别的子命令都只在主线程写。结构问题：锁只该在自己写的 4 个分支里拿。改了之后其余子命令自己拿锁，行为不变。
+- 一行不是 UTF-8 就当作输入结束：serve 的输入、`ut mcp` 的输入、插件标准错误的读取（读停了以后插件写满管道会卡住）三处同一个写法。结构问题：收拢成 `wire::lines`（按字节读到换行、非 UTF-8 换成 U+FFFD、超过 `LINE_MOST` 的一行跳过），插件标准输出原来的 `read_lines` 也改用它（行为不变）。
+- 两个动作重叠时，后一个清掉前一个收集的 `opens`，前一个答完又把标志清了，后一个的 `opens` 变成通知：改成计数；`send` 失败时不计数（原来会一直挂着）。
+- `Hello.client` 写着"给日志用"却没人读：现在写进日志。
+
+会不会引入新 bug：窗口、`ut mcp`、`ut plugin check` 启动插件的参数不是 `web`，Outdated 的检查不生效。插件没给 `of` 时窗口的请求和以前一样（字段不发）。`key` 单个的插件，检查后 `keys` 是 `[key]`，按键、帮助、冲突检查结果不变（原有测试照旧通过）。
+
+1. 代码正确与并发（不计数）：读 serve.rs 发现动作重叠丢 `opens`、`send` 失败计数挂住；fmt 有差异。修掉，加测试 `two_actions_at_once_each_get_what_they_opened`。
+2. 静态一致（不计数）：`Hello.client` 声明了没人读；README 的命令表缺 `serve`、`schema`。修掉。另给 `ut` 的集成测试加 60 秒看门狗（锁回来时测试失败而不是挂住）。
+3. 机制通路（干净，但下一轮发现问题，清零）：9 个变异（重叠计数、确认、Outdated 检查、Outdated 被调用重启、`opens`、`badge` 转发、路径标记、第二个键、标准输出锁）全部被测试的断言抓住（第一次 `badge` 的变异写法编译不过，是检查脚本的错，改写后单独重跑被抓住）。
+4. 边界与退化输入（不计数）：真 `ut.exe` 喂空行、`garbage`、`[]`、字符串 id、null id、缺 `method`、`params: []`、`bridge: 2`、不存在的插件、非 UTF-8 的一行：非 UTF-8 那行之后全部没有回答，进程退出码 0。修掉（见上），加测试 3 个（`wire`、serve、`ut mcp` 各一）。
+5. 边界（干净 1）：同样的输入重跑，10 个请求都有回答，非 UTF-8 那行回 -32700 后继续读。unifyterm-plugin 126 过（单元 79、client 17、其余 13、serve 8、containers 9），ut 164 过，unifyterm 插件相关 161 过；clippy `-D warnings` 0 个，fmt 干净。
+6. 可复现（干净 2）：`ut plugin schema` 连跑 3 次，SHA-256 相同；`docs/plugin-schema.json` 0 个 CR、末尾 `\n`；serve、plugin_serve、mcp 三组测试连跑 3 次都通过（8/5/2）。
+7. 不变量在每个入口（干净 3）：启动插件的入口只有 `Client::start`（runtime、tools、look 三处调用，全经 `greet` 的 Outdated 检查）；`ActionRunParams` 没有 flatten 字段，`confirmed` 不转给插件；窗口里 3 处列表请求都带 `of`，侧栏计数那处故意不带；动作只按 `key` 认键的只剩一个测试。全部测试重跑，结果同第 5 轮。
+
+另：真插件冒烟（ut-plugins 今天构建的 procs、docker、syslog，临时设置和数据目录）：三个都 `running`，第一个视图 `rows/list` 有回答，标准错误 0 行，输入结束后退出码 0。
+
+连续三轮干净，验收通过。
+
 ## 2026-12-16 · PowerShell 7 里打错的命令名又能就地改正
 
 录故事片 s09 时看到：在 pwsh 7.6 里输入 `dokcer logs …`，报"找不到命令"，却没有出现改正的卡片。

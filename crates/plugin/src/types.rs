@@ -10,12 +10,13 @@ use serde::{Deserialize, Serialize};
 pub type Millis = i64;
 
 /// UnifyTerm's first message: who it is, and what the plugin has to work with.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
     pub protocol: u32,
     pub host: HostInfo,
     /// The folder that is the plugin's own: what it keeps, the files it hands over.
+    #[schemars(extend("x-ut-path" = true))]
     pub data_dir: PathBuf,
     /// `[plugins.NAME.settings]`, as the settings file has it.
     #[serde(default)]
@@ -31,7 +32,7 @@ pub struct InitializeParams {
 }
 
 /// What UnifyTerm starts a plugin for.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum StartedFor {
     /// The window: its views, its counts and notes.
@@ -41,6 +42,14 @@ pub enum StartedFor {
     Check,
     /// `ut mcp`: its tools, for an agent.
     Tools,
+    /// `ut plugin serve` (0.41): what keepane's web page asks, answered there and then; it keeps
+    /// no loop, no long-lived connection, no file of the window's. A plugin that knows it says so
+    /// in its hello (`Manifest::started_for`); one that does not is not used for the web.
+    Web,
+    /// A word this version does not know (a later UnifyTerm's): read, not refused.
+    #[serde(other)]
+    #[schemars(skip)]
+    Other,
 }
 
 impl InitializeParams {
@@ -68,7 +77,7 @@ impl InitializeParams {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HostInfo {
     pub name: String,
@@ -92,7 +101,7 @@ pub struct HostInfo {
 }
 
 /// `items/list`: a page of a view's list.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsListParams {
     pub view: String,
@@ -105,9 +114,14 @@ pub struct ItemsListParams {
     /// Where the page before ended (`next` of its answer); none: from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Whose rows these are (0.41): the `of` of the action's `open` that brought the person to
+    /// this view (a search's hits, a job's runs), until another `open` changes it; none when the
+    /// view was opened as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsList {
     pub items: Vec<Item>,
@@ -117,7 +131,7 @@ pub struct ItemsList {
 }
 
 /// A row of a list: a chat, a notification, a ticket.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub id: String,
@@ -136,7 +150,7 @@ pub struct Item {
 
 /// A word on a row ("urgent", a group's name), in one of the theme's colors when given.
 /// A plain string is a tag without a color.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(from = "TagForm")]
 pub struct Tag {
     pub text: String,
@@ -145,7 +159,7 @@ pub struct Tag {
 }
 
 /// The two ways a tag may be written.
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum TagForm {
     Text(String),
@@ -170,7 +184,7 @@ impl From<TagForm> for Tag {
 /// Sorting and the search read `text` only; as a tree, the icon is after the indent and the fold.
 /// A plain string is words without an icon. Before 0.38 UnifyTerm drew such an object as nothing:
 /// send it only to a host at least 0.38 (`initialize`'s `host.version`).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TextCell {
     pub text: String,
@@ -184,7 +198,7 @@ pub struct TextCell {
 
 /// One of the theme's colors, by name: UnifyTerm draws it as the theme in use has it, so a
 /// plugin looks right in every theme, dark or light. A name this version does not know is no color.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Color {
     Red,
@@ -197,7 +211,7 @@ pub enum Color {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Waiting {
     /// The newest message is someone else's.
@@ -207,14 +221,14 @@ pub enum Waiting {
 }
 
 /// `thread/get`: one item's messages.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadGetParams {
     pub view: String,
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
     pub id: String,
@@ -227,7 +241,7 @@ pub struct Thread {
     pub draft: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub id: String,
@@ -278,7 +292,7 @@ impl Message {
         }
     }
 }
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileInfo {
     pub name: String,
@@ -286,7 +300,7 @@ pub struct FileInfo {
 }
 
 /// `file/get`: a message's file, written by the plugin into its own folder.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileGetParams {
     pub view: String,
@@ -295,9 +309,10 @@ pub struct FileGetParams {
     pub index: u32,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileGot {
+    #[schemars(extend("x-ut-path" = true))]
     pub path: PathBuf,
 }
 
@@ -318,7 +333,7 @@ impl FileGot {
 }
 
 /// `action/run`: an action the person chose (and confirmed, when it asks).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionRunParams {
     pub action: String,
@@ -340,7 +355,7 @@ pub struct ActionRunParams {
 }
 
 /// What a form's field was given: text, or the people of a `people` field.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum FormValue {
     Text(String),
@@ -354,7 +369,7 @@ impl Default for FormValue {
 }
 
 /// `events/list`: an agenda view's events between two times.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventsListParams {
     pub view: String,
@@ -366,14 +381,14 @@ pub struct EventsListParams {
     pub filter: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventsList {
     pub events: Vec<Event>,
 }
 
 /// An event of a calendar. Its actions (accept, decline) are the plugin's, on `item`: the event's id.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
     pub id: String,
@@ -400,7 +415,7 @@ pub struct Event {
 }
 
 /// An answer to an invitation: the person's, or one of the people's.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Answer {
     #[default]
@@ -414,7 +429,7 @@ pub enum Answer {
 }
 
 /// Someone: of an event, or offered by `people/suggest`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Person {
     pub name: String,
@@ -427,20 +442,20 @@ pub struct Person {
 }
 
 /// `people/suggest`: the people whose name or address has `query` in it, as a `people` field is typed.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeopleSuggestParams {
     pub query: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeopleSuggested {
     pub people: Vec<Person>,
 }
 
 /// What the person wrote: the people it goes to, and the words.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Compose {
     #[serde(default)]
@@ -452,7 +467,7 @@ pub struct Compose {
     pub body: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionDone {
     /// A line to show: what came of it.
@@ -468,18 +483,32 @@ pub struct ActionDone {
     /// UnifyTerm reads it, draws it and turns its pages (a PDF's pages, a picture, a video played,
     /// Markdown, JSON or other text); `h` or Esc goes back. An older UnifyTerm does not read this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-ut-path" = true))]
     pub preview: Option<String>,
+    /// Words to copy (0.41): UnifyTerm puts them on its side's clipboard (the window: this
+    /// machine's; keepane's web page: the phone's), so the plugin need not write a clipboard that
+    /// may not be the person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+/// Where an action's answer takes the person: a view, and in it a row to choose (`item`), or whose
+/// rows to show (`of`, 0.41: a search's hits, a job's runs; asked for with every list of the view
+/// until another `open` changes it). For a log, a chart or a timeline, `item` is what it is of, as
+/// before. A plugin gives `of` without `item` to a UnifyTerm 0.41 or later only: an older one
+/// needs `item`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemRef {
     pub view: String,
-    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
 /// A command to run in a new tab, shown in full in the question asked before it runs.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TabOpen {
     /// After the plugin's name in the tab's title.
@@ -491,7 +520,7 @@ pub struct TabOpen {
 }
 
 /// `rows/list`'s answer: a page of a table.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RowsList {
     pub rows: Vec<Row>,
@@ -515,7 +544,7 @@ fn whole_counts<'de, D: serde::Deserializer<'de>>(
 }
 
 /// A row of a table: its cells by column id, read as the column's kind says.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub id: String,
@@ -529,7 +558,7 @@ pub struct Row {
 }
 
 /// `stats/get` (0.25): the line of numbers over a view, of the whole view or of one row.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsGetParams {
     pub view: String,
@@ -538,10 +567,13 @@ pub struct StatsGetParams {
     /// The row at the cursor, when the numbers follow it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// Whose rows the view shows (0.41), as `rows/list` is given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
 /// `stats/get`'s answer.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsList {
     #[serde(default)]
@@ -549,7 +581,7 @@ pub struct StatsList {
 }
 
 /// One number of the line: its label, and its value read as a table's cell of `kind` is.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Stat {
     pub label: String,
@@ -572,7 +604,7 @@ pub struct Stat {
 pub const STATS_MOST: usize = 12;
 
 /// `spans/list` (0.26): a timeline's rows.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpansListParams {
     pub view: String,
@@ -584,7 +616,7 @@ pub struct SpansListParams {
 }
 
 /// `spans/list`'s answer.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpansList {
     #[serde(default)]
@@ -592,7 +624,7 @@ pub struct SpansList {
 }
 
 /// A row of a timeline: its segments of states, and the row it is under.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpanRow {
     pub id: String,
@@ -606,7 +638,7 @@ pub struct SpanRow {
 }
 
 /// A stretch of time in one state; no end: it goes on now.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
     pub start: Millis,
@@ -627,7 +659,7 @@ pub const SEGMENTS_MOST: usize = 500;
 pub const TREND_MOST: usize = 120;
 
 /// How a whole row is marked: faint (stopped, done), or its first cell in one of the theme's colors.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(from = "String", into = "String")]
 pub enum RowTone {
     Faint,
@@ -655,14 +687,14 @@ impl From<RowTone> for String {
 }
 
 /// `row/get`: one row of a table, shown beside it.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RowGetParams {
     pub view: String,
     pub id: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RowDetails {
     #[serde(default)]
@@ -683,6 +715,7 @@ pub struct RowDetails {
     /// `text` is shown when the file cannot be shown, and by an older UnifyTerm, which does not
     /// read this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-ut-path" = true))]
     pub file: Option<String>,
 }
 
@@ -696,7 +729,7 @@ impl RowDetails {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailField {
     pub label: String,
@@ -704,7 +737,7 @@ pub struct DetailField {
 }
 
 /// `log/open`: a log view's stream begins (again).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogOpenParams {
     pub view: String,
@@ -718,7 +751,7 @@ pub struct LogOpenParams {
     pub since: Option<Millis>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogOpened {
     /// What its `log/lines` and `log/ended` name.
@@ -731,7 +764,7 @@ pub struct LogOpened {
 }
 
 /// `log/close`: the stream is no longer shown.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogCloseParams {
     pub stream: String,
@@ -741,14 +774,14 @@ pub struct LogCloseParams {
 pub const LOG_LINES_MOST: usize = 1000;
 
 /// `log/lines`: lines of an open stream, oldest first.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogLines {
     pub stream: String,
     pub lines: Vec<LogLine>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogLine {
     #[serde(default)]
@@ -763,7 +796,7 @@ pub struct LogLine {
 }
 
 /// How much a log line matters.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Trace,
@@ -777,7 +810,7 @@ pub enum Level {
 }
 
 /// `series/list`: a chart's series, between `from` and `to` when its x is time and it has ranges.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesListParams {
     pub view: String,
@@ -792,7 +825,7 @@ pub struct SeriesListParams {
     pub to: Option<Millis>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesList {
     #[serde(default)]
@@ -806,7 +839,7 @@ pub struct SeriesList {
 }
 
 /// A series: its points as `[x, y]`, in the order of x.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Series {
     pub id: String,
@@ -818,7 +851,7 @@ pub struct Series {
     pub points: Vec<[f64; 2]>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartMark {
     pub x: f64,
@@ -829,7 +862,7 @@ pub struct ChartMark {
 }
 
 /// `chart/points`: new points of a chart's series, to go after the ones it has.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPoints {
     pub view: String,
@@ -837,7 +870,7 @@ pub struct ChartPoints {
     pub series: Vec<SeriesPoints>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesPoints {
     pub id: String,
@@ -846,7 +879,7 @@ pub struct SeriesPoints {
 }
 
 /// `log/ended`: the stream has ended (the container stopped), and why.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEnded {
     pub stream: String,
@@ -855,7 +888,7 @@ pub struct LogEnded {
 }
 
 /// `badge`: the number by the plugin in the row of tabs.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Badge {
     pub view: String,
@@ -863,7 +896,7 @@ pub struct Badge {
 }
 
 /// `notify`: something new, said at the window's foot (and to `on_new`).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Notify {
     pub view: String,
@@ -875,7 +908,7 @@ pub struct Notify {
 }
 
 /// `view/changed`: what UnifyTerm shows of a view is old; read it again (only `items`, when given).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewChanged {
     pub view: String,
@@ -884,7 +917,7 @@ pub struct ViewChanged {
 }
 
 /// `status`: the line at the view's top ("synced 10:42", "signed out").
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub text: String,
@@ -892,7 +925,7 @@ pub struct Status {
     pub tone: Tone,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Tone {
     #[default]
@@ -906,7 +939,7 @@ pub enum Tone {
 /// with `secret/get`).
 /// A number or a yes/no the plugin gives is read as its words: one such field does not make the
 /// whole list unreadable.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(untagged, from = "SourceRead")]
 pub enum SourceValue {
     Secret { secret: String },
@@ -914,7 +947,7 @@ pub enum SourceValue {
 }
 
 /// A field as a plugin may write it.
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum SourceRead {
     Secret { secret: String },
@@ -935,7 +968,7 @@ impl From<SourceRead> for SourceValue {
 }
 
 /// Where a source comes from: the settings (read only here), or added here.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceFrom {
     Settings,
@@ -947,14 +980,14 @@ pub enum SourceFrom {
 }
 
 /// `sources/list` (0.21): the entries of a sources view.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourcesListParams {
     pub view: String,
 }
 
 /// One of the person's own entries: its fields by id, where it comes from, how it is.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
     pub id: String,
@@ -972,7 +1005,7 @@ pub struct Source {
     pub count: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourcesList {
     #[serde(default)]
@@ -983,7 +1016,7 @@ pub struct SourcesList {
 }
 
 /// An entry an agent proposed: its fields (no secret), and the agent, as it named itself.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Proposal {
     pub id: String,
@@ -994,7 +1027,7 @@ pub struct Proposal {
 }
 
 /// `sources/propose` (0.22): an entry an agent proposes; the person takes it or not.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceProposeParams {
     pub view: String,
@@ -1002,14 +1035,14 @@ pub struct SourceProposeParams {
     pub by: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceProposed {
     pub id: String,
 }
 
 /// `sources/decline` (0.22): the person did not take the proposal `id`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceDeclineParams {
     pub view: String,
@@ -1017,7 +1050,7 @@ pub struct SourceDeclineParams {
 }
 
 /// `sources/add`: an entry the person gave, its secret fields already kept by UnifyTerm.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceAddParams {
     pub view: String,
@@ -1027,7 +1060,7 @@ pub struct SourceAddParams {
     pub proposal: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceAdded {
     pub id: String,
@@ -1036,7 +1069,7 @@ pub struct SourceAdded {
 }
 
 /// `sources/update`: the fields that may be changed, as the person left them.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceUpdateParams {
     pub view: String,
@@ -1045,7 +1078,7 @@ pub struct SourceUpdateParams {
 }
 
 /// `sources/remove`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRemoveParams {
     pub view: String,
@@ -1053,21 +1086,21 @@ pub struct SourceRemoveParams {
 }
 
 /// What `sources/update` and `sources/remove` answer: a line to show, if any.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceDone {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 /// `host/log`: a line for UnifyTerm's log.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Log {
     pub text: String,
 }
 
 /// `tool/call`: one of the plugin's tools, called by an agent through `ut mcp`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallParams {
     /// As the manifest names it (without the `<plugin>_` agents see).
@@ -1078,7 +1111,7 @@ pub struct ToolCallParams {
 }
 
 /// `tool/call`'s answer, as an MCP tool's: its text, and whether it failed.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDone {
     #[serde(default)]
@@ -1092,7 +1125,7 @@ pub struct ToolDone {
 }
 
 /// A piece of a tool's answer. Only text is passed on to agents.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolText {
     #[serde(rename = "type")]
@@ -1102,14 +1135,14 @@ pub struct ToolText {
 }
 
 /// `secret/get`, `secret/delete`: one of the plugin's own secrets, by its name.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretName {
     pub name: String,
 }
 
 /// `secret/get`'s answer: the secret, none when none is kept.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretGot {
     #[serde(default)]
@@ -1117,7 +1150,7 @@ pub struct SecretGot {
 }
 
 /// `secret/set`: keeps `value` as the plugin's secret `name` (sealed, apart from other plugins').
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretSet {
     pub name: String,
@@ -1127,12 +1160,13 @@ pub struct SecretSet {
 /// `host/open`, shortly after the person ran one of the plugin's actions: exactly one of an
 /// address for the system's browser (a sign-in page) and, since 0.35, a file or folder for the
 /// program the system opens it with (UnifyTerm starts it, so it stays when the plugin stops).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HostOpen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-ut-path" = true))]
     pub path: Option<String>,
 }
 
@@ -1302,6 +1336,26 @@ mod tests {
         assert!(serde_json::to_value(ActionRunParams::default()).expect("written").get("items").is_none());
         let opened: LogOpened = serde_json::from_str(r#"{"stream":"s1"}"#).expect("fewest fields");
         assert!(opened.sources.is_empty() && opened.title.is_empty());
+    }
+
+    #[test]
+    fn copy_of_and_a_later_start_are_read_and_an_older_answer_still_is() {
+        let done: ActionDone =
+            serde_json::from_str(r#"{"copy":"ssh root@example.com","open":{"view":"runs","of":"build"}}"#)
+                .expect("0.41");
+        assert_eq!(done.copy.as_deref(), Some("ssh root@example.com"));
+        let open = done.open.expect("where it goes");
+        assert_eq!((open.view.as_str(), open.item.as_deref(), open.of.as_deref()), ("runs", None, Some("build")));
+        let older: ActionDone = serde_json::from_str(r#"{"open":{"view":"log","item":"a1"}}"#).expect("before 0.41");
+        assert_eq!(older.open.expect("there").of, None);
+        assert!(serde_json::to_value(ActionDone::default()).expect("written").get("copy").is_none());
+        let asked = ItemsListParams { view: "runs".into(), of: Some("build".into()), ..ItemsListParams::default() };
+        assert_eq!(serde_json::to_value(&asked).expect("written")["of"], serde_json::json!("build"));
+        let unasked = ItemsListParams { view: "runs".into(), ..ItemsListParams::default() };
+        assert!(serde_json::to_value(&unasked).expect("written").get("of").is_none(), "not sent when none");
+        let later: StartedFor = serde_json::from_str(r#""somewhere-later""#).expect("read, not refused");
+        assert_eq!(later, StartedFor::Other);
+        assert_eq!(serde_json::to_value(StartedFor::Web).expect("written"), serde_json::json!("web"));
     }
 
     #[test]

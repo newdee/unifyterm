@@ -1129,6 +1129,14 @@
                 ]
               }
             ]
+          },
+          {
+            "name": "serve",
+            "description": "the plugins' views for keepane's web page, on stdin and stdout"
+          },
+          {
+            "name": "schema",
+            "description": "the JSON Schema of the plugin protocol and of serve"
           }
         ]
       },

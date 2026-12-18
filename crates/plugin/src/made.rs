@@ -167,6 +167,7 @@ fn read(client: &mut Client, arguments: &Value) -> Result<String, String> {
         filter: filter.clone(),
         query: text_of(arguments, "query"),
         cursor: text_of(arguments, "cursor"),
+        of: None,
     };
     // A refusal as the plugin wrote it: the agent corrects itself by it.
     let failed = |error: anyhow::Error| format!("{:#}", as_written(error));
@@ -175,7 +176,7 @@ fn read(client: &mut Client, arguments: &Value) -> Result<String, String> {
         (None, _) | (Some(Follows::View | Follows::Unknown), Some(_)) => String::new(),
         (Some(follows), item) => {
             let item = item.clone().filter(|_| follows == Follows::Row);
-            let asked = StatsGetParams { view: view.id.clone(), filter: filter.clone(), item };
+            let asked = StatsGetParams { view: view.id.clone(), filter: filter.clone(), item, of: None };
             // Numbers not given are said in their place: the rows are read all the same.
             match client.call::<GetStats>(&asked) {
                 Ok(list) => stats_text(&list.stats),

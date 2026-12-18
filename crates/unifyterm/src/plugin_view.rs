@@ -280,6 +280,9 @@ pub(crate) struct PluginView {
     /// How many lists, and conversations, have been asked for: an answer to one asked before the
     /// last is of what no longer shows (another view, another item), and is let go.
     lists_asked: u64,
+    /// Whose rows the view shown lists (0.41): the `of` of the action's `open` that brought the
+    /// person here, asked for with each of its lists and numbers; none once another view is shown.
+    of: Option<String>,
     threads_asked: u64,
     /// The last conversation asked that the plugin answered: below the asked, one is being read.
     threads_answered: u64,
@@ -377,6 +380,7 @@ impl PluginView {
             note: None,
             failed_read: None,
             lists_asked: 0,
+            of: None,
             threads_asked: 0,
             threads_answered: 0,
             stream: ScrollHandle::new(),
@@ -696,6 +700,7 @@ impl PluginView {
             view: view.id.clone(),
             filter: view.filters.get(self.filter).cloned(),
             item: item.clone(),
+            of: self.of.clone(),
         };
         self.stats.asked += 1;
         self.stats.asked_at = Some(std::time::Instant::now());
@@ -781,6 +786,7 @@ impl PluginView {
             filter: view.filters.get(self.filter).cloned(),
             query: self.nav.searching.clone().filter(|query| !query.is_empty()),
             cursor: None,
+            of: self.of.clone(),
         };
         self.lists_asked += 1;
         let asked = self.lists_asked;
@@ -1047,7 +1053,7 @@ impl PluginView {
         self.close_log(cx);
         // A file shown whole was of the view before (a video stops).
         self.close_preview();
-        (self.view, self.filter, self.chosen, self.thread) = (at, 0, None, None);
+        (self.view, self.filter, self.chosen, self.thread, self.of) = (at, 0, None, None, None);
         // What was said of the view before is not of this one.
         (self.note, self.failed_read) = (None, None);
         // Nothing of the view before stays; what was asked of it is still counted, so its answers
@@ -1119,6 +1125,7 @@ impl PluginView {
             filter: view.filters.get(self.filter).cloned(),
             query: self.nav.searching.clone().filter(|query| !query.is_empty()),
             cursor: if page == table::Page::More { self.table.next.clone() } else { None },
+            of: self.of.clone(),
         };
         if page == table::Page::More && params.cursor.is_none() {
             return;
@@ -2469,7 +2476,7 @@ impl PluginView {
     /// A key of the plugin's own: the action it names in `zone`; whether there was one.
     fn action_key(&mut self, zone: Zone, key: &Key, cx: &mut Context<'_, Self>) -> bool {
         let Some(typed) = key.typed else { return false };
-        let found = self.actions_in(zone).into_iter().find(|action| action.key.as_deref() == Some(&*typed.to_string()));
+        let found = self.actions_in(zone).into_iter().find(|action| action.runs_on(&typed.to_string()));
         let Some(action) = found.cloned() else { return false };
         if action.on != Scope::View && self.chosen_now().is_none() {
             let why = if self.is_agenda() {
@@ -2540,11 +2547,19 @@ impl PluginView {
         match got {
             Ok(Answer::Action(done)) => {
                 // What it opens, or the tab it asks for, says what came of it; else its word, or "done".
+                let noted = done.note.is_some();
                 self.note = match done.note {
                     Some(note) => Some((note, Tone::Fine)),
                     None if done.open.is_some() || done.tab.is_some() || done.preview.is_some() => None,
                     None => Some(("done".into(), Tone::Fine)),
                 };
+                // Words to copy (0.41): on this machine's clipboard, said when the plugin said nothing.
+                if let Some(text) = done.copy {
+                    if !noted {
+                        self.note = Some((format!("copied {} characters", text.chars().count()), Tone::Fine));
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
                 // A form went: closed (a newer one, of another action, stays).
                 if sent.form.is_some() && self.filling.as_ref().is_some_and(|filling| filling.to.action == sent.action)
                 {
@@ -2580,38 +2595,37 @@ impl PluginView {
                     return;
                 }
                 // What it opens may be in another view: that view first, then its list.
-                let open = done.open.map(|open| (self.views().iter().position(|view| view.id == open.view), open.item));
-                if let Some((Some(at), _)) = &open {
+                let open = done
+                    .open
+                    .map(|open| (self.views().iter().position(|view| view.id == open.view), open.item, open.of));
+                if let Some((Some(at), _, of)) = &open {
                     self.switch_view(*at, cx);
+                    // Whose rows the view lists (0.41), until another `open` says otherwise.
+                    self.of.clone_from(of);
                 }
                 if self.is_log() {
-                    if let Some((_, item)) = open {
-                        self.log_of(Some(item), cx);
+                    if let Some((_, item, _)) = open {
+                        self.log_of(item, cx);
                     }
                     return;
                 }
                 if self.is_chart() {
                     match open {
-                        Some((_, item)) => self.chart_of(Some(item), cx),
+                        Some((_, item, _)) => self.chart_of(item, cx),
                         None => self.read_series(cx),
                     }
                     return;
                 }
                 if self.is_timeline() {
                     match open {
-                        Some((_, item)) => self.timeline_of(Some(item), cx),
+                        Some((_, item, _)) => self.timeline_of(item, cx),
                         None => self.read_spans(cx),
                     }
                     return;
                 }
                 self.read_list(cx);
-                match open {
-                    Some((_, item)) => self.choose(item, cx),
-                    None => {
-                        if let Some(id) = self.chosen.clone() {
-                            self.choose(id, cx);
-                        }
-                    }
+                if let Some(id) = open.and_then(|(_, item, _)| item).or_else(|| self.chosen.clone()) {
+                    self.choose(id, cx);
                 }
             }
             Ok(_) => self.note = Some(("the plugin answered something else".into(), Tone::Wrong)),
@@ -2775,7 +2789,7 @@ fn command_words(command: &[String]) -> String {
 fn keys_given(actions: &[&Action], taken: &[unifyterm_plugin::keys::Taken]) -> Vec<(String, String)> {
     actions
         .iter()
-        .filter_map(|action| Some((action.key.clone()?, action.title.clone())))
+        .flat_map(|action| action.every_key().map(|key| (key.to_owned(), action.title.clone())))
         .filter(|(key, _)| !taken.iter().any(|taken| key_is(key, taken.key)))
         .collect()
 }
@@ -2933,7 +2947,11 @@ fn plugin_key_lines(manifest: &Manifest) -> Vec<(String, String)> {
         .actions
         .iter()
         .filter_map(|action| {
-            let key = action.key.clone()?;
+            let keys: Vec<&str> = action.every_key().collect();
+            if keys.is_empty() {
+                return None;
+            }
+            let key = keys.join(" ");
             let asks = if asked_first(action).is_some() { " (asks first)" } else { "" };
             let taken = clashes
                 .iter()
@@ -4154,7 +4172,8 @@ impl PluginView {
                     .chain(self.actions_in(Zone::Side))
                     .filter(|action| action.input == Some(Input::Compose))
                     .filter_map(|action| {
-                        action.key.as_ref().map(|key| format!("{key} {}", action.title.to_lowercase()))
+                        let keys: Vec<&str> = action.every_key().collect();
+                        (!keys.is_empty()).then(|| format!("{} {}", keys.join(" "), action.title.to_lowercase()))
                     })
                     .collect();
                 ("", "", keys.join(" · "))
@@ -4861,6 +4880,7 @@ mod tests {
             id: "a".into(),
             title: "Restart".into(),
             key: Some("r".into()),
+            keys: vec![],
             on: Scope::Item,
             views: vec![],
             sends,

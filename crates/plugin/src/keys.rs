@@ -386,27 +386,34 @@ impl fmt::Display for Clash {
 pub fn taken_in(manifest: &Manifest) -> Vec<Clash> {
     let mut clashes = Vec::new();
     for action in &manifest.actions {
-        let Some(key) = action.key.as_deref().and_then(one_char) else { continue };
-        let stands_on = manifest.views.iter().filter(|view| action.views.is_empty() || action.views.contains(&view.id));
-        for view in stands_on {
-            let parts = parts_of(view, action.on);
-            for part in parts {
-                if let Some(found) = taken_at_of(view, *part).into_iter().find(|taken| taken.key == key) {
-                    clashes.push(Clash {
-                        action: action.id.clone(),
-                        key,
-                        view: view.id.clone(),
-                        kind: view.kind,
-                        part: *part,
-                        everywhere: parts.len() == 1,
-                        does: found.does,
-                    });
-                }
-            }
+        for key in action.every_key().filter_map(one_char) {
+            taken_for(manifest, action, key, &mut clashes);
         }
     }
     clashes
 }
+
+/// The clashes of `action`'s key `key`, in each view and part it stands on, added to `clashes`.
+fn taken_for(manifest: &Manifest, action: &crate::manifest::Action, key: char, clashes: &mut Vec<Clash>) {
+    let stands_on = manifest.views.iter().filter(|view| action.views.is_empty() || action.views.contains(&view.id));
+    for view in stands_on {
+        let parts = parts_of(view, action.on);
+        for part in parts {
+            if let Some(found) = taken_at_of(view, *part).into_iter().find(|taken| taken.key == key) {
+                clashes.push(Clash {
+                    action: action.id.clone(),
+                    key,
+                    view: view.id.clone(),
+                    kind: view.kind,
+                    part: *part,
+                    everywhere: parts.len() == 1,
+                    does: found.does,
+                });
+            }
+        }
+    }
+}
+
 fn one_char(key: &str) -> Option<char> {
     let mut chars = key.chars();
     let first = chars.next()?;
@@ -622,6 +629,21 @@ mod tests {
         plain.components.clear();
         assert_eq!(taken_of(&plain, Scope::Item), taken(ViewKind::Table, Scope::Item));
         assert!(taken_at(ViewKind::Table, Part::Chart).is_empty(), "a part a kind has not");
+    }
+
+    #[test]
+    fn every_key_of_an_action_is_checked_not_only_its_first() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "protocol": 1, "name": "procs", "title": "Procs", "version": "0",
+            "views": [{"id": "procs", "title": "Processes", "kind": "table", "columns": [{"id": "a", "title": "A"}],
+                       "components": [{"type": "table"}, {"type": "chart"}],
+                       "chart": {"type": "line", "x": {"kind": "time"}, "y": {"kind": "share"}}}],
+            "actions": [{"id": "zero", "title": "Zero", "key": "q", "keys": ["q", "z"], "on": "view"}]
+        }))
+        .expect("a manifest");
+        let (manifest, _) = manifest.check().expect("used");
+        let keys: Vec<char> = taken_in(&manifest).iter().map(|clash| clash.key).collect();
+        assert!(keys.contains(&'z'), "z, its second key, is said taken: {keys:?}");
     }
 
     #[test]

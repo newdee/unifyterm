@@ -96,7 +96,7 @@
 
 `ut md` 由插件调用、输出给插件自己读时（不是终端），默认不加样式；加 `--color=always` 才有 Markdown 主题的颜色。插件进程没有终端可问深浅，按深色终端选颜色。
 
-`startedFor`（第二期加，旧插件不认识会跳过）：`window` 窗口（视图、计数、提示）、`check` 是 `ut plugin check`/`add`（打个招呼就结束）、`tools` 是 `ut mcp` 为 agent 启动的（只用它的工具，不必收新消息）。
+`startedFor`（第二期加，旧插件不认识会跳过）：`window` 窗口（视图、计数、提示）、`check` 是 `ut plugin check`/`add`（打个招呼就结束）、`tools` 是 `ut mcp` 为 agent 启动的（只用它的工具，不必收新消息）、`web` 是 `ut plugin serve` 为 keepane 的网页启动的（0.41，见 `plan-plugin-serve.md`：只回答网页问的，不跑自己的循环，不写窗口的文件）。认识 `web` 的插件在 hello 的回答（清单）里写 `"startedFor": "web"`；不写的，serve 当它不认识网页，不用它（状态 `outdated`，不自动重启）。宿主读到不认识的 `startedFor`（以后的版本加的）照常读，不拒绝。
 
 ## 五、视图类型（宿主来画）
 
@@ -222,7 +222,9 @@
 
 ## 六、动作
 
-插件在清单里声明动作：`{id, title, key, on: view|item|thread|message, views, sends, confirm, input}`（`views`：只在这几个视图里有，空则每个视图都有）。
+插件在清单里声明动作：`{id, title, key, keys, on: view|item|thread|message, views, sends, confirm, input}`（`views`：只在这几个视图里有，空则每个视图都有）。
+
+- `keys`（0.41，ut-plugins 2026-12-18 提）：一个动作可以有几个键，如 `"keys": ["-", "h"]`，每个键的规则和 `key` 相同（冲突检查、`ut plugin check`、帮助都按每个键算）。`key` 和 `keys` 都写时取两者合起来，`key` 在前，重复的只算一次；宿主检查清单后，`key` 是第一个键，`keys` 是全部。`keys` 里有一个不是单个键的，整个动作不收（同 `key`）。旧宿主只读 `key`，所以插件看 `host.version` 0.41.0 及以后再删掉只为多一个键而加的别名动作。
 
 - `key` 是在那个区里按的键；和宿主自己的键冲突时，宿主的键优先，帮助里写明哪个没生效。
   - 在哪个区按（0.19；0.20.2 改）：`on: item` 在行上（表格的行、日志的行、图表、日历的事件、inbox 的列表），`on: thread`/`message` 在会话里（只有 inbox 有），`on: view` 在这个视图的每个部位都能按：视图列表、行、会话，都在 NORMAL 模式下，正在输入时不算（ut-plugins 2026-12-02 提：RSS 的 `a`、`R` 原来要先按 `1` 回到视图列表）。同一个键的先后：先是 UnifyTerm 在这个部位自己的键，再是这个部位的动作（行上的 item 动作、会话里的 thread/message 动作），最后是视图的动作。所以 GitHub 的 `a`（approve，在会话里）在会话里仍然优先。
@@ -241,11 +243,13 @@
 - `confirm`：宿主先弹确认框，按 `y` 才执行。**会发出东西的动作必须带 `confirm`**（宿主检查：动作有 `sends: true` 却没有 `confirm` 的，宿主拒绝这个动作）。
 - `input: "compose"`：宿主打开写的区（收件人、正文，和邮件一样；第一期只有正文，收件人等 `people/suggest` 一起做）；会话有 `draft` 时，开始回复就把草稿放进写的区（0.12）；`input: {form}`：宿主打开这张表单。
   - 只有这个视图里有带 `input: "compose"` 的动作（不论 `on`），才画写的区，才有区域 [4]（`4` 键、Tab、帮助里的那一组）。没有的视图（RSS 的文章只读）会话占满整个高度，`4` 不起作用。插件发 `manifest/changed` 加了这种动作，就跟着有（0.20.1，ut-plugins 2026-12-02 提）。
-- 执行：宿主 → 插件 `action/run` `{action, view, item, message, compose}` → `{note, open}`
+- 执行：宿主 → 插件 `action/run` `{action, view, item, message, compose}` → `{note, open, tab, preview, copy}`
   - `compose`：`{to, cc, subject, body}`，只有写的动作才带。发到哪里（`view` `item` `message`）按开始写的那一刻定，之后换了选中的会话也不变；换会话时没发出去的回复丢掉（和邮件一样），新写的留着。
   - `items`（第五期）：表格里标记了几行、动作写了 `many: true` 时，是这几行的 id（`item` 仍是光标所在的那行）。旧插件不认识它，所以只有声明了 `many` 的动作才会收到。
 - 回答里的 `tab`（第五期，用户定的推荐做法）：`{title, command: ["kubectl", "exec", "-it", "api-7f9c", "--", "sh"]}`。宿主先问"开一个标签页运行：……？"（命令原样写出），按 `y` 才在新标签页里运行它，标签页标题是插件名加 `title`。只在用户按了这个动作之后、作为它的回答才收；插件本来就以用户的权限运行，这一步不多给权限，只是让人看得见、先同意。`command` 为空的不收。
 - 回答里的 `preview`（0.40 起，ut-plugins 2026-12-10 提）：`{"preview": "<这台机器上文件的完整路径>"}`。宿主在视图的位置上整页显示这个文件，视图本身不动：PDF 一页一页看，`j`/`k`（或 `PgDn`/`PgUp`）翻页、`g`/`G` 第一页和最后一页，上面写"page 3/12"；图片缩到视图里；视频不带声音播放，`Space` 暂停和继续，播完停在最后一帧，再按 `Space` 从头播（要 ffmpeg，没有时说怎么装）；Markdown、JSON 和别的文字整篇显示，`j`/`k` 滚动、`Space` 一页、`g`/`G` 到头到尾。`h` 或 `Esc` 回到视图，光标还在原来那行；`q` 照旧离开插件页。不是完整路径的不读，说"not a full path"。打开预览时不再显示"done"。`Enter` 在表格里已经是"显示或隐藏详情"，不另作他用。旧版不认识这个字段，照旧只显示 `note`，所以插件可以同时写 `note`。
+- 回答里的 `copy`（0.41，ut-plugins 2026-12-18 提）：`{"copy": "要复制的文字"}`。宿主把它放进自己那边的剪贴板：窗口放进这台电脑的剪贴板，插件没写 `note` 时在底部说 "copied N characters"；`ut plugin serve` 原样转给 keepane，由网页放进手机的剪贴板。旧宿主不认识 `copy`，所以插件看 `host.version` 0.41.0 及以后才用它，更早的照旧自己写剪贴板。
+- 回答里 `open` 的 `of`（0.41，ut-plugins 2026-12-18 提）：`{"open": {"view": "hits", "of": "<搜索 id>"}}`，意思是"去这个视图，看这个东西的行"（一次搜索的结果、一个任务的运行记录）；`open.item` 意思不变：在列表里选中这一行。宿主记住这个 `of`，之后对这个视图的 `items/list`、`rows/list`、`stats/get` 都带上它，直到下一次 `open` 换掉它；切到别的视图再切回来（没经过 `open`）时不带。插件没收到 `of` 时退回原来的做法（如最后一次搜索）。旧宿主不认识 `of`：只给 `of` 不给 `item` 的 `open`，插件只发给 0.41.0 及以后的宿主。
 
 ## 七、插件主动告诉宿主的（通知，没有回复）
 

@@ -443,6 +443,8 @@ The variable named by `ai.api_key_env` holds the model service's key. `ut view` 
 | `ut plugin install NAME [--yes]` | Download a plugin from a source, check it, and add it |
 | `ut plugin update [NAME] [--yes]` | A later version of the plugins installed from a source |
 | `ut plugin source [list]`, `ut plugin source add SOURCE [--yes]`, `ut plugin source remove SOURCE` | The sources plugins are installed from |
+| `ut plugin serve` | The plugins' views for keepane's web page: JSON-RPC on the standard input and output (`docs/plan-plugin-serve.md`); a plugin is started for the web only if it says it knows the web page |
+| `ut plugin schema` | Print the JSON Schema of the plugin protocol and of `serve`'s messages (also kept as `docs/plugin-schema.json`); fields that hold a path on this machine carry `"x-ut-path": true` |
 | `ut theme` | The themes there are, with a sample of each one's colors; `*` marks the one in use |
 | `ut theme NAME` | Use the theme NAME: it is read first, and one that is wrong is not written |
 | `ut theme show NAME` | Print a theme's file |

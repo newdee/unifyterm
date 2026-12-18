@@ -226,7 +226,7 @@ impl Call for Shutdown {
 }
 
 /// An error a side answers with.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 pub struct RpcError {
     pub code: i64,
     pub message: String,

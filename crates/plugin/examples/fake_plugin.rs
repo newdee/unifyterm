@@ -29,6 +29,7 @@
 //! --long             write a line longer than a message may be before each answer
 //! --deaf             read nothing more after the hello (and end a minute later)
 //! --till-eof         answer shutdown but end only when its standard input closes
+//! --no-web           started for the web page, do not say so back (as a plugin from before 0.41)
 //! --open-path PATH   "Sign in" asks UnifyTerm to open this file or folder (`host/open {path}`, 0.35)
 //!                    in place of the sign-in page
 //!
@@ -63,6 +64,8 @@ enum Wrong {
     Long,
     Deaf,
     TillEof,
+    /// Started for the web page, it does not say so back (a plugin from before 0.41).
+    NoWeb,
 }
 
 #[derive(Debug, Default)]
@@ -105,6 +108,7 @@ fn asked() -> Asked {
             "--long" => asked.wrong.push(Wrong::Long),
             "--deaf" => asked.wrong.push(Wrong::Deaf),
             "--till-eof" => asked.wrong.push(Wrong::TillEof),
+            "--no-web" => asked.wrong.push(Wrong::NoWeb),
             other => {
                 eprintln!("fake_plugin: unknown argument {other}");
                 std::process::exit(2);
@@ -546,7 +550,12 @@ fn answer(
     match method {
         "initialize" => {
             hello(params, data_dir, started_for);
-            Ok(manifest(asked))
+            let mut offered = manifest(asked);
+            // Started for the web page (0.41): said back, as a plugin that knows it does.
+            if params.get("startedFor").and_then(Value::as_str) == Some("web") && !asked.is(Wrong::NoWeb) {
+                offered["startedFor"] = json!("web");
+            }
+            Ok(offered)
         }
         // A search it does not take: its reason, as a test sees it.
         "items/list" if params.get("query").and_then(Value::as_str) == Some("refuse") => {

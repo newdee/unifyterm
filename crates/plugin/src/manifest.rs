@@ -20,7 +20,7 @@ const ICON_MOST: usize = 2;
 /// The most keys a view may give itself.
 pub const VIEW_KEYS_MOST: usize = 2;
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub protocol: u32,
@@ -45,10 +45,15 @@ pub struct Manifest {
     /// timeline name one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rules: BTreeMap<String, Rule>,
+    /// What it was started for, said back (0.41): only `web` is read, and a plugin started for the
+    /// web that does not say it is not used there (it would run as if checked: no rows, and the
+    /// window's files written).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_for: Option<crate::types::StartedFor>,
 }
 
 /// A rule of colors (0.26): a value's color by the step it reaches, or a state's by its word.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Rule {
     /// Below the first step; none: the plain ink.
@@ -62,14 +67,14 @@ pub struct Rule {
     pub states: Vec<StateColor>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
     pub from: f64,
     pub color: RowTone,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StateColor {
     pub state: String,
@@ -97,7 +102,7 @@ impl Rule {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     pub id: String,
@@ -154,7 +159,7 @@ pub struct View {
 }
 
 /// Whether agents may read a view. A word this version does not know is nothing, and said.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewAgents {
     #[default]
@@ -256,7 +261,7 @@ impl View {
 
 /// A part a view is made of (0.21). A type this version does not know is read, and the view drawn
 /// as its kind.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Component {
     /// A line an entry (`items/list`).
@@ -314,7 +319,7 @@ pub enum Component {
 /// Whether a table's rows are a tree (0.25), and how it opens: written `true` (a tree), `"flat"` (a
 /// tree, shown flat first: the busiest rows of the whole table first) or `false`. Another word is a
 /// tree, and said.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(from = "TreeWritten", into = "TreeWritten")]
 pub enum Tree {
     #[default]
@@ -332,7 +337,7 @@ impl Tree {
 }
 
 /// How `tree` is written: yes or no, or a word.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 enum TreeWritten {
     Yes(bool),
@@ -362,7 +367,7 @@ impl From<Tree> for TreeWritten {
 
 /// What a chart under a table is of (0.23), or a line of numbers (0.25). A word this version does
 /// not know is the whole view, and said.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Follows {
     #[default]
@@ -374,7 +379,7 @@ pub enum Follows {
 }
 
 /// How a view is reached. A way this version does not know is read as directly, and said.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Opened {
     #[default]
@@ -387,7 +392,7 @@ pub enum Opened {
 
 /// What a chart view draws: its type, its axes, whether its series stack, the time ranges the
 /// person may choose between.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Chart {
     #[serde(rename = "type")]
@@ -404,7 +409,7 @@ pub struct Chart {
     pub ranges: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ChartKind {
     Line,
@@ -415,7 +420,7 @@ pub enum ChartKind {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct XAxis {
     #[serde(default)]
@@ -425,7 +430,7 @@ pub struct XAxis {
 }
 
 /// What a chart's x is.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum XKind {
     /// A moment, milliseconds since 1970.
@@ -438,7 +443,7 @@ pub enum XKind {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct YAxis {
     #[serde(default)]
@@ -455,7 +460,7 @@ pub struct YAxis {
 }
 
 /// What a chart's y is, and so how its values are written.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum YKind {
     #[default]
@@ -496,7 +501,7 @@ pub const REFRESH_LEAST: u32 = 2;
 pub const REFRESH_MOST: u32 = 600;
 
 /// A column of a table.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Column {
     /// Its name in each row's cells.
@@ -513,7 +518,7 @@ pub struct Column {
 }
 
 /// What a column's cells are, and so how they are shown and sorted.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ColumnKind {
     /// Words, sorted as words.
@@ -537,7 +542,7 @@ pub enum ColumnKind {
 }
 
 /// Where a view may be shown.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
     /// In place of the terminal, as the mail.
@@ -549,7 +554,7 @@ pub enum Place {
 }
 
 /// How UnifyTerm draws a view. A kind this version does not know is read, and the view left out.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewKind {
     /// A list and the conversation of the row chosen, as the mail.
@@ -572,14 +577,18 @@ pub enum ViewKind {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Action {
     pub id: String,
     pub title: String,
-    /// The one key that runs it, in the part `on` names.
+    /// A key that runs it, in the part `on` names. Once checked, the first of [`Action::keys`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Keys that run it (0.41), each as `key`: `["-", "h"]`. Once checked, every key of the action,
+    /// `key` first, each once; an older UnifyTerm reads `key` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     pub on: Scope,
     /// The views it is for; none: every view of the plugin.
     #[serde(default)]
@@ -599,7 +608,7 @@ pub struct Action {
 }
 
 /// What an action acts on.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     View,
@@ -610,7 +619,7 @@ pub enum Scope {
 
 /// What UnifyTerm asks for before the action runs: `"compose"`, or `{"form": {...}}`. One this
 /// version does not know is read, and the action left out.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase", from = "serde_json::Value")]
 pub enum Input {
     /// The part to write in: the people it goes to, the words.
@@ -639,7 +648,7 @@ impl From<serde_json::Value> for Input {
 
 /// A form: what a sign-in, a setting or a new event asks for. UnifyTerm draws it; the plugin gets
 /// what each field was given.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Form {
     pub title: String,
@@ -649,7 +658,7 @@ pub struct Form {
     pub submit: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Field {
     /// Its name in what the plugin gets.
@@ -671,7 +680,7 @@ pub struct Field {
 }
 
 /// What a field takes.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldKind {
     /// A line of text.
@@ -694,7 +703,7 @@ pub enum FieldKind {
 }
 
 /// A tool for agents, given through `ut mcp` as `<plugin>_<name>`.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Tool {
     pub name: String,
@@ -720,7 +729,7 @@ pub struct Tool {
 pub const TOOL_WAIT_MOST: u64 = 300;
 
 /// What agents may do through a plugin, or with a mailbox: the person's choice in the settings.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Agents {
     /// Read, and write drafts the person sends.
@@ -790,7 +799,8 @@ impl Manifest {
         }
         let views: Vec<String> = self.views.iter().map(|view| view.id.clone()).collect();
         let mut kept: Vec<Action> = Vec::new();
-        for action in std::mem::take(&mut self.actions) {
+        for mut action in std::mem::take(&mut self.actions) {
+            gather_keys(&mut action);
             match refusal(&action, &kept, &views) {
                 Some(why) => said.push(format!("action {:?}: {why}", action.id)),
                 None => kept.push(action),
@@ -850,6 +860,32 @@ pub const READ_TOOL: &str = "read";
 /// The tool UnifyTerm makes for agents to propose entries (`<plugin>_propose`).
 pub const PROPOSE_TOOL: &str = "propose";
 
+/// Puts every key of `action` in its `keys`, `key` first, each once, and makes `key` the first of
+/// them: what follows reads `keys` only.
+fn gather_keys(action: &mut Action) {
+    let keys: Vec<String> = action.every_key().map(str::to_owned).collect();
+    action.key = keys.first().cloned();
+    action.keys = keys;
+}
+
+impl Action {
+    /// Every key that runs it, `key` first, each once: as checked or not.
+    pub fn every_key(&self) -> impl Iterator<Item = &str> {
+        let mut seen: Vec<&str> = Vec::new();
+        self.key.iter().chain(&self.keys).map(String::as_str).filter(move |key| {
+            let new = !seen.contains(key);
+            seen.push(key);
+            new
+        })
+    }
+
+    /// Whether `typed` runs it.
+    #[must_use]
+    pub fn runs_on(&self, typed: &str) -> bool {
+        self.every_key().any(|key| key == typed)
+    }
+}
+
 /// Why an action is left out, if it is: the rules each action keeps to.
 fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String> {
     if action.id.trim().is_empty() {
@@ -862,9 +898,7 @@ fn refusal(action: &Action, kept: &[Action], views: &[String]) -> Option<String>
     if action.sends && action.confirm.as_deref().is_none_or(|ask| ask.trim().is_empty()) {
         return Some("it sends, and asks nothing first (give it confirm)".into());
     }
-    if let Some(key) = &action.key
-        && key.chars().count() != 1
-    {
+    if let Some(key) = action.keys.iter().find(|key| key.chars().count() != 1) {
         return Some(format!("its key {key:?} is not one key"));
     }
     if let Some(missing) = action.views.iter().find(|view| !views.contains(view)) {
@@ -1212,6 +1246,32 @@ mod tests {
 
     fn checked(json: serde_json::Value) -> Result<(Manifest, Vec<String>)> {
         serde_json::from_value::<Manifest>(json).expect("a manifest").check()
+    }
+
+    #[test]
+    fn an_action_s_keys_are_gathered_its_first_key_first_and_each_once() {
+        let mut json = feishu();
+        json["actions"][0]["key"] = serde_json::json!("r");
+        json["actions"][0]["keys"] = serde_json::json!(["R", "r", "e"]);
+        json["actions"][1]["keys"] = serde_json::json!(["x"]);
+        json["actions"][1].as_object_mut().expect("an action").remove("key");
+        let (manifest, said) = checked(json).expect("used");
+        assert!(said.is_empty(), "{said:?}");
+        let (reply, other) = (&manifest.actions[0], &manifest.actions[1]);
+        assert_eq!((reply.key.as_deref(), reply.keys.clone()), (Some("r"), vec!["r".into(), "R".into(), "e".into()]));
+        assert!(reply.runs_on("R") && reply.runs_on("e") && !reply.runs_on("x"));
+        assert_eq!(other.key.as_deref(), Some("x"), "an older UnifyTerm reads key: the first of keys");
+        let written = serde_json::to_value(reply).expect("written");
+        assert_eq!(written["keys"], serde_json::json!(["r", "R", "e"]));
+    }
+
+    #[test]
+    fn an_action_whose_keys_has_one_that_is_not_one_key_is_left_out() {
+        let mut json = feishu();
+        json["actions"][0]["keys"] = serde_json::json!(["r", "ctrl-r"]);
+        let (manifest, said) = checked(json).expect("used");
+        assert_eq!(manifest.actions.len(), 1, "{said:?}");
+        assert!(said.iter().any(|line| line.contains("\"ctrl-r\" is not one key")), "{said:?}");
     }
 
     #[test]
@@ -1727,7 +1787,7 @@ mod tests {
     #[test]
     fn a_line_of_numbers_comes_first_before_a_layout_and_a_table_may_be_a_tree() {
         /// How 0.24 read a component: a table had nothing more.
-        #[derive(Deserialize, Debug, PartialEq)]
+        #[derive(Deserialize, Debug, PartialEq, schemars::JsonSchema)]
         #[serde(tag = "type", rename_all = "lowercase")]
         enum Before {
             Table,
@@ -1910,14 +1970,14 @@ mod tests {
     #[test]
     fn what_0_26_adds_is_read_by_0_25_as_what_it_knows() {
         /// How 0.25 read a component and a column's kind.
-        #[derive(Deserialize, Debug, PartialEq)]
+        #[derive(Deserialize, Debug, PartialEq, schemars::JsonSchema)]
         #[serde(tag = "type", rename_all = "lowercase")]
         enum Before {
             Log,
             #[serde(other)]
             Unknown,
         }
-        #[derive(Deserialize, Debug, PartialEq)]
+        #[derive(Deserialize, Debug, PartialEq, schemars::JsonSchema)]
         #[serde(rename_all = "lowercase")]
         enum BeforeKind {
             Share,

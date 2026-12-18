@@ -366,7 +366,11 @@ fn a_table_s_actions_open_its_log_act_on_the_rows_marked_and_ask_for_a_tab() {
         ..ActionRunParams::default()
     };
     let logs = client.call::<RunAction>(&run("logs", None)).expect("logs");
-    assert_eq!(logs.open.map(|open| (open.view, open.item)), Some(("log".into(), "a1f3".into())), "the log of its row");
+    assert_eq!(
+        logs.open.map(|open| (open.view, open.item)),
+        Some(("log".into(), Some("a1f3".into()))),
+        "the log of its row"
+    );
     let restarted =
         client.call::<RunAction>(&run("restart", Some(vec!["a1f3".into(), "a2c7".into()]))).expect("restarted");
     assert!(restarted.note.is_some_and(|note| note.contains("a1f3, a2c7")), "every row marked");
