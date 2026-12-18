@@ -6,8 +6,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// Sends `requests` to one `ut plugin serve` with the settings `settings`, ends its input, and
-/// gives its answers by id (they come from threads of their own, in any order).
+/// Sends `requests` to one `ut plugin serve` with the settings `settings`, each once the one before
+/// it is answered (requests are answered on threads of their own, so ones sent together may be
+/// answered in any order), then ends its input; the answers, in the order asked.
 fn serve(settings: &str, requests: &[Value]) -> Vec<Value> {
     let folder = tempfile::tempdir().expect("a folder");
     let file = folder.path().join("config.toml");
@@ -22,10 +23,6 @@ fn serve(settings: &str, requests: &[Value]) -> Vec<Value> {
         .spawn()
         .expect("start ut plugin serve");
     let mut input = child.stdin.take().expect("its input");
-    for request in requests {
-        writeln!(input, "{request}").expect("send");
-    }
-    drop(input);
     // Read on a thread of its own, so that an answer that never comes fails the test, not hangs it.
     let output = child.stdout.take().expect("its output");
     let (send, lines) = std::sync::mpsc::channel();
@@ -35,19 +32,24 @@ fn serve(settings: &str, requests: &[Value]) -> Vec<Value> {
         }
     });
     let mut answers: Vec<Value> = Vec::new();
-    while answers.len() < requests.len() {
-        let Ok(line) = lines.recv_timeout(WAIT) else {
-            let _ = child.kill();
-            panic!("{} of {} requests answered: {answers:#?}", answers.len(), requests.len());
-        };
-        let message: Value = serde_json::from_str(&line).expect("JSON");
-        if message.get("id").is_some() {
-            answers.push(message);
+    for request in requests {
+        writeln!(input, "{request}").expect("send");
+        loop {
+            let Ok(line) = lines.recv_timeout(WAIT) else {
+                let _ = child.kill();
+                panic!("no answer to {request}; before it: {answers:#?}");
+            };
+            let message: Value = serde_json::from_str(&line).expect("JSON");
+            if message.get("id") == request.get("id") {
+                answers.push(message);
+                break;
+            }
         }
     }
+    // Ended only now: its end stops the plugins.
+    drop(input);
     let ended = child.wait_with_output().expect("it ends with its input");
     assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
-    answers.sort_by_key(|answer| answer["id"].as_u64());
     answers
 }
 
