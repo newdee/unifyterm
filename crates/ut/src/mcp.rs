@@ -23,7 +23,7 @@
 //! only their tools that read or draft are given (`unifyterm_plugin::tools`).
 
 use std::ffi::OsString;
-use std::io::{self, BufRead as _, Write as _};
+use std::io::{self, Write as _};
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -496,8 +496,16 @@ pub(crate) fn main(args: &[OsString], commands: Vec<String>, help: fn(&str) -> O
     let (to_loop, from_agent) = std::sync::mpsc::channel::<String>();
     let (answers, answered) = std::sync::mpsc::channel::<Value>();
     let reading = std::thread::Builder::new().name("mcp-in".into()).spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
+        // A line that is not UTF-8, or too long, is one line: it does not end what is read.
+        for line in unifyterm_plugin::wire::lines(io::stdin().lock()) {
+            let unifyterm_plugin::wire::Line::Text(line) = line else {
+                let _ = writeln!(
+                    io::stderr(),
+                    "ut mcp: a line of more than {} bytes: not read",
+                    unifyterm_plugin::wire::LINE_MOST
+                );
+                continue;
+            };
             let sent = match serde_json::from_str::<Value>(&line) {
                 Ok(message) if ask::is_answer(&message) => answers.send(message).is_ok(),
                 _ => to_loop.send(line).is_ok(),

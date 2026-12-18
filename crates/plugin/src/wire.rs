@@ -301,6 +301,35 @@ impl Notice {
     }
 }
 
+/// A line read by [`lines`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// Its text, its line break taken off; bytes that are not UTF-8 read as U+FFFD.
+    Text(String),
+    /// More than [`LINE_MOST`] bytes: not kept, the rest of it passed over.
+    TooLong,
+}
+
+/// The lines of `reader`, one message each, until it ends or cannot be read. A line that is not
+/// UTF-8, or too long, is one line: what comes after it is still read.
+pub fn lines(mut reader: impl std::io::BufRead) -> impl Iterator<Item = Line> {
+    use std::io::{BufRead as _, Read as _};
+    let limit = u64::try_from(LINE_MOST).unwrap_or(u64::MAX) + 1;
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        match (&mut reader).take(limit).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+        if line.len() > LINE_MOST && line.last() != Some(&b'\n') {
+            let _ = reader.skip_until(b'\n');
+            return Some(Line::TooLong);
+        }
+        let text = String::from_utf8_lossy(&line);
+        Some(Line::Text(text.trim_end_matches(['\r', '\n']).to_owned()))
+    })
+}
+
 /// The line asking `C` with `params`, numbered `id`.
 pub fn request<C: Call>(id: u64, params: &C::Params) -> Result<String> {
     line(&serde_json::json!({"jsonrpc": "2.0", "id": id, "method": C::METHOD, "params": params}))
@@ -465,5 +494,17 @@ mod tests {
         assert!(format!("{:#}", decode(&long).expect_err("too long")).contains("more than"));
         let crlf = format!("{}\r\n", notification("host/log", &Log { text: "x".into() }).expect("written"));
         assert!(decode(&crlf).is_ok(), "a line ended by CR LF (a Windows program) reads");
+    }
+    #[test]
+    fn a_line_that_is_not_utf_8_or_too_long_is_one_line_and_the_rest_is_read() {
+        let mut bytes = b"one\r\n\xff\xfe\n\n".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', LINE_MOST + 5));
+        bytes.extend(b"\nlast");
+        let read: Vec<Line> = lines(bytes.as_slice()).collect();
+        let text = |words: &str| Line::Text(words.to_owned());
+        assert_eq!(read, [text("one"), text("\u{fffd}\u{fffd}"), text(""), Line::TooLong, text("last")]);
+        let exact: Vec<u8> = std::iter::repeat_n(b'y', LINE_MOST).chain(*b"\n").collect();
+        assert_eq!(lines(exact.as_slice()).count(), 1, "a line of the most bytes is read");
+        assert!(matches!(lines(exact.as_slice()).next(), Some(Line::Text(text)) if text.len() == LINE_MOST));
     }
 }

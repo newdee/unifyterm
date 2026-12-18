@@ -363,10 +363,13 @@ fn help(name: &str) -> Option<String> {
 
 /// Runs `ut` called by its own name. `args` starts after the program's name.
 fn ut(args: &[OsString]) -> i32 {
-    let mut out = std::io::stdout().lock();
+    // Locked only where it is written here: a command that answers from threads of its own (
+    // `ut plugin serve`) writes its standard output from them.
+    let out = || std::io::stdout().lock();
     let first = args.first().map(|arg| arg.to_string_lossy().into_owned());
     match first.as_deref() {
         Some("--list") => {
+            let mut out = out();
             for (name, _) in commands() {
                 // A reader that stopped reading (`ut --list | head`) is no error.
                 if writeln!(out, "{name}").is_err() {
@@ -376,15 +379,15 @@ fn ut(args: &[OsString]) -> i32 {
             0
         }
         Some("--opencli") => {
-            let _ = write!(out, "{}", cli::opencli_text());
+            let _ = write!(out(), "{}", cli::opencli_text());
             0
         }
         Some("--version" | "-V") => {
-            let _ = writeln!(out, "{}", version());
+            let _ = writeln!(out(), "{}", version());
             0
         }
         Some("--help" | "-h") => {
-            let _ = writeln!(out, "{USAGE}");
+            let _ = writeln!(out(), "{USAGE}");
             0
         }
         Some("--links") => links::main(&args[1..], &commands().into_iter().map(|(name, _)| name).collect::<Vec<_>>()),

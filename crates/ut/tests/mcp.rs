@@ -135,3 +135,31 @@ fn the_skill_is_printed_and_installed() {
         Some(2)
     );
 }
+
+/// A line that is not UTF-8 is a line that cannot be read, not the end of what the agent sends.
+#[test]
+fn a_line_that_is_not_utf_8_does_not_end_what_is_read() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let settings = folder.path().join("config.toml");
+    std::fs::write(&settings, "").expect("a settings file");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ut"))
+        .arg("mcp")
+        .env("UNIFYTERM_DATA_DIR", folder.path())
+        .env("UNIFYTERM_CONFIG", &settings)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start ut mcp");
+    let mut input = child.stdin.take().expect("its input");
+    input.write_all(&[0xff, 0xfe, b'\n']).expect("send");
+    writeln!(input, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).expect("send");
+    drop(input);
+    let output = child.wait_with_output().expect("ut mcp ends with its input");
+    let answers: Vec<Value> = String::from_utf8(output.stdout)
+        .expect("text")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect();
+    assert!(answers.iter().any(|answer| answer["id"] == 1 && answer["result"]["tools"].is_array()), "{answers:?}");
+}

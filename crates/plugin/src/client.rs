@@ -8,7 +8,7 @@
 //! line that is no message is said and passed over, a plugin that ends or does not answer in
 //! time is an error to show, never a hang.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufReader, Write as _};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,8 +159,11 @@ impl Client {
         std::thread::Builder::new()
             .name("plugin-err".into())
             .spawn(move || {
-                for line in BufReader::new(stderr).lines() {
-                    let Ok(line) = line else { break };
+                for line in wire::lines(BufReader::new(stderr)) {
+                    let line = match line {
+                        wire::Line::Text(text) => text,
+                        wire::Line::TooLong => format!("a line of more than {LINE_MOST} bytes on its standard error"),
+                    };
                     if send.send(Event::Said(line)).is_err() {
                         break;
                     }
@@ -404,25 +407,11 @@ impl Drop for Client {
 /// Reads the plugin's lines, each at most [`LINE_MOST`] (more is not kept: the rest of such a
 /// line is passed over), and sends each as a message or as why it is none.
 fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>, wanted: &AtomicBool) {
-    let mut reader = BufReader::new(stdout);
-    let limit = u64::try_from(LINE_MOST).unwrap_or(u64::MAX) + 1;
-    loop {
-        let mut line = Vec::new();
-        match (&mut reader).take(limit).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let event = if line.len() > LINE_MOST && line.last() != Some(&b'\n') {
-            // Too long: the rest of it is read and dropped.
-            let mut rest = Vec::new();
-            let _ = reader.read_until(b'\n', &mut rest);
-            Event::Unreadable(format!("a line of more than {LINE_MOST} bytes: not read"))
-        } else {
-            let text = String::from_utf8_lossy(&line);
-            if text.trim().is_empty() {
-                continue;
-            }
-            match wire::decode(&text) {
+    for line in wire::lines(BufReader::new(stdout)) {
+        let event = match line {
+            wire::Line::TooLong => Event::Unreadable(format!("a line of more than {LINE_MOST} bytes: not read")),
+            wire::Line::Text(text) if text.trim().is_empty() => continue,
+            wire::Line::Text(text) => match wire::decode(&text) {
                 // A notice not wanted is passed over here, so that none wait unread; a changed
                 // manifest is still taken.
                 Ok(Incoming::Notification { method, .. })
@@ -432,7 +421,7 @@ fn read_lines(stdout: impl std::io::Read, send: &mpsc::Sender<Event>, wanted: &A
                 }
                 Ok(message) => Event::Message(message),
                 Err(error) => Event::Unreadable(format!("{error:#}")),
-            }
+            },
         };
         if send.send(event).is_err() {
             return;
