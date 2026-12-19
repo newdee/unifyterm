@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/assist", "crates/config", "crates/history", "crates/mail", "crates/pdf", "crates/plugin", "crates/process", "crates/programs", "crates/rich", "crates/secrets", "crates/unifyterm", "crates/ut", "crates/video"]
 
 [workspace.package]
-version = "0.41.0"
+version = "0.42.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -66,8 +66,3 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
-
-# xattr 0.2.3 (through gpui 0.2.2) does not build on Linux with libc 0.2.190 and later:
-# a copy with one line changed. See third-party/xattr-0.2.3/UNIFYTERM-CHANGES.md.
-[patch.crates-io]
-xattr = { path = "third-party/xattr-0.2.3" }

@@ -1,5 +1,27 @@
 # 验收记录
 
+## 2026-12-19 · GPUI 0.2.2 → 0.3.0：输入法用掉的键不再转给标签页（0.42.0）
+
+用户报：Windows 中文输入法打了字母再用退格删光，最后一下把前面的一个中文也删了；浏览器里没有。
+
+定性：
+- 根源在 GPUI 0.2.2 的 Windows 按键处理：输入法用掉的键（`VK_PROCESSKEY`）被 `ImmGetVirtualKey` 还原成退格，再按"视图此刻有没有正在合成的字"决定给不给视图。输入法在按键到达之前已经把合成的字清空，所以最后一下退格判成"没在合成"，转给了终端。结构缺陷（判断依据选错了），不是边界遗漏。
+- 共性：终端、邮件回复框同样；插件页和插件面板的 `marked_text_range` 一直回 `None`，按 0.2.2 的规则合成中的每个键都会转给视图（代码推断，未实测）。
+- 上游 GPUI 0.3.0（`gpui_platform_windows`）已去掉还原和这条判断：`VK_PROCESSKEY` 经 `MapVirtualKeyW` 得 0，不产生按键事件，和浏览器一样。用户选了升级（另两种：本地修补 0.2.2、只在 UnifyTerm 里丢下一个键）。
+
+做了什么：
+- `gpui` 0.3.0 加 `gpui_platform` 0.3.0；启动用 `gpui_platform::application()`，窗口打不开时记日志并退出（`open_window` 现在是异步的）。
+- 跟随 API：`window.focus(&h, cx)` 16 处，`max_offset().y` 5 处，`track_scroll(&h)`，`ScrollEvent`/`on_scroll`，`secondary(cx)`，`paint_image(bounds, bounds, …)`，`ShapedLine::paint(…, TextAlign::Left, None, …)`。
+- 键表用 `KeyBinding::load(…, cx)`：读不了的键回错误，不再先 `Keystroke::parse` 再 `KeyBinding::new`（后者要 `'static`）。测试用 `gpui::TestAppContext`（dev-dependency 开 `test-support`）。
+- 插件页、插件面板报告正在合成的字并在 `unmark_text` 时清掉，和终端、邮件一致。
+- 去掉 `[patch.crates-io]` 的 xattr 0.2.3 和 `third-party/xattr-0.2.3`：它只经 GPUI 0.2.2 进来，0.3.0 不再用（Cargo.lock 里成了 `patch.unused`）。
+
+验证（用户要求先发版：没有走三轮，下面是这一轮的数字）：
+- clippy `--workspace --all-targets -D warnings` 0 处；fmt 干净；`cargo test -p unifyterm` 379 过 0 失败；schema 测试 3 过。
+- `tools/verify.ps1 -Section all`（临时设置、临时数据目录）：0.3 构建 159 过 24 失败；同一台机器上 `main`（0.2.2）的构建 161 过 22 失败。两边都失败的 22 项是本机环境：命令解析到另装的 coreutils（`C:\Program Files\coreutils\cmd\*.cmd`），和本次改动无关。
+- 只在 0.3 失败的 2 项：aurora 配色（整窗 `#0c0c0c`）、"描述跟着点名程序的句子"（请求 3 次、行是空的）。同一份代码单独重跑 themes、programs 两节，两项都过，数值和 `main` 一致（bar `#10252d`、56 个标记像素；行是 `git status --short`、请求 1 次）。推断：全量跑时机器忙导致的时序问题；没有找到更具体的原因，记在这里。
+- 未验证：输入法本身（检查脚本把键直接发给窗口，不经过输入法），由用户在发版后实测；macOS、Linux 对 0.3.0 的编译由 CI 第一次做。
+
 ## 2026-12-18 · `ut plugin serve`、`ut plugin schema`、web 启动方式，协议加 `keys`、`copy`、`of`（0.41.0）
 
 keepane 的网页要显示插件的视图（用户在频道里说"先聊好了再做"，设计稿 `docs/plan-plugin-serve.md`）。

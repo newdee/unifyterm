@@ -845,7 +845,7 @@ impl MailView {
             &self.settings.theme,
             &row,
             cx.listener(move |this, _, window, cx| {
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 this.choose(id, cx);
             }),
         )

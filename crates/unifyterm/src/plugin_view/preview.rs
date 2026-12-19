@@ -556,7 +556,7 @@ impl PluginView {
             }
             Asked::Lines(step) => {
                 let offset = self.preview_scroll.offset();
-                let lowest = -f32::from(self.preview_scroll.max_offset().height);
+                let lowest = -f32::from(self.preview_scroll.max_offset().y);
                 let y = match step {
                     Move::By(by) => f32::from(offset.y) - LINE_SCROLL * by_points(by),
                     Move::First => 0.,
@@ -566,7 +566,7 @@ impl PluginView {
             }
             Asked::Pages(by) => {
                 let offset = self.preview_scroll.offset();
-                let lowest = -f32::from(self.preview_scroll.max_offset().height);
+                let lowest = -f32::from(self.preview_scroll.max_offset().y);
                 let page = self.preview_room().1 * PAGE_SHARE;
                 let y = (f32::from(offset.y) - page * by_points(by)).clamp(lowest, 0.);
                 self.preview_scroll.set_offset(gpui::point(offset.x, px(y)));

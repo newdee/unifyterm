@@ -2444,7 +2444,7 @@ impl PluginView {
     fn half_page(&mut self, way: Direction) {
         let at = self.stream.offset();
         let view = f32::from(self.stream.bounds().size.height);
-        let most = f32::from(self.stream.max_offset().height);
+        let most = f32::from(self.stream.max_offset().y);
         let y = inbox::half_page(f32::from(at.y), view, most, way);
         self.stream.set_offset(gpui::point(at.x, px(y)));
         let count = self.thread.as_ref().map_or(0, |thread| thread.messages.len());
@@ -3248,7 +3248,7 @@ impl PluginView {
             let view = view.clone();
             Box::new(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     (this.agenda.day, this.agenda.at, this.nav.zone) = (day, 0, Zone::List);
                     if this.agenda.wanted().is_some() {
                         this.read_week(cx);
@@ -3276,7 +3276,7 @@ impl PluginView {
                 let view = view.clone();
                 Box::new(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         (this.agenda.day, this.agenda.at, this.nav.zone) = (day, at, Zone::List);
                         cx.notify();
                     });
@@ -3305,7 +3305,7 @@ impl PluginView {
                 let view = view.clone();
                 Box::new(move |_, window, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         (this.agenda.at, this.nav.zone) = (at, Zone::List);
                         cx.notify();
                     });
@@ -3344,7 +3344,7 @@ impl PluginView {
             let entity = entity.clone();
             Box::new(move |_, window, cx| {
                 let _ = entity.update(cx, |this, cx| {
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     let shown = this.table_shown();
                     this.table.put(&shown, place);
                     this.nav.zone = Zone::List;
@@ -3395,7 +3395,7 @@ impl PluginView {
                 let look = frame.look(&this.table.marked, this.rules(), None);
                 table::lines(&this.settings.theme, &this.table, &look, places, &click)
             })
-            .track_scroll(self.rows_scroll.clone())
+            .track_scroll(&self.rows_scroll)
         };
         let main = table::table(theme, &self.table, &view.title, &look, rows);
         let body = self
@@ -3523,7 +3523,7 @@ impl PluginView {
                 let look = frame.look(&this.timeline, this.timeline_states(), ("", None), font);
                 timeline::lines(&this.settings.theme, &look, places)
             })
-            .track_scroll(self.rows_scroll.clone())
+            .track_scroll(&self.rows_scroll)
         };
         let main = timeline::timeline(theme, &look, rows);
         self.under_strip(main, cx)
@@ -3908,7 +3908,7 @@ impl PluginView {
                     theme,
                     &row,
                     cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         this.nav.zone = Zone::List;
                         this.choose(id.clone(), cx);
                     }),
@@ -4519,11 +4519,16 @@ impl gpui::EntityInputHandler for PluginView {
         None
     }
 
+    /// What an input method is still composing, as it counts: the system asks while it composes.
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<'_, Self>) -> Option<std::ops::Range<usize>> {
-        None
+        (!self.composing.is_empty()).then(|| 0..self.composing.encode_utf16().count())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<'_, Self>) {}
+    /// The input method gave up what it was composing (another field, another window): it shows no more.
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.composing.clear();
+        cx.notify();
+    }
 
     /// Typed text goes into the search while it is typed.
     fn replace_text_in_range(

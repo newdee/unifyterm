@@ -409,7 +409,7 @@ impl MailView {
         self.form = Some(Form::new(purpose, mailbox));
         self.menu = None;
         self.composing.clear();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -628,7 +628,7 @@ impl MailView {
             form.focused = field;
         }
         self.composing.clear();
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 }

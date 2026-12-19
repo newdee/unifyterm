@@ -356,7 +356,7 @@ impl MailView {
     fn half_page(&mut self, way: Direction) {
         let at = self.stream.offset();
         let view = f32::from(self.stream.bounds().size.height);
-        let most = f32::from(self.stream.max_offset().height);
+        let most = f32::from(self.stream.max_offset().y);
         let y = inbox::half_page(f32::from(at.y), view, most, way);
         self.stream.set_offset(gpui::point(at.x, px(y)));
         let count = self.thread.as_ref().map_or(0, |thread| thread.mails.len());

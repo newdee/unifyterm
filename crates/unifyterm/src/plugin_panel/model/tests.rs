@@ -1,7 +1,7 @@
 use super::*;
 
 fn stroke(key: &str) -> Stroke {
-    Stroke::of(&gpui::Keystroke::parse(key).expect("a key"))
+    Stroke::of(&gpui::Keystroke::parse_with_os(key, crate::tests::OS).expect("a key"))
 }
 
 /// A character typed, as the page takes it: as text.

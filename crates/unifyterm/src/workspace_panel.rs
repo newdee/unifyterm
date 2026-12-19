@@ -475,8 +475,9 @@ impl Workspace {
     pub(crate) fn bind_view_keys_if_changed(&mut self, cx: &mut Context<'_, Self>) {
         let shared = self.shared_view_keys();
         if shared != self.view_keys_bound {
+            let bindings = crate::window_bindings(&self.settings.config, &shared, cx);
             cx.clear_key_bindings();
-            cx.bind_keys(crate::window_bindings(&self.settings.config, &shared));
+            cx.bind_keys(bindings);
             self.view_keys_bound = shared;
         }
     }

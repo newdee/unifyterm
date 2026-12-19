@@ -45,9 +45,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Application, Bounds, ClipboardItem, Context, Entity, FontWeight, Hsla, KeyBinding, MouseButton,
-    MouseMoveEvent, Pixels, Point, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, Entity, FontWeight, Hsla, KeyBinding, MouseButton, MouseMoveEvent, Pixels,
+    Point, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
 };
 
 use config::Config;
@@ -837,7 +837,8 @@ impl Workspace {
         self.show_in_place(InPlace::Mail, window, cx);
         self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Mail { .. }));
         self.mail.view.update(cx, |view, cx| view.shown(window, cx));
-        window.focus(&self.mail.view.read(cx).focus);
+        let focus = self.mail.view.read(cx).focus.clone();
+        window.focus(&focus, cx);
     }
 
     /// `shown` in place of the terminal (the terminal itself: the active tab's), and the keys to
@@ -969,7 +970,8 @@ impl Workspace {
         self.note = self.note.take().filter(|(note, _)| !matches!(note, Note::Plugin(told) if told.name == name));
         self.tell_plugin_view(&[], &[], cx);
         if let Some(one) = &self.plugin_view {
-            window.focus(&one.view.read(cx).focus);
+            let focus = one.view.read(cx).focus.clone();
+            window.focus(&focus, cx);
         }
         cx.notify();
     }
@@ -986,7 +988,8 @@ impl Workspace {
             self.tell_beside(cx);
             let plugins = &self.plugins;
             self.side.update(cx, |side, cx| side.use_plugins(plugins, plugin_view::Seen::Yes, cx));
-            window.focus(&self.side.read(cx).focus);
+            let focus = self.side.read(cx).focus.clone();
+            window.focus(&focus, cx);
         }
         cx.notify();
     }
@@ -1003,7 +1006,7 @@ impl Workspace {
                 tab.view.read(cx).focus.clone()
             }
         };
-        window.focus(&focus);
+        window.focus(&focus, cx);
     }
 
     /// Whether the view of the plugin `name` shows.
@@ -1032,7 +1035,8 @@ impl Workspace {
                         Some(item) => shown.open_at(&view, item, cx),
                         None => shown.open_view(&view, cx),
                     });
-                    window.focus(&one.view.read(cx).focus);
+                    let focus = one.view.read(cx).focus.clone();
+                    window.focus(&focus, cx);
                 }
             }
         }
@@ -1283,8 +1287,9 @@ impl Workspace {
         self.settings = Arc::new(Settings { config, theme, backdrop, prompt });
         if keys_changed {
             let shared = self.shared_view_keys();
+            let bindings = window_bindings(&self.settings.config, &shared, cx);
             cx.clear_key_bindings();
-            cx.bind_keys(window_bindings(&self.settings.config, &shared));
+            cx.bind_keys(bindings);
             self.view_keys_bound = shared;
         } else {
             self.bind_view_keys_if_changed(cx);
@@ -1389,7 +1394,7 @@ impl Workspace {
         if self.in_place != InPlace::Terminal {
             self.show_in_place(InPlace::Terminal, window, cx);
         }
-        window.focus(&focus);
+        window.focus(&focus, cx);
         window.set_window_title(&self.title(index, cx));
         self.show_bar_a_moment(window, cx);
         cx.notify();
@@ -2255,7 +2260,8 @@ impl Render for Workspace {
         if std::mem::take(&mut self.keys_to_terminal)
             && let Some(tab) = self.tabs.get(self.active)
         {
-            window.focus(&tab.view.read(cx).focus);
+            let focus = tab.view.read(cx).focus.clone();
+            window.focus(&focus, cx);
         }
         let shown: Option<gpui::AnyView> = match (self.in_place, &self.plugin_view) {
             (InPlace::Plugin, Some(one)) => Some(one.view.clone().into()),
@@ -2305,37 +2311,42 @@ impl Render for Workspace {
 /// The keys for the window's own commands, as the settings' `[keys]` give
 /// them (their defaults are `unifyterm_config::DEFAULT_KEYS`). A command
 /// with no key is done by none.
-fn key_bindings(keys: &config::KeysConfig) -> Vec<KeyBinding> {
+fn key_bindings(keys: &config::KeysConfig, cx: &App) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     for (name, chords) in keys.all() {
         for chord in chords {
+            let action: Box<dyn gpui::Action> = match name {
+                "new_tab" => Box::new(NewTab),
+                "close_tab" => Box::new(CloseTab),
+                "next_tab" => Box::new(NextTab),
+                "previous_tab" => Box::new(PreviousTab),
+                "copy" => Box::new(Copy),
+                "paste" => Box::new(Paste),
+                "agents" => Box::new(ToggleAgents),
+                "select_all" => Box::new(SelectAll),
+                "tab_bar" => Box::new(ToggleTabBar),
+                "full_screen" => Box::new(ToggleFullScreen),
+                "explain" => Box::new(Explain),
+                "mail" => Box::new(ToggleMail),
+                "mail_add" => Box::new(AddMail),
+                "side" => Box::new(ToggleSide),
+                "plugins" => Box::new(TogglePanel),
+                _ => continue,
+            };
             // The settings checked the key; GPUI reads it once more its own way, and a key it
             // cannot read must not end the program.
-            if gpui::Keystroke::parse(chord).is_err() {
-                log::warn!("keys.{name}: \"{chord}\" is not a key this window can take: left out");
-                continue;
+            match bound(chord, action, cx) {
+                Some(binding) => bindings.push(binding),
+                None => log::warn!("keys.{name}: \"{chord}\" is not a key this window can take: left out"),
             }
-            bindings.push(match name {
-                "new_tab" => KeyBinding::new(chord, NewTab, None),
-                "close_tab" => KeyBinding::new(chord, CloseTab, None),
-                "next_tab" => KeyBinding::new(chord, NextTab, None),
-                "previous_tab" => KeyBinding::new(chord, PreviousTab, None),
-                "copy" => KeyBinding::new(chord, Copy, None),
-                "paste" => KeyBinding::new(chord, Paste, None),
-                "agents" => KeyBinding::new(chord, ToggleAgents, None),
-                "select_all" => KeyBinding::new(chord, SelectAll, None),
-                "tab_bar" => KeyBinding::new(chord, ToggleTabBar, None),
-                "full_screen" => KeyBinding::new(chord, ToggleFullScreen, None),
-                "explain" => KeyBinding::new(chord, Explain, None),
-                "mail" => KeyBinding::new(chord, ToggleMail, None),
-                "mail_add" => KeyBinding::new(chord, AddMail, None),
-                "side" => KeyBinding::new(chord, ToggleSide, None),
-                "plugins" => KeyBinding::new(chord, TogglePanel, None),
-                _ => continue,
-            });
         }
     }
     bindings
+}
+
+/// `chord` doing `action`, read as GPUI reads keys on this system; none for a key it cannot read.
+fn bound(chord: &str, action: Box<dyn gpui::Action>, cx: &App) -> Option<KeyBinding> {
+    KeyBinding::load(chord, action, None, false, None, cx).ok()
 }
 
 /// The plugins' keys: `[plugins.NAME] keys` show the plugin; the keys of its views given
@@ -2343,24 +2354,24 @@ fn key_bindings(keys: &config::KeysConfig) -> Vec<KeyBinding> {
 fn plugin_bindings(
     plugins: &std::collections::BTreeMap<String, unifyterm_config::Plugin>,
     shared: &[unifyterm_config::ViewKey],
+    cx: &App,
 ) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     let whole = plugins.iter().flat_map(|(name, plugin)| plugin.keys.iter().map(move |chord| (name, None, chord)));
     let views = shared.iter().filter(|one| one.given()).map(|one| (&one.plugin, Some(one.view.clone()), &one.key));
     for (name, view, chord) in whole.chain(views) {
-        if gpui::Keystroke::parse(chord).is_err() {
-            log::warn!("plugins.{name}: \"{chord}\" is not a key this window can take: left out");
-            continue;
+        match bound(chord, Box::new(ShowPlugin { name: name.clone(), view }), cx) {
+            Some(binding) => bindings.push(binding),
+            None => log::warn!("plugins.{name}: \"{chord}\" is not a key this window can take: left out"),
         }
-        bindings.push(KeyBinding::new(chord, ShowPlugin { name: name.clone(), view }, None));
     }
     bindings
 }
 
 /// All of the window's keys, with the keys of the plugins' views given (`shared`).
-pub(crate) fn window_bindings(config: &Config, shared: &[unifyterm_config::ViewKey]) -> Vec<KeyBinding> {
-    let mut bindings = key_bindings(&config.keys);
-    bindings.extend(plugin_bindings(&config.plugins, shared));
+pub(crate) fn window_bindings(config: &Config, shared: &[unifyterm_config::ViewKey], cx: &App) -> Vec<KeyBinding> {
+    let mut bindings = key_bindings(&config.keys, cx);
+    bindings.extend(plugin_bindings(&config.plugins, shared, cx));
     bindings
 }
 
@@ -2549,30 +2560,56 @@ fn main() {
         notices,
     };
 
-    Application::new().run(move |cx: &mut App| {
-        inbox::page::install(cx);
-        cx.bind_keys(window_bindings(&start.settings.config, &start.settings.config.view_keys(&|_| None)));
-        let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
-        let own_bar = TitleBar::choose(&start.settings.config.window) == TitleBar::Tabs;
-        let options = WindowOptions {
-            window_background: Behind::of(&start.settings.theme).appearance(),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(APP_NAME.into()),
-                appears_transparent: own_bar,
-                traffic_light_position: own_bar.then(|| point(px(TRAFFIC_LIGHTS_AT.0), px(TRAFFIC_LIGHTS_AT.1))),
-            }),
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).expect("open the window");
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        cx.activate(true);
-    });
+    gpui_platform::application().run(move |cx: &mut App| open(start, cx));
+}
+
+/// Opens the window for `start`, with its keys; the program ends with the window.
+fn open(start: Start, cx: &mut App) {
+    inbox::page::install(cx);
+    let bindings = window_bindings(&start.settings.config, &start.settings.config.view_keys(&|_| None), cx);
+    cx.bind_keys(bindings);
+    let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+    let own_bar = TitleBar::choose(&start.settings.config.window) == TitleBar::Tabs;
+    let options = WindowOptions {
+        window_background: Behind::of(&start.settings.theme).appearance(),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            appears_transparent: own_bar,
+            traffic_light_position: own_bar.then(|| point(px(TRAFFIC_LIGHTS_AT.0), px(TRAFFIC_LIGHTS_AT.1))),
+        }),
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| cx.new(|cx| Workspace::new(start, window, cx)));
+    // A window that cannot be opened leaves nothing to do: the program ends, saying why.
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            log::error!("open the window: {error:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+    cx.on_window_closed(|cx, _| cx.quit()).detach();
+    cx.activate(true);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This system, as GPUI names it, for keys written as on it.
+    pub(crate) const OS: gpui::OperatingSystem = if cfg!(target_os = "macos") {
+        gpui::OperatingSystem::Mac
+    } else if cfg!(windows) {
+        gpui::OperatingSystem::Windows
+    } else {
+        gpui::OperatingSystem::Linux
+    };
+
+    /// What `key_bindings` makes of `keys`, in an App of GPUI's own for tests.
+    fn bound_keys(keys: &config::KeysConfig) -> Vec<KeyBinding> {
+        gpui::TestAppContext::single().update(|cx| key_bindings(keys, cx))
+    }
 
     #[test]
     fn the_window_tells_of_what_agents_sent_after_it_opened_once_each() {
@@ -2613,13 +2650,13 @@ mod tests {
         bindings
             .iter()
             .filter(|binding| binding.action().partial_eq(action))
-            .map(|binding| binding.keystrokes().iter().map(gpui::KeybindingKeystroke::unparse).collect())
+            .map(|binding| binding.keystrokes().iter().map(|keystroke| keystroke.unparse(OS)).collect())
             .collect()
     }
 
     #[test]
     fn full_screen_has_its_keys() {
-        let bindings = key_bindings(&config::KeysConfig::default());
+        let bindings = bound_keys(&config::KeysConfig::default());
         let wanted: &[&str] =
             if cfg!(target_os = "macos") { &["cmd-enter", "ctrl-cmd-f"] } else { &["f11", "alt-enter"] };
         assert_eq!(keys_of(&bindings, &ToggleFullScreen), wanted);
@@ -2650,7 +2687,7 @@ mod tests {
             }
         }
         let defaults = config::KeysConfig::default();
-        let bound = key_bindings(&defaults);
+        let bound = bound_keys(&defaults);
         let given: usize = defaults.all().iter().map(|(_, chords)| chords.len()).sum();
         assert_eq!(bound.len(), given, "a key table entry for every key the settings give");
     }
@@ -2659,7 +2696,7 @@ mod tests {
     fn the_settings_keys_are_the_windows_keys() {
         let settings = Config::parse("[keys]\nagents = [\"ctrl-alt-g\", \"f9\"]\nexplain = []\ntab_bar = [\"ctrl--\"]")
             .expect("settings");
-        let bound = key_bindings(&settings.keys);
+        let bound = bound_keys(&settings.keys);
         assert_eq!(keys_of(&bound, &ToggleAgents), ["ctrl-alt-g", "f9"], "the settings' keys, not the default one");
         assert!(keys_of(&bound, &Explain).is_empty(), "no key: no key does it");
         assert_eq!(keys_of(&bound, &ToggleTabBar), ["ctrl--"], "the minus key");
@@ -2667,7 +2704,7 @@ mod tests {
         // Every form the settings keep a key in is one GPUI reads.
         for typed in ["ctrl-alt-escape", "cmd-shift-pagedown", "alt-[", "ctrl-+", "ctrl-shift-space", "f35", "ctrl-1"] {
             let kept = unifyterm_config::chord::chord(typed).expect(typed);
-            assert!(gpui::Keystroke::parse(&kept).is_ok(), "{kept}");
+            assert!(gpui::Keystroke::parse_with_os(&kept, OS).is_ok(), "{kept}");
         }
     }
 

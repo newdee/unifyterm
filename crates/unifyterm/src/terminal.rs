@@ -7,7 +7,7 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Corners, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, InputHandler, KeyDownEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Rgba, ScrollDelta,
-    ScrollWheelEvent, ShapedLine, SharedString, Size, TextRun, UTF16Selection, Window, canvas, div, fill, point,
+    ScrollEvent, ShapedLine, SharedString, Size, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point,
     prelude::*, px, rgb, size,
 };
 use smol::channel::Receiver;
@@ -1061,11 +1061,11 @@ impl TerminalView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let Some(pressed) = button(event.button) else { return };
         // Ctrl-click (Cmd-click on macOS) on a link opens it, even in a program that has the mouse;
         // anywhere else it is a click as before.
-        if pressed == keys::MouseButton::Left && event.modifiers.secondary() {
+        if pressed == keys::MouseButton::Left && event.modifiers.secondary(cx) {
             let (line, column, _) = self.cell_at(event.position);
             if let Some(link) = self.session.link_at(line, column) {
                 cx.open_url(&link.url);
@@ -1096,7 +1096,7 @@ impl TerminalView {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
         self.pointer = Some(event.position);
-        self.link_key_held = event.modifiers.secondary();
+        self.link_key_held = event.modifiers.secondary(cx);
         if self.link_key_held || self.hovered.is_some() {
             cx.notify();
         }
@@ -1116,7 +1116,7 @@ impl TerminalView {
 
     /// The link key pressed or let go with the mouse still: the link under it is marked, or not.
     fn modifiers_changed(&mut self, event: &gpui::ModifiersChangedEvent, _: &mut Window, cx: &mut Context<'_, Self>) {
-        let held = event.modifiers.secondary();
+        let held = event.modifiers.secondary(cx);
         if held != self.link_key_held {
             self.link_key_held = held;
             cx.notify();
@@ -1138,7 +1138,7 @@ impl TerminalView {
         self.report_mouse(released, MouseAction::Release, event.position, event.modifiers);
     }
 
-    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<'_, Self>) {
         self.wheel += match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => pixels.y / self.cell.height,
@@ -1336,7 +1336,7 @@ impl Render for TerminalView {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .when(self.hovered.is_some(), |text| text.cursor(gpui::CursorStyle::PointingHand))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .child(
                 canvas(
                     move |bounds, window, cx| view.update(cx, |view, _| view.prepare(bounds, window)),
@@ -1731,7 +1731,7 @@ impl Painter<'_> {
                 point(x(area.last.1 + 1), y(area.last.0 + 1)),
             );
             window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
-                logged(window.paint_image(whole, Corners::default(), Arc::clone(texture), 0, false));
+                logged(window.paint_image(whole, whole, Corners::default(), Arc::clone(texture), 0, false));
             });
         }
         for run in &frame.runs {
@@ -1772,7 +1772,7 @@ impl Painter<'_> {
             let bounds = Bounds::new(at, size(shaped.width, cell.height));
             window.paint_quad(fill(bounds, hsla(self.theme.background)));
             // Text that cannot be painted is left out of this frame: there is nothing else to do with it.
-            let _ = shaped.paint(at, cell.height, window, cx);
+            let _ = shaped.paint(at, cell.height, TextAlign::Left, None, window, cx);
             let under = Bounds::new(at + point(px(0.), cell.height - thickness), size(shaped.width, thickness));
             window.paint_quad(fill(under, hsla(self.theme.foreground)));
         }
@@ -1807,7 +1807,8 @@ impl Painter<'_> {
         let shaped = self.shape(label.text, label.font, label.color, cell_width, window);
         let inset = inset.filter(|width| shaped.width < *width).map_or(px(0.), |width| (width - shaped.width) / 2.);
         // Text that cannot be painted is left out of this frame: there is nothing else to do with it.
-        let _ = shaped.paint(label.at + point(inset, px(0.)), self.prepared.cell.height, window, cx);
+        let _ =
+            shaped.paint(label.at + point(inset, px(0.)), self.prepared.cell.height, TextAlign::Left, None, window, cx);
     }
 
     fn cursor(&self, cursor: &CursorMark, bounds: Bounds<Pixels>, scale: f32, window: &mut Window, cx: &mut App) {

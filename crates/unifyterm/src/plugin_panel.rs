@@ -1500,11 +1500,16 @@ impl gpui::EntityInputHandler for PluginPanel {
         None
     }
 
+    /// What an input method is still composing, as it counts: the system asks while it composes.
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<'_, Self>) -> Option<std::ops::Range<usize>> {
-        None
+        (!self.composing.is_empty()).then(|| 0..self.composing.encode_utf16().count())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<'_, Self>) {}
+    /// The input method gave up what it was composing (another field, another window): it shows no more.
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+        self.composing.clear();
+        cx.notify();
+    }
 
     fn replace_text_in_range(
         &mut self,

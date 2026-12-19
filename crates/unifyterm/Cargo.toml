@@ -31,7 +31,9 @@ workspace = true
 
 [dependencies]
 # The window, text and input (Zed's UI framework).
-gpui = "0.2.2"
+gpui = "0.3.0"
+# GPUI's window and input on each system (Windows, macOS, Linux).
+gpui_platform = "0.3.0"
 # The terminal's screen: escape sequences in, a grid of cells out.
 alacritty_terminal = "0.26"
 # The shell's pty: ConPTY on Windows, a Unix pty elsewhere.
@@ -95,3 +97,5 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+# An App of GPUI's own for tests: the window's keys are read through one.
+gpui = { version = "0.3.0", features = ["test-support"] }
