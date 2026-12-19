@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use unifyterm_config::ThemeConfig;
+pub(crate) use unifyterm_config::effects::Effects;
 pub(crate) use unifyterm_config::prompt::Prompt;
 pub(crate) use unifyterm_config::themes::Picture;
 pub(crate) use unifyterm_config::{
@@ -18,16 +19,36 @@ use crate::theme::{Rgb, Theme};
 /// give themselves over it. An error when the named theme is not there or
 /// is wrong: the caller keeps the colors it has.
 ///
-/// With it, where the look's pictures are, when it has them, and the prompt.
-pub(crate) fn theme(config: &Config, themes: Option<&Path>) -> anyhow::Result<(Theme, Pictures, Prompt)> {
+/// With it, where the look's pictures are, when it has them, the prompt and the effects.
+pub(crate) fn theme(config: &Config, themes: Option<&Path>) -> anyhow::Result<Made> {
     let look = config.look(themes)?;
     let theme = Theme { markdown: config.markdown.theme.palette(), ..laid(&look.colors) };
-    Ok((theme, Pictures { picture: look.picture, wallpaper: look.wallpaper }, look.prompt))
+    Ok(Made {
+        theme,
+        pictures: Pictures { picture: look.picture, wallpaper: look.wallpaper },
+        prompt: look.prompt,
+        effects: crate::calm::effects(look.effects),
+    })
 }
 
-/// The prompt the settings give alone, without the theme they name: for when that theme could not be read.
-pub(crate) fn own_prompt(config: &Config) -> Prompt {
-    config.prompt.resolved()
+/// What the settings and their theme make: the colors, the pictures, the prompt, the effects.
+#[derive(Debug, Clone)]
+pub(crate) struct Made {
+    pub(crate) theme: Theme,
+    pub(crate) pictures: Pictures,
+    pub(crate) prompt: Prompt,
+    /// None when the system asks for less motion (see [`crate::calm`]).
+    pub(crate) effects: Effects,
+}
+
+/// What the settings give alone, without the theme they name: for when that theme could not be read.
+pub(crate) fn own(config: &Config) -> Made {
+    Made {
+        theme: own_colors(config),
+        pictures: Pictures::default(),
+        prompt: config.prompt.resolved(),
+        effects: crate::calm::effects(config.effects.resolved()),
+    }
 }
 
 /// Where a look's two pictures are: the one at the foot of the sidebar, and
@@ -100,7 +121,7 @@ mod tests {
     use super::*;
 
     fn made(settings: &str) -> Theme {
-        theme(&Config::parse(settings).expect("settings"), None).expect("a theme").0
+        theme(&Config::parse(settings).expect("settings"), None).expect("a theme").theme
     }
 
     #[test]
@@ -149,7 +170,7 @@ mod tests {
         let text = unifyterm_config::themes::text("day", None).expect("built in").0.replace("#f4f9fe", "#fffff0");
         std::fs::write(folder.path().join("mine.toml"), text).expect("write");
         let settings = Config::parse("[theme]\nname = \"mine\"").expect("settings");
-        assert_eq!(theme(&settings, Some(folder.path())).expect("the file").0.background, Rgb(0xff, 0xff, 0xf0));
+        assert_eq!(theme(&settings, Some(folder.path())).expect("the file").theme.background, Rgb(0xff, 0xff, 0xf0));
         assert!(theme(&settings, None).is_err(), "no folder, no such theme");
     }
 
@@ -160,14 +181,14 @@ mod tests {
         let glass = made("[theme]\nname = \"night\"\nopacity = 0.7\nblur = true");
         assert_eq!((glass.opacity, glass.blur), (0.7, true));
         let settings = Config::parse("[theme]\nname = \"aurora\"").expect("settings");
-        assert_eq!(theme(&settings, None).expect("a theme").1.picture, Some(Picture::BuiltIn("aurora.png")));
+        assert_eq!(theme(&settings, None).expect("a theme").pictures.picture, Some(Picture::BuiltIn("aurora.png")));
         assert_eq!(
-            theme(&Config::default(), None).expect("a theme").1,
+            theme(&Config::default(), None).expect("a theme").pictures,
             Pictures::default(),
             "the default theme has no picture"
         );
         let walled = Config::parse("[theme]\nwallpaper = \"night.png\"\nwallpaper_opacity = 0.6").expect("settings");
-        let (theme_of, pictures, _) = theme(&walled, None).expect("a theme");
+        let Made { theme: theme_of, pictures, .. } = theme(&walled, None).expect("a theme");
         assert_eq!((theme_of.wallpaper_opacity, pictures.wallpaper), (0.6, Some(Picture::BuiltIn("night.png"))));
         assert_eq!(
             (plain.wallpaper_opacity, plain.blur),

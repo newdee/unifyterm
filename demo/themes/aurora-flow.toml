@@ -1,0 +1,37 @@
+# 极光流 · UnifyTerm
+# A night sky of deep teal: three bands of light drift behind the text and
+# change their width. The cursor glides, leaves a trail and rings where it lands.
+[theme]
+foreground = "#dff7f1"
+background = "#08161d"
+cursor = "#8affc8"
+selection = "#1f4450"
+# Around the text: the row of tabs, panels, lines, dimmed words.
+bar = "#0a1b22"
+panel = "#10242c"
+well = "#15323c"
+rule = "#22414b"
+edge = "#3f6470"
+muted = "#8fb3b6"
+ansi = [
+  # Black, red, green, yellow, blue, magenta, cyan, white
+  "#061218", "#ff8fab", "#7bf2ae", "#f0dc8c", "#8ec5ff", "#c7a8ff", "#6fe7ee", "#a8c9cc",
+  # Bright variants in the same order
+  "#56757c", "#ffa9bf", "#98f5c0", "#f3e3a9", "#acd3ff", "#d4bcff", "#8febf1", "#dff7f1",
+]
+
+# The prompt UnifyTerm writes when the settings say prompt.enabled = true: how it looks in this theme.
+[prompt]
+style = "classic"
+separator = "round"
+
+# What moves. The settings file's own [effects] goes over this; effects.enabled = false there stops all of it.
+[effects]
+background = "aurora"
+cursor_glide = true
+cursor_trail = true
+cursor_vfx = "ripple"
+cursor_glow = true
+cursor_blink = "fade"
+command_flash = true
+typing_sparks = true

@@ -11,7 +11,7 @@ pub(crate) fn section(section: &str) -> Option<&'static str> {
     SECTIONS.iter().find(|(named, _)| *named == section).map(|(_, title)| *title)
 }
 
-const SECTIONS: [(&str, &str); 17] = [
+const SECTIONS: [(&str, &str); 18] = [
     ("language", "语言"),
     ("font", "字体"),
     ("shell", "Shell"),
@@ -21,6 +21,7 @@ const SECTIONS: [(&str, &str); 17] = [
     ("theme", "主题"),
     ("markdown", "Markdown"),
     ("prompt", "提示符"),
+    ("effects", "动效"),
     ("commands", "命令"),
     ("history", "历史"),
     ("ai", "AI"),
@@ -32,7 +33,7 @@ const SECTIONS: [(&str, &str); 17] = [
 ];
 
 /// Name in the file, Chinese name, Chinese help.
-const ZH: [(&str, &str, &str); 102] = [
+const ZH: [(&str, &str, &str); 111] = [
     ("language.shown", "显示语言", "设置名称和说明用的语言，也告诉插件：en 英文，zh 中文。不设置：跟随系统。"),
     ("font.family", "字体", "字体。"),
     ("font.size", "字号", "字的大小，单位是像素。"),
@@ -130,6 +131,27 @@ const ZH: [(&str, &str, &str); 102] = [
         "一道光扫过最新提示符的文字：once 每个新提示符一次；loop 每隔 prompt.shine_every 秒一次。",
     ),
     ("prompt.shine_every", "流光间隔", "shine 为 loop 时两道光之间的秒数。不设置：4。"),
+    ("effects.enabled", "动效总开关", "关闭：什么都不动，不管主题怎么写。不设置：开。"),
+    (
+        "effects.background",
+        "动态背景",
+        "文字后面动的东西：aurora 极光光带，space 飘过的星星，ember 上升的火星。不设置：用主题的，否则 none。",
+    ),
+    ("effects.cursor_glide", "光标追踪", "光标跳到新位置时，用几帧滑过去。不设置：开。"),
+    ("effects.cursor_trail", "光标拖尾", "光标移动时，从原位置拖出一段会缩短的影子。"),
+    (
+        "effects.cursor_vfx",
+        "跳转特效",
+        "光标一次跳 3 格以上时，在落点画的效果：ripple 涟漪，sonicboom 音爆，pixiedust 仙尘，railgun 轨道炮，torpedo 鱼雷，wireframe 线框。",
+    ),
+    ("effects.cursor_glow", "光标辉光", "光标周围一圈光，用光标的颜色。"),
+    ("effects.cursor_blink", "光标闪烁", "fade：光标淡入淡出，最后一次按键 15 秒后停止；off：一直显示。不设置：fade。"),
+    (
+        "effects.command_flash",
+        "命令反馈",
+        "命令结束时窗口边缘亮一下：成功绿，失败红；别的标签页里的长命令结束时，那个标签页会闪。",
+    ),
+    ("effects.typing_sparks", "打字粒子", "每按一个键，光标处迸出几颗火花。"),
     ("commands.builtin", "内置命令优先", "在每个 shell 的 PATH 里，UnifyTerm 的命令排在系统的前面。"),
     ("commands.system", "保留系统命令", "即使内置命令优先，这些命令仍用系统的：find、sort。"),
     (

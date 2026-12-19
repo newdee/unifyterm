@@ -1,5 +1,38 @@
 # 验收记录
 
+## 2026-12-20 · 会动的主题与动效 `[effects]`（0.43.0）
+
+用户要"动态效果更好、交互更强"的主题。先做了本地 HTML 预览（keepane share），用户看过后定：只留极光流、深空、余烬三套；四类动效都做；默认按推荐（轻动效默认开、背景随主题）；三套动态主题里全部默认开；光标追踪要能在主题和设置里分别开关。
+
+做了什么：
+- 配置：`crates/config/src/effects.rs`（`EffectsConfig` 9 个键、`Effects`）。设置的 `[effects]` 盖主题文件的 `[effects]`，主题的盖默认值；`enabled` 只在设置里（主题里写是错误）。主题文件读 `[effects]` 时不认识的键跳过、`ut theme check` 点名。设置清单 111 项，中文名 9 条，分区 18 个。
+- 主题：`demo/themes/aurora-flow.toml`、`deep-space.toml`、`ember.toml`，内置 20 套。
+- 运行：`crates/unifyterm/src/motion.rs`，纯函数 `Motion::step(时间, 视图, 效果, 主题) → Scene{形状, 光标位置, Pace}`，画家只画形状。光标滑行（τ 55 ms）、拖尾四角、落点特效 6 种、辉光（box shadow）、呼吸闪烁（1.1 s，按键后 0.6 s 不闪，15 s 没按键停）、打字火花（每键 7 个，一帧最多 3 键）、命令结束边缘光 + 角落提示（`✓ exit 0 · 1.2s`）、三种背景（颜色取主题的 16 色）。`Pace::Every` 用 `request_animation_frame`，`Soon` 用 33 ms 定时器，`Still` 不画。窗口不在前面时背景停。
+- 别的标签页里跑了 10 秒以上的命令结束，标签上出现脉动圆点，选中标签时消失。
+- 系统要求少动（Windows"动画效果"关、macOS"减少动态效果"、GNOME 动画关）：`crates/unifyterm/src/calm.rs`，所有效果关，同时 `cx.set_reduce_motion`。
+- README（设置表 9 行、主题 20 套、"Effects"一节）、`ut theme --help`、网站上的主题数（只改数字）。
+
+过程中发现并修掉的（都先定性）：
+- 落点特效会被程序输出触发（`cat` 大文件每秒约 4 次）。根源：把"光标跳了"当成"用户跳了"。改成按键后 0.5 s 内的跳才算，测试覆盖"没按键的跳不出特效""按键 1 s 后的跳不出特效"。
+- `use_settings` 主题读不了时的后备路径：新的 `effects.enabled = false` 不生效、系统的少动设置不重新读（README 说设置文件一变就读）。补上。
+- `motion_wake: Option<Instant>` 存了一个没人读的时间，只为躲 `struct_excessive_bools`：改成 `Waiting { light, motion }`，两个等待标志都有读者。
+- calm 的规则依赖本机设置、没有能抓错的测试：拆出纯函数 `under(wanted, Asks)` 并测试。
+
+会不会引入新 bug：所有主题默认多了光标滑行、呼吸闪烁、命令结束边缘光和提示（用户定的默认）。`effects.enabled = false` 时 `step` 回空的 `Scene`，光标按原来的格子和不透明度画，`Pace::Still`（测试 `with_no_effect_nothing_is_drawn_and_no_frame_is_asked_for`）。光标停在格子里时用原来的像素对齐位置。`config::theme` 返回结构体 `Made`，3 个调用处和后备路径都带上 effects。`Label.color` 改成 Hsla，调用处都用 `hsla(rgb)`，颜色不变。
+
+轮次：
+1. 静态 + review（不计数）：发现上面的后备路径、`motion_wake`、calm 无测试三处。修掉。
+2. 静态一致（干净 1）：9 个键在结构体、`KEYS`、设置清单、中文名、README 各 9 处；README 的数字（15 s、0.5 s、3 列/1 行、10 s）与常量一致；fmt 0 差异，clippy `-D warnings` 0，测试 unifyterm 391、config 70、ut 164 全过。
+3. 机制通路（不计数，清零）：10 个变异抓到 9 个；漏掉"某一个键的覆盖顺序反过来"（`cursor_glide`）。加测试 `for_every_key_the_settings_go_over_the_theme_and_the_theme_over_the_defaults`，8 个键逐个反转全部抓到。
+4. 窗口里的机制（干净 1）：三套主题和三种设置（`enabled = false`、`background = "none"`、paper-dark 默认）截图，各自只出现该有的效果；标签圆点开时出现、两张图相隔 0.7 s 绿色通道 85→204，`command_flash = false` 时没有。CPU（debug 构建，10 s）：全关 0.6 %，paper-dark 启动后 15 s 内 2.8 %、之后 0.8 %，aurora-flow 2.7 %，deep-space 4.1 %，ember 2.8 %。
+5. 边界（不计数也不清零：只查出文档问题）：0 尺寸视图、光标在 `usize::MAX`、往回和一小时后的时间、`i32::MIN`/`i64::MAX` 的退出码和时长，12 种组合所有形状的数字都是有限的（新测试；第一次失败是测试自己写错了期望的分钟数）。`ut setting set` 拒绝 lava/boom/maybe，接受合法值；主题里写 `enabled` 被拒并说原因。`ut theme --help` 没提 `[effects]`：补上。
+6. 不变量在每个入口（不计数，清零）：`Settings` 有 3 处构建，活动标签只在 `activate` 里改（`close` 也走它）；发现后备路径不问系统（见上）。修掉。
+7. 代码正确 + 窗口检查（干净 1）：定时任务在视图关掉后 `update` 失败即结束；粒子最多 400；路径构建失败写 debug 日志。`tools/verify.ps1` themes/input/edges/prompt：themes 25 过 1 失败，其余三节没有失败。失败的"屏幕上读到的蓝窗是 #00008d 不是 #0000ff"：红绿为 0、蓝被压到 55 %，推断是屏幕上的颜色滤镜（夜间模式之类），和本次改动无关。另一个失败"默认主题的侧栏底部"是检查脚本过时：期望 tokyo-night 的 `#1c1c26`，默认主题早已是 paper-dark，读到的整条都是 paper-dark 的 `#121212`，即没有画图，行为正确；改了脚本的期望值后重跑 themes 只剩滤镜那一项。
+8. 可复现（干净 2）：motion/calm/config 测试连跑 3 次都是 18 过、config 71 过；`ut theme show aurora-flow` 加 `ut theme --help` 的输出跑两次 SHA-256 相同。
+9. 损坏的设置（干净 3）：`effects = 1`、`background = 5`、不认识的键都报 TOML 错误并指出行列；窗口用 `background = 5` 的设置能打开，第一行说明设置没用上和原因；主题里类型错的值点名键（措辞和 `[prompt]` 一样，来自 TOML 库）。fmt、clippy 0，测试 unifyterm 392、config 71、ut 164 全过。
+
+连续三轮干净，验收通过。未验证：macOS 的"减少动态效果"和 GNOME 的读取（代码路径，CI 编译）；窗口不在前面时背景暂停只有单元测试（检查脚本的窗口总在前面）。
+
 ## 2026-12-19 · GPUI 0.2.2 → 0.3.0：输入法用掉的键不再转给标签页（0.42.0）
 
 用户报：Windows 中文输入法打了字母再用退格删光，最后一下把前面的一个中文也删了；浏览器里没有。

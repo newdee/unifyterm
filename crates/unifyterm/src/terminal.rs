@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::frame::{self, CursorMark, Frame, StrokeKind};
 use crate::helper::{Consent, Feature, Helper, WHAT_IS_SENT};
 use crate::keys::{self, Mods, MouseAction};
+use crate::motion::{self, Motion};
 use crate::recorder::Recorder;
 use crate::session::{CursorShape, Focus, Half, Link, MouseTracking, Notice, PtyEvent, SelectBy, Session, Snapshot};
 use crate::theme::{Rgb, Theme};
@@ -41,6 +42,8 @@ pub(crate) struct Settings {
     pub(crate) backdrop: Backdrop,
     /// The prompt's look, put together from the settings and the theme: the window reads its light.
     pub(crate) prompt: crate::config::Prompt,
+    /// What moves: the settings' `[effects]` over the theme's; none when the system asks for less motion.
+    pub(crate) effects: crate::config::Effects,
 }
 
 /// What a tab tells the window that holds it.
@@ -81,6 +84,11 @@ const INSIDE_LAST_CELL: f32 = 0.01;
 /// (demo/appearance.html).
 const OVER_TEXT_INSET: f32 = 12.0;
 const CHOSEN_MARK_INSET: f32 = 4.0;
+/// The note of how a command ended: how far its text is in from its sides and from its top and
+/// bottom, its corners, and how strong its border is beside its text.
+const TOAST_INSET: (f32, f32) = (10.0, 4.0);
+const TOAST_ROUNDING: f32 = 6.0;
+const TOAST_EDGE: f32 = 0.6;
 
 pub(crate) struct TerminalView {
     session: Session,
@@ -131,8 +139,19 @@ pub(crate) struct TerminalView {
     recent: Vec<String>,
     /// The light over the newest prompt (`prompt.shine`), when it is on.
     sweep: Option<shine::Sweep>,
-    /// A wake-up is asked for, for the next pass of a light that comes again.
-    sweep_waiting: bool,
+    /// The wake-ups asked for and not come yet.
+    waiting: Waiting,
+    /// What moves (`[effects]`): the cursor's glide and blink, sparks, a command's end, the picture behind.
+    motion: Motion,
+}
+
+/// The wake-ups a tab has asked for and not had yet: one of each at a time.
+#[derive(Debug, Default)]
+struct Waiting {
+    /// For the next pass of a light that comes again (`prompt.shine`).
+    light: bool,
+    /// For the next frame of what moves slowly (`[effects]`).
+    motion: bool,
 }
 
 /// What may be sent once the user agrees.
@@ -196,6 +215,8 @@ struct Prepared {
     pictures: Vec<(frame::ImageArea, Arc<RenderImage>, (usize, usize))>,
     /// Textures no longer wanted: freed on the next paint.
     stale: Vec<Arc<RenderImage>>,
+    /// What moves, this frame.
+    scene: motion::Scene,
 }
 
 /// A texture: the image's generation and the size (device pixels) it was made from and for.
@@ -230,9 +251,26 @@ fn hsla(color: Rgb) -> gpui::Hsla {
     rgb(color.hex()).into()
 }
 
+/// A color of what moves, as GPUI paints it.
+fn tinted(tint: motion::Tint) -> gpui::Hsla {
+    gpui::Hsla { a: tint.alpha, ..hsla(tint.rgb) }
+}
+
+/// A fill of what moves, as GPUI paints it.
+fn filled(fill: &motion::Fill) -> gpui::Background {
+    match fill {
+        motion::Fill::Solid(tint) => tinted(*tint).into(),
+        motion::Fill::Toward { angle, from, to } => gpui::linear_gradient(
+            *angle,
+            gpui::linear_color_stop(tinted(*from), 0.),
+            gpui::linear_color_stop(tinted(*to), 1.),
+        ),
+    }
+}
+
 /// A count of cells (or of device pixels in a cell) as a factor for a
 /// length. A count past 65 535 is cut to that: no screen is that large.
-fn factor(count: usize) -> f32 {
+pub(crate) fn factor(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
@@ -244,7 +282,7 @@ fn factor(count: usize) -> f32 {
     clippy::cast_sign_loss,
     reason = "float-to-int `as` saturates and maps NaN to 0, which is what a count wants"
 )]
-fn whole(ratio: f32) -> usize {
+pub(crate) fn whole(ratio: f32) -> usize {
     ratio as usize
 }
 
@@ -347,7 +385,8 @@ impl TerminalView {
             suggested_for: None,
             recent: Vec::new(),
             sweep: None,
-            sweep_waiting: false,
+            waiting: Waiting::default(),
+            motion: Motion::default(),
         }
     }
 
@@ -372,15 +411,32 @@ impl TerminalView {
     fn wake_for_light(&mut self, cx: &mut Context<'_, Self>) {
         let now = Instant::now();
         let Some(sweep) = self.sweep else { return };
-        if self.sweep_waiting || sweep.progress(now).is_some() {
+        if self.waiting.light || sweep.progress(now).is_some() {
             return;
         }
         let Some(wait) = sweep.until_next(now).filter(|wait| !wait.is_zero()) else { return };
-        self.sweep_waiting = true;
+        self.waiting.light = true;
         cx.spawn(async move |this, cx| {
             smol::Timer::after(wait).await;
             let _ = this.update(cx, |view, cx| {
-                view.sweep_waiting = false;
+                view.waiting.light = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks to be woken for the next frame of what moves slowly (the picture behind, the blink),
+    /// once: frames come at that pace and no faster.
+    fn wake_for_motion(&mut self, cx: &mut Context<'_, Self>) {
+        if self.waiting.motion {
+            return;
+        }
+        self.waiting.motion = true;
+        cx.spawn(async move |this, cx| {
+            smol::Timer::after(motion::SOON).await;
+            let _ = this.update(cx, |view, cx| {
+                view.waiting.motion = false;
                 cx.notify();
             });
         })
@@ -419,6 +475,9 @@ impl TerminalView {
                     // Failed, or a shell that does not say (cmd.exe): the output tells whether it was not found.
                     if finished.exit.is_none_or(|exit| exit != 0) {
                         self.offer_fix(&finished, cx);
+                    }
+                    if self.settings.effects.command_flash {
+                        self.motion.finished(finished.exit, finished.duration_ms, Instant::now());
                     }
                     cx.emit(TerminalEvent::Finished(finished));
                 }
@@ -797,7 +856,7 @@ impl TerminalView {
     }
 
     /// Fits the screen to `bounds` and lays out what is on it.
-    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Prepared {
+    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) -> Prepared {
         let font = &self.settings.config.font;
         let text = window.text_system();
         let regular = self.font(FontWeight::NORMAL, FontStyle::Normal);
@@ -852,6 +911,25 @@ impl TerminalView {
         let scale = window.scale_factor();
         self.session.set_cell_pixels(device_pixels(cell.width, scale), device_pixels(cell.height, scale));
         let pictures = self.pictures(&frame);
+        let shown = motion::View {
+            bounds: [
+                bounds.origin.x / px(1.),
+                bounds.origin.y / px(1.),
+                bounds.size.width / px(1.),
+                bounds.size.height / px(1.),
+            ],
+            origin: [origin.x / px(1.), origin.y / px(1.)],
+            cell: [cell.width / px(1.), cell.height / px(1.)],
+            cursor: frame.cursor.as_ref().map(|cursor| (cursor.line, cursor.column, cursor.cells)),
+            keyboard: has_keyboard,
+            window_active: window.is_window_active(),
+        };
+        let scene = self.motion.step(now, &shown, self.settings.effects, &self.settings.theme);
+        match scene.pace {
+            motion::Pace::Every => window.request_animation_frame(),
+            motion::Pace::Soon => self.wake_for_motion(cx),
+            motion::Pace::Still => {}
+        }
         Prepared {
             frame,
             origin,
@@ -859,6 +937,7 @@ impl TerminalView {
             composing: self.composing.clone(),
             pictures,
             stale: std::mem::take(&mut self.stale),
+            scene,
         }
     }
 
@@ -1023,6 +1102,7 @@ impl TerminalView {
         let cursor_keys = self.session.modes().cursor_keys;
         // No bytes: a key that types text, which comes through `replace_text_in_range`.
         if let Some(bytes) = keys::encode(&key.key, key.key_char.as_deref(), mods, cursor_keys) {
+            self.motion.pressed(Instant::now());
             self.session.clear_selection();
             self.send(&bytes, cx);
             cx.stop_propagation();
@@ -1211,6 +1291,7 @@ impl EntityInputHandler for TerminalView {
         self.session.clear_selection();
         // Typed (an input method's text too, which comes with no key of its own): the list may open again.
         self.candidates.typed();
+        self.motion.typed(Instant::now());
         self.send(text.as_bytes(), cx);
     }
 
@@ -1339,7 +1420,7 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::scroll_wheel))
             .child(
                 canvas(
-                    move |bounds, window, cx| view.update(cx, |view, _| view.prepare(bounds, window)),
+                    move |bounds, window, cx| view.update(cx, |view, cx| view.prepare(bounds, window, cx)),
                     move |bounds, prepared, window, cx| {
                         window.handle_input(&focus, TerminalInput(ElementInputHandler::new(bounds, painted)), cx);
                         Painter { prepared: &prepared, theme: &settings.theme, fonts: &fonts, font_size }
@@ -1633,7 +1714,7 @@ enum Placement {
 struct Label<'a> {
     text: &'a str,
     font: &'a Font,
-    color: Rgb,
+    color: gpui::Hsla,
     at: Point<Pixels>,
     placement: Placement,
 }
@@ -1702,7 +1783,7 @@ fn paint_drawn(c: char, color: Rgb, bounds: Bounds<Pixels>, scale: f32, window: 
 
 impl Painter<'_> {
     fn paint(&self, window: &mut Window, cx: &mut App) {
-        let Prepared { frame, origin, cell, composing, pictures, stale } = self.prepared;
+        let Prepared { frame, origin, cell, composing, pictures, stale, scene } = self.prepared;
         for texture in stale {
             logged(window.drop_image(Arc::clone(texture)));
         }
@@ -1713,6 +1794,7 @@ impl Painter<'_> {
             Bounds::from_corners(point(x(column), y(line)), point(x(column + cells), y(line + 1)))
         };
 
+        self.motion(&scene.behind, window, cx);
         for item in &frame.fills {
             window.paint_quad(fill(span(item.line, item.column, item.cells), hsla(item.color)));
         }
@@ -1739,7 +1821,7 @@ impl Painter<'_> {
             let label = Label {
                 text: &run.text,
                 font: &self.fonts[usize::from(run.bold) + 2 * usize::from(run.italic)],
-                color: run.color,
+                color: hsla(run.color),
                 at: point(x(run.column), y(run.line)),
                 placement: if run.grid { Placement::Grid(cell.width) } else { Placement::Centered(width) },
             };
@@ -1761,14 +1843,24 @@ impl Painter<'_> {
             );
             window.paint_quad(fill(bounds, hsla(stroke.color)));
         }
+        self.motion(&scene.under_cursor, window, cx);
         if let Some(cursor) = &frame.cursor {
-            self.cursor(cursor, span(cursor.line, cursor.column, cursor.cells), scale, window, cx);
+            let cell_bounds = span(cursor.line, cursor.column, cursor.cells);
+            let corner = [cell_bounds.origin.x / px(1.), cell_bounds.origin.y / px(1.)];
+            let placed = scene.cursor.unwrap_or(motion::Placed { at: corner, alpha: 1.0, landed: true });
+            // On its way, it is where the glide has it; in its cell, exactly on the cell's pixels.
+            let bounds = if placed.landed {
+                cell_bounds
+            } else {
+                Bounds::new(point(px(placed.at[0]), px(placed.at[1])), cell_bounds.size)
+            };
+            self.cursor(cursor, bounds, placed, scale, window, cx);
         }
         if !composing.is_empty() {
             // The text being composed, over the screen at the cursor, underlined.
             let (line, column) = frame.cursor.as_ref().map_or((0, 0), |cursor| (cursor.line, cursor.column));
             let at = point(x(column), y(line));
-            let shaped = self.shape(composing, &self.fonts[0], self.theme.foreground, None, window);
+            let shaped = self.shape(composing, &self.fonts[0], hsla(self.theme.foreground), None, window);
             let bounds = Bounds::new(at, size(shaped.width, cell.height));
             window.paint_quad(fill(bounds, hsla(self.theme.background)));
             // Text that cannot be painted is left out of this frame: there is nothing else to do with it.
@@ -1776,6 +1868,93 @@ impl Painter<'_> {
             let under = Bounds::new(at + point(px(0.), cell.height - thickness), size(shaped.width, thickness));
             window.paint_quad(fill(under, hsla(self.theme.foreground)));
         }
+        self.motion(&scene.over, window, cx);
+    }
+
+    /// Paints what moves ([`motion::Shape`]).
+    fn motion(&self, shapes: &[motion::Shape], window: &mut Window, cx: &mut App) {
+        let at = |[x, y]: [f32; 2]| point(px(x), px(y));
+        let sized = |[w, h]: [f32; 2]| size(px(w), px(h));
+        for shape in shapes {
+            match shape {
+                motion::Shape::Rect { at: corner, size: extent, radius, fill: inside, border } => {
+                    let (width, color) =
+                        border.map_or((0.0, gpui::transparent_black()), |(width, tint)| (width, tinted(tint)));
+                    window.paint_quad(gpui::quad(
+                        Bounds::new(at(*corner), sized(*extent)),
+                        px(*radius),
+                        filled(inside),
+                        px(width),
+                        color,
+                        gpui::BorderStyle::Solid,
+                    ));
+                }
+                motion::Shape::Polygon { points, fill: inside } => {
+                    let mut path = gpui::PathBuilder::fill();
+                    let Some((first, rest)) = points.split_first() else { continue };
+                    path.move_to(at(*first));
+                    for point in rest {
+                        path.line_to(at(*point));
+                    }
+                    path.close();
+                    match path.build() {
+                        Ok(path) => window.paint_path(path, filled(inside)),
+                        Err(error) => log::debug!("effects: a shape was not drawn: {error}"),
+                    }
+                }
+                motion::Shape::Glow { at: corner, size: extent, radius, tint, blur } => {
+                    let shadow = gpui::BoxShadow {
+                        color: tinted(*tint),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(*blur),
+                        spread_radius: px(0.),
+                        inset: false,
+                    };
+                    window.paint_drop_shadows(
+                        Bounds::new(at(*corner), sized(*extent)),
+                        Corners::all(px(*radius)),
+                        &[shadow],
+                    );
+                }
+                motion::Shape::Toast { corner, text, tint, panel } => {
+                    self.toast(at(*corner), text, *tint, *panel, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The note of how a command ended: a box whose bottom right corner is `corner`.
+    fn toast(
+        &self,
+        corner: Point<Pixels>,
+        text: &str,
+        tint: motion::Tint,
+        panel: motion::Tint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let shaped = self.shape(text, &self.fonts[0], tinted(tint), None, window);
+        let (inset, height) = (px(TOAST_INSET.0), self.prepared.cell.height + px(TOAST_INSET.1) * 2.);
+        let extent = size(shaped.width + inset * 2., height);
+        let bounds = Bounds::new(corner - point(extent.width, extent.height), extent);
+        let edge = motion::Tint { alpha: tint.alpha * TOAST_EDGE, ..tint };
+        window.paint_quad(gpui::quad(
+            bounds,
+            px(TOAST_ROUNDING),
+            tinted(panel),
+            px(1.),
+            tinted(edge),
+            gpui::BorderStyle::Solid,
+        ));
+        // Text that cannot be painted is left out of this frame: there is nothing else to do with it.
+        let _ = shaped.paint(
+            bounds.origin + point(inset, px(TOAST_INSET.1)),
+            self.prepared.cell.height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
     }
 
     /// `text` as glyphs. `cell_width`: put each glyph at its own cell.
@@ -1783,14 +1962,14 @@ impl Painter<'_> {
         &self,
         text: &str,
         font: &Font,
-        color: Rgb,
+        color: gpui::Hsla,
         cell_width: Option<Pixels>,
         window: &mut Window,
     ) -> ShapedLine {
         let run = TextRun {
             len: text.len(),
             font: font.clone(),
-            color: hsla(color),
+            color,
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -1811,22 +1990,38 @@ impl Painter<'_> {
             shaped.paint(label.at + point(inset, px(0.)), self.prepared.cell.height, TextAlign::Left, None, window, cx);
     }
 
-    fn cursor(&self, cursor: &CursorMark, bounds: Bounds<Pixels>, scale: f32, window: &mut Window, cx: &mut App) {
-        let color = hsla(cursor.color);
+    /// The cursor in `bounds`, as opaque as `placed` says; the character under a block only once
+    /// it is in its cell.
+    fn cursor(
+        &self,
+        cursor: &CursorMark,
+        bounds: Bounds<Pixels>,
+        placed: motion::Placed,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let color = gpui::Hsla { a: placed.alpha, ..hsla(cursor.color) };
         let strip = |origin: Point<Pixels>, size: Size<Pixels>| fill(Bounds::new(origin, size), color);
         let (w, h) = (bounds.size.width, bounds.size.height);
         let thick = snap(px(CURSOR_THICKNESS), scale);
         match cursor.shape {
             CursorShape::Block => {
                 window.paint_quad(fill(bounds, color));
-                let Some(over) = &cursor.over else { return };
+                let Some(over) = cursor.over.as_ref().filter(|_| placed.landed) else { return };
                 if let Some(drawn) = over.chars().next().filter(|c| drawn_here(*c)) {
                     paint_drawn(drawn, cursor.over_color, bounds, scale, window);
                 } else {
                     let font = &self.fonts[0];
                     let placement = Placement::Centered(w);
                     self.text(
-                        &Label { text: over, font, color: cursor.over_color, at: bounds.origin, placement },
+                        &Label {
+                            text: over,
+                            font,
+                            color: gpui::Hsla { a: placed.alpha, ..hsla(cursor.over_color) },
+                            at: bounds.origin,
+                            placement,
+                        },
                         window,
                         cx,
                     );

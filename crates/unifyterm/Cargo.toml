@@ -40,6 +40,8 @@ alacritty_terminal = "0.26"
 portable-pty = "0.9"
 # The channel from the pty's reader thread to the window.
 smol = "2"
+# The effects' sparks and specks: where each goes (already in the tree through smol).
+fastrand = "2"
 anyhow = "1"
 # What went wrong while running: to stderr and the log file.
 log = "0.4"

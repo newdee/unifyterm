@@ -328,7 +328,8 @@ if ($Section -in 'all', 'themes') {
     $inStrip = Unlike 'picture-aurora' $page.aurora.bar $strip; $left = Unlike 'picture-aurora' $page.aurora.screen $beside
     Report 'a theme''s picture is at the foot of the sidebar, and only there' ($inStrip -ge 10000 -and $left -eq 0) "of $($strip[2] * $strip[3]) pixels of the strip, not the sidebar's own color: $inStrip; of $($beside[2] * $beside[3]) pixels of the text area beside it, not the text's background: $left"
     Run 'picture-none' '{WAIT:800}' $side | Out-Null
-    $plainStrip = Unlike 'picture-none' '#1c1c26' $strip
+    # The default theme, paper-dark: its bar is #121212.
+    $plainStrip = Unlike 'picture-none' '#121212' $strip
     Run 'picture-off' '{WAIT:800}' "[theme]`nname = `"aurora`"`npicture = `"`"`n$side" | Out-Null
     $offStrip = Unlike 'picture-off' $page.aurora.bar $strip
     Report 'no picture: a theme without one, and one turned off in the settings' ($plainStrip -eq 0 -and $offStrip -eq 0) "pixels of the strip that are not the sidebar's own color: the default theme $plainStrip (a pixel of it: $(PixelAt 'picture-none' 800 600)); aurora with picture = `"`" $offStrip"

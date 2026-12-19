@@ -91,7 +91,7 @@
         <div class="data">
           <figure class="photo">
             <img src="img/hero.png" width="960" height="430" alt="UnifyTerm on Windows, in PowerShell: cat Cargo.toml | grep -n version prints three numbered lines; echo '[1,2,3]' | jq add prints 6; ut view unifyterm.png shows the logo as a picture, in the terminal." data-i18n-attr="alt:hero.alt" />
-            <svg class="stamp stamp--seal" viewBox="0 0 220 220" role="img" aria-label="Stamp: UnifyTerm 0.42.0, valid on three systems" data-i18n-attr="aria-label:stamp.seal" style="--turn: -11deg">
+            <svg class="stamp stamp--seal" viewBox="0 0 220 220" role="img" aria-label="Stamp: UnifyTerm 0.43.0, valid on three systems" data-i18n-attr="aria-label:stamp.seal" style="--turn: -11deg">
               <defs>
                 <path id="seal-top" d="M 28 110 A 82 82 0 0 1 192 110" />
                 <path id="seal-bottom" d="M 22 110 A 88 88 0 0 0 198 110" />
@@ -102,7 +102,7 @@
                 <circle cx="110" cy="110" r="62" class="thin" />
                 <text class="arc"><textPath href="#seal-top" startOffset="50%">UNIFYTERM</textPath></text>
                 <text class="arc arc--small"><textPath href="#seal-bottom" startOffset="50%">VALID ON THREE SYSTEMS</textPath></text>
-                <text class="mid" x="110" y="106">0.42.0</text>
+                <text class="mid" x="110" y="106">0.43.0</text>
                 <text class="mid mid--small" x="110" y="130">MIT</text>
               </g>
             </svg>
@@ -129,7 +129,7 @@
               </div>
               <div>
                 <dt>Themes <span lang="zh">主题</span></dt>
-                <dd data-i18n="field.themes">17 built in, 8 with a character</dd>
+                <dd data-i18n="field.themes">20 built in, 8 with a character, 3 that move</dd>
               </div>
               <div>
                 <dt>Built with <span lang="zh">技术栈</span></dt>
@@ -379,7 +379,7 @@ ut setting set font.size 16</code></pre>
         <div class="themes">
           <div class="spread__text">
             <h2 id="h-themes" data-i18n="themes.h">Themes and characters</h2>
-            <p data-i18n="themes.p1">UnifyTerm has 17 built-in themes. <code>ut theme</code> lists them with a sample of each one's colors. <code>ut theme NAME</code> changes every open window at once.</p>
+            <p data-i18n="themes.p1">UnifyTerm has 20 built-in themes. <code>ut theme</code> lists them with a sample of each one's colors. <code>ut theme NAME</code> changes every open window at once.</p>
             <p data-i18n="themes.p2">Eight of them have a character, shown behind the text and at the foot of the agents' sidebar.</p>
             <pre><code>ut theme
 ut theme whale</code></pre>
@@ -402,13 +402,13 @@ ut theme whale</code></pre>
           </div>
           <figure class="plate viewer__plate" id="viewer-plate" role="tabpanel" aria-labelledby="tab-whale">
             <img id="viewer-img" src="img/theme-whale.webp" width="1264" height="791" loading="lazy" alt="The theme whale: a girl in a whale hood behind the text and at the foot of the agents' sidebar; ut theme lists the 17 themes." />
-            <svg class="stamp stamp--round" viewBox="0 0 200 200" role="img" aria-label="Stamp: 17 themes, 8 with a character" data-i18n-attr="aria-label:stamp.themes" style="--turn: 8deg; --ink: var(--ink-purple)">
+            <svg class="stamp stamp--round" viewBox="0 0 200 200" role="img" aria-label="Stamp: 20 themes, 8 with a character" data-i18n-attr="aria-label:stamp.themes" style="--turn: 8deg; --ink: var(--ink-purple)">
               <defs><path id="t-top" d="M 26 100 A 74 74 0 0 1 174 100" /><path id="t-bottom" d="M 20 100 A 80 80 0 0 0 180 100" /></defs>
               <g filter="url(#ink)">
                 <circle cx="100" cy="100" r="94" /><circle cx="100" cy="100" r="58" class="thin" />
                 <text class="arc"><textPath href="#t-top" startOffset="50%">BUILT-IN THEMES</textPath></text>
                 <text class="arc arc--small"><textPath href="#t-bottom" startOffset="50%">8 WITH A CHARACTER</textPath></text>
-                <text class="mid" x="100" y="112">17</text>
+                <text class="mid" x="100" y="112">20</text>
               </g>
             </svg>
           </figure>
@@ -459,7 +459,7 @@ ut mail login</code></pre>
       <section class="page page--cyan" id="observations" aria-labelledby="h-observations">
         <div class="guilloche" aria-hidden="true"></div>
         <h2 id="h-observations" data-i18n="obs.h">Current limitations</h2>
-        <p class="obs__lede" data-i18n="obs.lede">UnifyTerm is currently at version 0.42.0, and some areas are still incomplete:</p>
+        <p class="obs__lede" data-i18n="obs.lede">UnifyTerm is currently at version 0.43.0, and some areas are still incomplete:</p>
         <ul class="obs">
           <li data-i18n="obs.1">The Windows builds are not code-signed and the macOS builds are not notarized yet. A SmartScreen or Gatekeeper security prompt may appear on first launch.</li>
           <li data-i18n="obs.2">The macOS build passes CI builds and tests, but has seen little hands-on use so far.</li>

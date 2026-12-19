@@ -121,7 +121,11 @@ impl Key {
             ("shell", _) | ("terminal", "scrollback") | ("prompt", "enabled") => Applies::NextTab,
             // The window starts its mail sync again with new mail settings; the secrets' key is
             // got from where the settings say each time they are opened.
-            ("language" | "font" | "theme" | "markdown" | "keys" | "prompt" | "mail" | "secrets" | "images", _)
+            (
+                "language" | "font" | "theme" | "markdown" | "keys" | "prompt" | "effects" | "mail" | "secrets"
+                | "images",
+                _,
+            )
             | ("terminal", "padding")
             | ("window", "tab_bar")
             | ("history", "candidates" | "limit")
@@ -164,7 +168,7 @@ pub const NOT_TO_PLUGINS: [&str; 5] = ["mail", "secrets", "ai", "agents", "plugi
 const SEGMENT_PAINTS: Kind = Kind::Paints { least: 1, most: 2 };
 
 /// All of them, in the order they are shown.
-pub const KEYS: [Key; 102] = [
+pub const KEYS: [Key; 111] = [
     setting(
         "language.shown",
         Kind::OneOf(&["system", "en", "zh"]),
@@ -342,6 +346,31 @@ pub const KEYS: [Key; 102] = [
         Kind::Number { least: 1.0, most: 600.0 },
         "Seconds between two lights, with shine loop. Not set: 4.",
     ),
+    setting("effects.enabled", Kind::Switch, "Off: nothing moves, whatever the theme says. Not set: on."),
+    setting(
+        "effects.background",
+        Kind::OneOf(&["none", "aurora", "space", "ember"]),
+        "What moves behind the text: bands of light, drifting stars, rising embers. Not set: the theme's, else none.",
+    ),
+    setting("effects.cursor_glide", Kind::Switch, "The cursor goes to its new cell over a few frames. Not set: on."),
+    setting("effects.cursor_trail", Kind::Switch, "As the cursor goes, a shape from where it was, which shrinks."),
+    setting(
+        "effects.cursor_vfx",
+        Kind::OneOf(&["none", "ripple", "sonicboom", "pixiedust", "railgun", "torpedo", "wireframe"]),
+        "What is drawn where the cursor lands after a jump of three cells or more.",
+    ),
+    setting("effects.cursor_glow", Kind::Switch, "A light around the cursor, in its color."),
+    setting(
+        "effects.cursor_blink",
+        Kind::OneOf(&["fade", "off"]),
+        "fade: the cursor fades out and in, and stops 15 seconds after the last key; off: always shown. Not set: fade.",
+    ),
+    setting(
+        "effects.command_flash",
+        Kind::Switch,
+        "When a command ends the window's edge lights up, green or red; a long one in another tab marks that tab.",
+    ),
+    setting("effects.typing_sparks", Kind::Switch, "A few sparks at the cursor for each key typed."),
     setting("commands.builtin", Kind::Switch, "Put UnifyTerm's commands before the system's in each shell's PATH."),
     setting("commands.system", Kind::Words, "Commands that stay the system's although builtin is on: find, sort."),
     setting(

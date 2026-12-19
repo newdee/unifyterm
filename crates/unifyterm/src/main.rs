@@ -8,6 +8,7 @@
 mod agents;
 mod art;
 mod boxdraw;
+mod calm;
 mod candidates;
 mod config;
 #[cfg(windows)]
@@ -24,6 +25,7 @@ mod link;
 mod logging;
 mod mailbox;
 mod marks;
+mod motion;
 mod pictures;
 mod plugin_panel;
 mod plugin_side;
@@ -45,9 +47,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FontWeight, Hsla, KeyBinding, MouseButton, MouseMoveEvent, Pixels,
-    Point, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
+    AnimationExt, App, Bounds, ClipboardItem, Context, Entity, FontWeight, Hsla, KeyBinding, MouseButton,
+    MouseMoveEvent, Pixels, Point, SharedString, Subscription, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowOptions, actions, div, point, prelude::*, px, rgb, size,
 };
 
 use config::Config;
@@ -94,6 +96,11 @@ const TAB_HEIGHT: f32 = 36.;
 const TAB_LEAST_WIDTH: f32 = 112.;
 /// The short line under the tab in use: how wide, how thick.
 const TAB_MARK: (f32, f32) = (30., 2.);
+/// A command that ran this long and ended in a tab not in use marks that tab with a dot (milliseconds),
+/// which pulses this slowly, this wide (pixels).
+const LONG_COMMAND_MS: i64 = 10_000;
+const ENDED_PULSE: Duration = Duration::from_millis(1400);
+const ENDED_DOT: f32 = 7.;
 /// The sign before a tab's name.
 const TAB_SIGN: &str = "›_";
 /// A tab's close button and the new-tab button: each one's width and height.
@@ -311,6 +318,9 @@ struct Tab {
     /// What the tab is called until its program sets a title.
     name: String,
     _events: Subscription,
+    /// A long command ended here while another tab was in use: a pulsing dot in its color, until
+    /// the tab is chosen (`effects.command_flash`).
+    ended: Option<motion::Outcome>,
 }
 
 struct Workspace {
@@ -667,6 +677,7 @@ impl Workspace {
                 theme: settings.theme.clone(),
                 backdrop: Backdrop::Wallpaper,
                 prompt: settings.prompt.clone(),
+                effects: settings.effects,
             })
         } else {
             settings
@@ -1243,12 +1254,24 @@ impl Workspace {
     /// A theme that is not there, or whose file is wrong, changes no color:
     /// the colors in use stay, and the log says why.
     fn use_settings(&mut self, config: Config, cx: &mut Context<'_, Self>) {
-        let (theme, pictures_at, prompt) = config::theme(&config, self.themes.as_deref()).unwrap_or_else(|error| {
+        let made = config::theme(&config, self.themes.as_deref()).unwrap_or_else(|error| {
             log::warn!("theme: the colors in use stay: {error:#}");
             // The Markdown theme is a setting of its own: it is used all the same.
             let theme = theme::Theme { markdown: config.markdown.theme.palette(), ..self.settings.theme.clone() };
-            (theme, self.pictures_at.clone(), self.settings.prompt.clone())
+            config::Made {
+                theme,
+                pictures: self.pictures_at.clone(),
+                prompt: self.settings.prompt.clone(),
+                // The theme's effects stay with its colors; the settings, or the system, may still
+                // turn them all off.
+                effects: if config.effects.enabled == Some(false) {
+                    config::Effects::NONE
+                } else {
+                    calm::effects(self.settings.effects)
+                },
+            }
         });
+        let config::Made { theme, pictures: pictures_at, prompt, effects } = made;
         let picture = self.pictures.of(pictures_at.picture.as_ref());
         let wallpaper = self.wallpapers.of(pictures_at.wallpaper.as_ref());
         let same = |new: &Option<Arc<gpui::Image>>, old: &Option<Arc<gpui::Image>>| match (new, old) {
@@ -1257,7 +1280,11 @@ impl Workspace {
             _ => false,
         };
         let same_pictures = same(&picture, &self.picture) && same(&wallpaper, &self.wallpaper);
-        if config == self.settings.config && theme == self.settings.theme && same_pictures {
+        if config == self.settings.config
+            && theme == self.settings.theme
+            && effects == self.settings.effects
+            && same_pictures
+        {
             return;
         }
         let backdrop = if wallpaper.is_some() { Backdrop::Wallpaper } else { Backdrop::Color };
@@ -1284,7 +1311,8 @@ impl Workspace {
             self.restart_mail(&config);
             (self.mail.unread, self.mail.newest) = (0, None);
         }
-        self.settings = Arc::new(Settings { config, theme, backdrop, prompt });
+        cx.set_reduce_motion(!effects.any());
+        self.settings = Arc::new(Settings { config, theme, backdrop, prompt, effects });
         if keys_changed {
             let shared = self.shared_view_keys();
             let bindings = window_bindings(&self.settings.config, &shared, cx);
@@ -1355,7 +1383,7 @@ impl Workspace {
             view.update(cx, |view, _| view.announce(&notice));
         }
         let events = cx.subscribe_in(&view, window, Self::terminal_event);
-        self.tabs.push(Tab { view, name, _events: events });
+        self.tabs.push(Tab { view, name, _events: events, ended: None });
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
@@ -1386,7 +1414,8 @@ impl Workspace {
         Ok((TerminalView::start(command, &self.settings)?, name))
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        tab.ended = None;
         let focus = tab.view.read(cx).focus.clone();
         self.active = index;
         // A tab chosen: its terminal shows again, if the mail, a plugin's view or the plugins'
@@ -1524,6 +1553,11 @@ impl Workspace {
             TerminalEvent::Finished(finished) => {
                 if let Some(recorder) = &self.recorder {
                     recorder.record(finished, &self.tabs[index].name);
+                }
+                let long = finished.duration_ms.is_some_and(|ms| ms >= LONG_COMMAND_MS);
+                if index != self.active && long && self.settings.effects.command_flash {
+                    self.tabs[index].ended = Some(motion::Outcome::of(finished.exit));
+                    cx.notify();
                 }
             }
             TerminalEvent::Title => {
@@ -1783,6 +1817,19 @@ impl Workspace {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close(index, window, cx)))
             .child(div().text_color(if active { solid(theme.symbol()) } else { muted }).child(SharedString::from(sign)))
             .child(div().flex_1().child(SharedString::from(tab_title(&name))))
+            .when_some(self.tabs.get(index).and_then(|tab| tab.ended), |tab, outcome| {
+                let dot = div()
+                    .flex_none()
+                    .size(px(ENDED_DOT))
+                    .rounded_full()
+                    .bg(solid(outcome.color(theme)))
+                    .with_animation(
+                        ("ended", index),
+                        gpui::Animation::new(ENDED_PULSE).repeat().with_easing(gpui::pulsating_between(0.35, 1.0)),
+                        gpui::Styled::opacity,
+                    );
+                tab.child(dot)
+            })
             .child(close)
             .when(active, |tab| tab.child(mark))
     }
@@ -2520,10 +2567,11 @@ fn main() {
         None => (Config::default(), Vec::new()),
     };
     let themes = file.as_ref().map(|file| unifyterm_config::themes::directory(&file.path));
-    let (theme, pictures, prompt) = config::theme(&config, themes.as_deref()).unwrap_or_else(|error| {
-        notices.push(format!("theme not used: {error:#}"));
-        (config::own_colors(&config), config::Pictures::default(), config::own_prompt(&config))
-    });
+    let config::Made { theme, pictures, prompt, effects } =
+        config::theme(&config, themes.as_deref()).unwrap_or_else(|error| {
+            notices.push(format!("theme not used: {error:#}"));
+            config::own(&config)
+        });
     let (commands, told) = Commands::prepare(&config.commands);
     notices.extend(told);
     // The commands, and the prompt, in every shell as the settings say (`commands.everywhere`).
@@ -2545,7 +2593,7 @@ fn main() {
     let (helper, told) = helper::Helper::new(&config.ai, ut, commands.as_ref().map(Commands::directory));
     notices.extend(told);
     // What is behind the text is settled when the window opens: it reads the wallpaper then.
-    let settings = Arc::new(Settings { config, theme, backdrop: Backdrop::Color, prompt });
+    let settings = Arc::new(Settings { config, theme, backdrop: Backdrop::Color, prompt, effects });
     let helper = Arc::new(helper);
     let start = Start {
         settings,
@@ -2566,6 +2614,8 @@ fn main() {
 /// Opens the window for `start`, with its keys; the program ends with the window.
 fn open(start: Start, cx: &mut App) {
     inbox::page::install(cx);
+    // GPUI's own motion (an element's animation) stops with UnifyTerm's: off, or the system asks for less.
+    cx.set_reduce_motion(!start.settings.effects.any());
     let bindings = window_bindings(&start.settings.config, &start.settings.config.view_keys(&|_| None), cx);
     cx.bind_keys(bindings);
     let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);

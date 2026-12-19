@@ -1,0 +1,37 @@
+# 余烬 · UnifyTerm
+# Warm black: embers rise from the bottom and sway, a glow under them. Sparks
+# fly from the cursor as keys are typed; a jump leaves a beam of fire.
+[theme]
+foreground = "#f5dcc6"
+background = "#150b07"
+cursor = "#ff8a3d"
+selection = "#48251a"
+# Around the text: the row of tabs, panels, lines, dimmed words.
+bar = "#0f0704"
+panel = "#1f110b"
+well = "#2a150d"
+rule = "#3d2218"
+edge = "#6a3a25"
+muted = "#b8937b"
+ansi = [
+  # Black, red, green, yellow, blue, magenta, cyan, white
+  "#0c0503", "#ff5a4a", "#b5d46a", "#ffc062", "#7fb0d9", "#e58aa8", "#7fd1c3", "#e0c3ad",
+  # Bright variants in the same order
+  "#6b4a3a", "#ff7a6c", "#c8e28a", "#ffd08a", "#9cc3e3", "#eda5bd", "#9fdfd4", "#f5dcc6",
+]
+
+# The prompt UnifyTerm writes when the settings say prompt.enabled = true: how it looks in this theme.
+[prompt]
+style = "rainbow"
+separator = "slant"
+
+# What moves. The settings file's own [effects] goes over this; effects.enabled = false there stops all of it.
+[effects]
+background = "ember"
+cursor_glide = true
+cursor_trail = true
+cursor_vfx = "torpedo"
+cursor_glow = true
+cursor_blink = "fade"
+command_flash = true
+typing_sparks = true

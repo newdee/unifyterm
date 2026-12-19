@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 
 use crate::ThemeConfig;
+use crate::effects::EffectsConfig;
 use crate::prompt::{Layer, PromptConfig};
 
 /// The theme in use when the settings name none.
@@ -31,7 +32,7 @@ macro_rules! built_in {
 }
 
 /// The themes UnifyTerm brings, in the order they are listed: each one's name and its file.
-pub const BUILT_IN: [(&str, &str); 17] = [
+pub const BUILT_IN: [(&str, &str); 20] = [
     built_in!("paper-dark"),
     built_in!("tokyo-night"),
     built_in!("aurora"),
@@ -49,6 +50,9 @@ pub const BUILT_IN: [(&str, &str); 17] = [
     built_in!("lyre"),
     built_in!("prism"),
     built_in!("drake"),
+    built_in!("aurora-flow"),
+    built_in!("deep-space"),
+    built_in!("ember"),
 ];
 
 /// Where a theme is.
@@ -109,8 +113,9 @@ fn table(text: &str) -> Result<toml::Table> {
 /// added, is still a theme here ([`passed_over`] names them, for who checks
 /// a file). A known key with a wrong value is an error.
 pub fn read(text: &str) -> Result<ThemeConfig> {
-    // A theme with a `[prompt]` that is wrong is not a theme to use: checked here with the colors.
+    // A theme with a `[prompt]` or an `[effects]` that is wrong is not a theme to use: checked here with the colors.
     prompt(text)?;
+    effects(text)?;
     let known: toml::Table =
         table(text)?.into_iter().filter(|(key, _)| ThemeConfig::KEYS.contains(&key.as_str())).collect();
     let theme: ThemeConfig = known.try_into().context("in [theme]")?;
@@ -144,6 +149,20 @@ pub fn prompt(text: &str) -> Result<PromptConfig> {
     let prompt: PromptConfig = known.try_into().context("in [prompt]")?;
     prompt.check(Layer::Theme)?;
     Ok(prompt)
+}
+
+/// What a theme file's `[effects]` gives; nothing when it has none. As in
+/// `[theme]`, a key this version does not know is passed over; `enabled` is
+/// refused: it is the settings file's.
+pub fn effects(text: &str) -> Result<EffectsConfig> {
+    let whole: toml::Table = toml::from_str(text).context("a theme file is TOML")?;
+    let Some(given) = whole.get("effects") else { return Ok(EffectsConfig::default()) };
+    let toml::Value::Table(given) = given else { bail!("effects in a theme file is a table: [effects]") };
+    let known: toml::Table =
+        given.clone().into_iter().filter(|(key, _)| EffectsConfig::KEYS.contains(&key.as_str())).collect();
+    let effects: EffectsConfig = known.try_into().context("in [effects]")?;
+    effects.check(Layer::Theme)?;
+    Ok(effects)
 }
 
 /// The selection, when a theme does not give one, is this share of the way
@@ -198,14 +217,21 @@ pub fn contrast_of(one: [u8; 3], other: [u8; 3]) -> f64 {
 #[must_use]
 pub fn passed_over(text: &str) -> Vec<String> {
     let Ok(whole) = toml::from_str::<toml::Table>(text) else { return Vec::new() };
-    let mut names: Vec<String> =
-        whole.keys().filter(|key| *key != "theme" && *key != "prompt").map(|key| format!("[{key}]")).collect();
+    let mut names: Vec<String> = whole
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "theme" | "prompt" | "effects"))
+        .map(|key| format!("[{key}]"))
+        .collect();
     if let Some(toml::Value::Table(table)) = whole.get("theme") {
         names.extend(table.keys().filter(|key| !ThemeConfig::KEYS.contains(&key.as_str())).cloned());
     }
     if let Some(toml::Value::Table(table)) = whole.get("prompt") {
         let unknown = table.keys().filter(|key| !PromptConfig::KEYS.contains(&key.as_str()));
         names.extend(unknown.map(|key| format!("prompt.{key}")));
+    }
+    if let Some(toml::Value::Table(table)) = whole.get("effects") {
+        let unknown = table.keys().filter(|key| !EffectsConfig::KEYS.contains(&key.as_str()));
+        names.extend(unknown.map(|key| format!("effects.{key}")));
     }
     names
 }
@@ -305,9 +331,18 @@ pub fn found(name: &str, directory: Option<&Path>) -> Result<(ThemeConfig, Sourc
     Ok((theme, source))
 }
 
-/// What the theme `name` gives for the window and for the prompt, and where
-/// the theme is (see [`text`]).
-pub fn found_whole(name: &str, directory: Option<&Path>) -> Result<(ThemeConfig, PromptConfig, Source)> {
+/// All a theme gives, and where it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Whole {
+    pub theme: ThemeConfig,
+    pub prompt: PromptConfig,
+    pub effects: EffectsConfig,
+    pub source: Source,
+}
+
+/// What the theme `name` gives for the window, the prompt and the effects,
+/// and where the theme is (see [`text`]).
+pub fn found_whole(name: &str, directory: Option<&Path>) -> Result<Whole> {
     let (text, source) = text(name, directory)?;
     let within = || match &source {
         Source::BuiltIn => format!("in the built-in theme {name}"),
@@ -315,7 +350,8 @@ pub fn found_whole(name: &str, directory: Option<&Path>) -> Result<(ThemeConfig,
     };
     let theme = read(&text).with_context(within)?;
     let their_prompt = prompt(&text).with_context(within)?;
-    Ok((theme, their_prompt, source))
+    let their_effects = effects(&text).with_context(within)?;
+    Ok(Whole { theme, prompt: their_prompt, effects: their_effects, source })
 }
 
 /// What the theme `name` gives (see [`found`]).
@@ -410,6 +446,35 @@ mod tests {
         assert_eq!(find("tokyo-night", None).expect("there").bar, None, "left to be worked out");
     }
 
+    #[test]
+    fn the_three_moving_themes_move_and_the_others_leave_it_to_the_defaults() {
+        use crate::effects::Background;
+        let moving =
+            [("aurora-flow", Background::Aurora), ("deep-space", Background::Space), ("ember", Background::Ember)];
+        for (name, text) in BUILT_IN {
+            let given = effects(text).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            assert_eq!(given.enabled, None, "{name}: on and off is the user's");
+            match moving.iter().find(|(moving, _)| *moving == name) {
+                // Each says every effect, all of them on: what moving means for it.
+                Some((_, background)) => {
+                    let resolved = given.resolved();
+                    assert_eq!(resolved.background, *background, "{name}");
+                    assert!(resolved.cursor_glide && resolved.cursor_trail && resolved.cursor_glow, "{name}");
+                    assert!(resolved.command_flash && resolved.typing_sparks, "{name}");
+                    assert_ne!(resolved.cursor_vfx, crate::effects::Vfx::None, "{name}");
+                    assert!(EffectsConfig::KEYS[1..].iter().all(|key| text.contains(&format!("\n{key} = "))), "{name}");
+                }
+                None => assert_eq!(given, EffectsConfig::default(), "{name}: UnifyTerm's defaults, as before"),
+            }
+        }
+        // A user's theme may say what moves; it may not turn the effects off, and a wrong value is refused.
+        let own = format!("{OWN}\n[effects]\nbackground = \"ember\"\nlater_key = 1\n");
+        assert_eq!(effects(&own).expect("read").background, Some(Background::Ember));
+        assert_eq!(passed_over(&own), ["effects.later_key"], "a key of a later version is passed over and named");
+        assert!(read(&format!("{OWN}\n[effects]\nenabled = false\n")).is_err());
+        assert!(read(&format!("{OWN}\n[effects]\nbackground = \"lava\"\n")).is_err());
+        assert!(read(&format!("effects = 1\n{OWN}")).is_err(), "[effects] is a table");
+    }
     #[test]
     fn a_name_is_small_letters_digits_and_hyphens() {
         for name in ["night", "tokyo-night", "my-theme-2", "3024"] {
@@ -645,6 +710,9 @@ mod tests {
             ("lyre", true),
             ("prism", true),
             ("drake", true),
+            ("aurora-flow", true),
+            ("deep-space", true),
+            ("ember", true),
             ("mine", false),
         ];
         assert_eq!(names, wanted.map(|(name, built_in)| (name.to_owned(), built_in)));
@@ -658,7 +726,7 @@ mod tests {
         let said = |name: &str| format!("{:#}", find(name, Some(folder.path())).expect_err("refused"));
         assert_eq!(
             said("nosuch"),
-            "no theme is called nosuch: there is paper-dark, tokyo-night, aurora, eclipse, phosphor, riso, night, day, paper, whale, clay, mint, twin, void, lyre, prism, drake"
+            "no theme is called nosuch: there is paper-dark, tokyo-night, aurora, eclipse, phosphor, riso, night, day, paper, whale, clay, mint, twin, void, lyre, prism, drake, aurora-flow, deep-space, ember"
         );
         assert!(said("../day").contains("is not a theme's name"), "a name never leaves the folder");
         std::fs::write(file_of("broken", folder.path()), "[theme]\nforeground = 1").expect("write");

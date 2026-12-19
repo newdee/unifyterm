@@ -1,0 +1,36 @@
+# 深空 · UnifyTerm
+# Night blue: stars in three layers drift past at three speeds, and now and
+# then one falls. The cursor glides and leaves specks where it lands.
+[theme]
+foreground = "#d9defc"
+background = "#070912"
+cursor = "#a9b8ff"
+selection = "#232a52"
+# Around the text: the row of tabs, panels, lines, dimmed words.
+bar = "#05060d"
+panel = "#0e1122"
+well = "#151a33"
+rule = "#232a4a"
+edge = "#3a4275"
+muted = "#8790bd"
+ansi = [
+  # Black, red, green, yellow, blue, magenta, cyan, white
+  "#04050b", "#ff7a9c", "#7fe0b0", "#ffd98a", "#8aa8ff", "#c79bff", "#7fd8ff", "#b5bce0",
+  # Bright variants in the same order
+  "#4a5280", "#ff96b1", "#9ce9c3", "#ffe3a6", "#a6bcff", "#d6b3ff", "#9fe2ff", "#d9defc",
+]
+
+# The prompt UnifyTerm writes when the settings say prompt.enabled = true: how it looks in this theme.
+[prompt]
+style = "lean"
+
+# What moves. The settings file's own [effects] goes over this; effects.enabled = false there stops all of it.
+[effects]
+background = "space"
+cursor_glide = true
+cursor_trail = true
+cursor_vfx = "pixiedust"
+cursor_glow = true
+cursor_blink = "fade"
+command_flash = true
+typing_sparks = true

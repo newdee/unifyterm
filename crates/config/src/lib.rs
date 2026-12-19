@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod chord;
 mod edit;
+pub mod effects;
 mod keys;
 mod keys_zh;
 pub mod language;
@@ -24,6 +25,7 @@ pub mod shell;
 pub mod themes;
 
 pub use edit::{File, PluginFlag, default_of};
+pub use effects::EffectsConfig;
 mod view_keys;
 pub use keys::{Applies, KEYS, Key, Kind, NOT_TO_PLUGINS, TO_PLUGINS, key, section_title};
 pub use language::{Language, LanguageConfig, Words};
@@ -97,6 +99,7 @@ pub struct Config {
     pub theme: ThemeConfig,
     pub markdown: markdown::MarkdownConfig,
     pub prompt: PromptConfig,
+    pub effects: EffectsConfig,
     pub commands: CommandsConfig,
     pub history: HistoryConfig,
     pub ai: AiConfig,
@@ -966,6 +969,8 @@ pub struct Look {
     pub wallpaper: Option<themes::Picture>,
     /// The prompt: the settings' `[prompt]` over the theme's over the defaults.
     pub prompt: prompt::Prompt,
+    /// The motion: the settings' `[effects]` over the theme's over the defaults.
+    pub effects: effects::Effects,
 }
 
 impl ThemeConfig {
@@ -1170,6 +1175,7 @@ impl Config {
         config.secrets.check()?;
         config.theme.check()?;
         config.prompt.check(prompt::Layer::Settings)?;
+        config.effects.check(prompt::Layer::Settings)?;
         Ok(config)
     }
 
@@ -1182,7 +1188,8 @@ impl Config {
     /// file for the settings' own, the theme's file for the theme's.
     pub fn look(&self, themes: Option<&Path>) -> Result<Look> {
         let name = self.theme.name.as_deref().unwrap_or(themes::DEFAULT);
-        let (under, their_prompt, source) = themes::found_whole(name, themes)?;
+        let themes::Whole { theme: under, prompt: their_prompt, effects: their_effects, source } =
+            themes::found_whole(name, themes)?;
         let theme_folder = match source {
             themes::Source::File(file) => file.parent().map(Path::to_path_buf),
             themes::Source::BuiltIn => None,
@@ -1198,7 +1205,8 @@ impl Config {
         let wallpaper = found(self.theme.wallpaper.as_deref(), under.wallpaper.as_deref());
         let colors = self.theme.clone().over(under);
         let prompt = self.prompt.clone().over(their_prompt).resolved();
-        Ok(Look { colors, picture, wallpaper, prompt })
+        let effects = self.effects.clone().over(&their_effects).resolved();
+        Ok(Look { colors, picture, wallpaper, prompt, effects })
     }
 
     /// What the provider named needs is there: a model, an address, a key's variable, a program.
