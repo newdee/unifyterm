@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::frame::{self, CursorMark, Frame, StrokeKind};
 use crate::helper::{Consent, Feature, Helper, WHAT_IS_SENT};
 use crate::keys::{self, Mods, MouseAction};
+use crate::marks::Ended;
 use crate::motion::{self, Motion};
 use crate::recorder::Recorder;
 use crate::session::{CursorShape, Focus, Half, Link, MouseTracking, Notice, PtyEvent, SelectBy, Session, Snapshot};
@@ -53,8 +54,10 @@ pub(crate) enum TerminalEvent {
     Title,
     /// The program ended.
     Exited,
-    /// A command the shell ran has ended.
+    /// A command the shell ran has ended: for the history.
     Finished(crate::prompt::Finished),
+    /// A command ended, the shell's or one inside a program here: for the mark on a tab in the back.
+    Ended(Ended),
 }
 
 /// The fewest columns and lines a screen is given, however small the window.
@@ -476,16 +479,24 @@ impl TerminalView {
                     if finished.exit.is_none_or(|exit| exit != 0) {
                         self.offer_fix(&finished, cx);
                     }
-                    if self.settings.effects.command_flash {
-                        self.motion.finished(finished.exit, finished.duration_ms, Instant::now());
-                    }
+                    self.ended(Ended { exit: finished.exit, duration_ms: finished.duration_ms }, cx);
                     cx.emit(TerminalEvent::Finished(finished));
                 }
+                Notice::Ended(ended) => self.ended(ended, cx),
             }
         }
         self.ask(cx);
         self.suggest(cx);
         cx.notify();
+    }
+
+    /// A command ended, this shell's or one inside a program here: the edge lights up, and the
+    /// window is told (for the mark on a tab in the back).
+    fn ended(&mut self, ended: Ended, cx: &mut Context<'_, Self>) {
+        if self.settings.effects.command_flash {
+            self.motion.finished(ended.exit, ended.duration_ms, Instant::now());
+        }
+        cx.emit(TerminalEvent::Ended(ended));
     }
 
     /// Opens a popup; an answer for the one before is no longer wanted.

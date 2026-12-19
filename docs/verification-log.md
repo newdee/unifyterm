@@ -1,5 +1,24 @@
 # 验收记录
 
+## 2026-12-20 · keepane 的 pane 里命令结束：`OSC 633;P;UtCommandEnded`
+
+用户同意和 keepane 一起做（"做吧，和 keepane 一起把 UtCommandEnded 做了"）。
+
+定性：
+- 原来的想法"keepane 转发 133;D"是**结构缺陷**，不是漏了边界：133 标的是这个 shell 自己的命令。keepane 客户端本身是外层 shell 的一条命令（外层发过 133;C），转发的第一个 D 会把它结束掉：历史里记下一条 `keepane`，退出码和时长却是内层的。之后的 D 对不上命令文字，什么也不做。所以换一个只表示"这里运行的程序里有条命令结束了"的序列，和 keepane 在 #unifyterm-keepane #390–#395 商定。
+- 同类出现点：动效原来只从 `Notice::Finished` 进来，标签小点也只看 `TerminalEvent::Finished`。现在收敛成一条路：`TerminalView::ended` 管边缘光和提示，`TerminalEvent::Ended` 管标签小点；shell 自己的命令和 keepane 转来的都走它。`TerminalEvent::Finished` 只管历史。
+
+做了什么：`marks.rs` 新增 `Mark::Ended(Ended { exit, duration_ms })`，读 `633;P;UtCommandEnded=<exit>,<ms>`：两项都可以为空；不是数字、溢出、负的时长都当作"不知道"。`session.rs` 把它变成 `Notice::Ended`，不交给 `Prompt`（不改提示符状态、不进历史）。`prompt.rs` 的 match 里把它和 Graphics 放在一起，什么也不做。README（Effects 一节 keepane 那条）、`docs/plan.md` 的标记表。
+
+会不会引入新 bug：shell 自己的命令仍然先走 `ended`（光、提示、小点），再发 `Finished`（历史、`recent`、`offer_fix` 不变）。`command_flash = false` 时两条路都不画。没有新的状态要重置。
+
+轮次：
+1. 机制通路（干净 1）：窗口里关掉 shell 钩子（`history.enabled = false`），只打出 `UtCommandEnded=1,1500`：边缘红光，提示 `✗ exit 1 · 1.5s`，数字和序列里的一致（钩子关着，不可能是 shell 自己的）。`command_flash = false`：什么也没画。在后台标签打出 `1,12000`：那个标签上出现红点。
+2. 原行为不变 + review（干净 2）：开着钩子，后台标签里跑 `Start-Sleep 11; 不存在的命令`，标签上出现小点（和 0.43.0 一样）。unifyterm 测试 393 过（新增 1 个：转来的结束不结束外层命令，外层 `keepane` 结束时历史只记一条、退出码 0）。fmt 0 差异，clippy 0。
+3. 边界（干净 3）：`2147483648`（超出 i32）和 20 位的时长都当作不知道，`i64::MAX` 收下，两边带空格的数字收下；序列放进 SESSION 后按 1、2、3、7、16 字节切开，标记和位置都一样（7 个）。marks 测试 23 种写法全过。
+
+连续三轮干净。未验证：真正的 keepane 发出的序列（keepane 那边还没做；做完在窗口里用真的 keepane 再验一次再发版）。
+
 ## 2026-12-20 · 会动的主题与动效 `[effects]`（0.43.0）
 
 用户要"动态效果更好、交互更强"的主题。先做了本地 HTML 预览（keepane share），用户看过后定：只留极光流、深空、余烬三套；四类动效都做；默认按推荐（轻动效默认开、背景随主题）；三套动态主题里全部默认开；光标追踪要能在主题和设置里分别开关。

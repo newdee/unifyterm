@@ -25,7 +25,7 @@ use smol::channel::{Receiver, bounded};
 
 use crate::graphics::{self, Effect, Graphics, Image};
 use crate::keys::{CursorKeys, MouseProtocol};
-use crate::marks::{Mark, Scanner};
+use crate::marks::{Ended, Mark, Scanner};
 use crate::prompt::{Finished, Phase, Prompt};
 use crate::theme::{Rgb, Theme};
 
@@ -58,6 +58,8 @@ pub(crate) enum Notice {
     Copy(String),
     /// A command the shell ran has ended (its hook said so).
     Finished(Finished),
+    /// A command in a program running here ended (keepane's panes): not the shell's, not for the history.
+    Ended(Ended),
 }
 
 /// What the user has typed at the shell's prompt so far.
@@ -509,9 +511,16 @@ impl Screen {
         for (end, mark) in self.scanner.scan(bytes) {
             self.parser.advance(&mut self.term, &bytes[done..end]);
             done = end;
-            if let Mark::Graphics(text) = mark {
-                self.graphics_command(&text);
-                continue;
+            match mark {
+                Mark::Graphics(text) => {
+                    self.graphics_command(&text);
+                    continue;
+                }
+                Mark::Ended(ended) => {
+                    self.notices.lock().expect(LOCK_POISONED).push(Notice::Ended(ended));
+                    continue;
+                }
+                _ => {}
             }
             if let Some(mut finished) = self.prompt.mark(mark, self.cursor_place(), std::time::Instant::now()) {
                 if let Some(line) = finished.line {
@@ -1232,6 +1241,27 @@ pub(crate) mod tests {
         // A program with the whole screen: no input line.
         screen.feed(b"\x1b]133;A\x07> \x1b]133;B\x07vi\x1b[?1049h");
         assert_eq!(screen.input(), None);
+    }
+
+    #[test]
+    fn a_command_ended_inside_a_program_here_does_not_end_the_shell_s_command() {
+        let mut screen = quiet(30, 4);
+        screen.feed(b"\x1b]133;A\x07PS> \x1b]133;B\x07keepane");
+        screen.enter();
+        screen.feed(b"\x1b]133;C\x07");
+        // keepane's panes: two of their commands end while keepane runs.
+        screen.feed(b"\x1b]633;P;UtCommandEnded=1,12000\x1b\\x\x1b]633;P;UtCommandEnded=,\x07");
+        let ended = |exit, duration_ms| Notice::Ended(Ended { exit, duration_ms });
+        assert_eq!(
+            screen.take_notices(),
+            [ended(Some(1), Some(12_000)), ended(None, None)],
+            "each said, none finished"
+        );
+        // keepane itself ends: the shell's command, with its own exit code.
+        screen.feed(b"\r\n\x1b]133;D;0\x07");
+        let notices = screen.take_notices();
+        let [Notice::Finished(finished)] = notices.as_slice() else { panic!("the shell's command ended: {notices:?}") };
+        assert_eq!((finished.text.as_str(), finished.exit), ("keepane", Some(0)));
     }
 
     /// Feeds the session what arrives until `done` says so; the screen at the end.

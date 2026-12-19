@@ -1554,9 +1554,11 @@ impl Workspace {
                 if let Some(recorder) = &self.recorder {
                     recorder.record(finished, &self.tabs[index].name);
                 }
-                let long = finished.duration_ms.is_some_and(|ms| ms >= LONG_COMMAND_MS);
+            }
+            TerminalEvent::Ended(ended) => {
+                let long = ended.duration_ms.is_some_and(|ms| ms >= LONG_COMMAND_MS);
                 if index != self.active && long && self.settings.effects.command_flash {
-                    self.tabs[index].ended = Some(motion::Outcome::of(finished.exit));
+                    self.tabs[index].ended = Some(motion::Outcome::of(ended.exit));
                     cx.notify();
                 }
             }

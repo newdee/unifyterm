@@ -14,6 +14,12 @@
 //! | `OSC 633;E;text`             | the command's text (VS Code's)         |
 //! | `OSC 633;P;Cwd=path`         | the directory (VS Code's)              |
 //! | `OSC 633;P;Shell=name`       | which shell this is (UnifyTerm's)       |
+//! | `OSC 633;P;UtCommandEnded=exit,ms` | a command in a program here ended (keepane's) |
+//!
+//! The last is not this shell's: a program that runs shells of its own
+//! (keepane's panes) says one of theirs ended, with its exit code and how many
+//! milliseconds it ran, either left empty when not known. It is not 133's D,
+//! which would end the command that started the program.
 //!
 //! Each ends with BEL or with ST (`ESC \`). The scanner also passes on
 //! kitty's graphics commands (`ESC _ G ... ESC \`, an APC sequence) as
@@ -44,6 +50,15 @@ pub(crate) enum Mark {
     Shell(String),
     /// A graphics command: the sequence's text from its `G` on.
     Graphics(String),
+    /// A command in a program running here ended: not this shell's command.
+    Ended(Ended),
+}
+
+/// How a command ended, as far as is known: what the window shows of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) exit: Option<i32>,
+    pub(crate) duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +214,7 @@ fn parse(text: &str) -> Option<Mark> {
                     match key {
                         "Cwd" => Some(Mark::Directory(slashed(&unescaped(value)))),
                         "Shell" => Some(Mark::Shell(value.to_owned())),
+                        "UtCommandEnded" => Some(Mark::Ended(ended(value))),
                         _ => None,
                     }
                 }
@@ -211,6 +227,12 @@ fn parse(text: &str) -> Option<Mark> {
         }
         _ => None,
     }
+}
+
+/// `exit,ms`, each a number or empty; what is not a number (or a negative time) is not known.
+fn ended(value: &str) -> Ended {
+    let (exit, ms) = value.split_once(',').unwrap_or((value, ""));
+    Ended { exit: exit.trim().parse().ok(), duration_ms: ms.trim().parse().ok().filter(|ms: &i64| *ms >= 0) }
 }
 
 /// `file://host/path` as a path with `/`: `/C:/x` (a Windows drive) becomes `C:/x`.
@@ -290,7 +312,8 @@ mod tests {
 
     #[test]
     fn every_kind_of_mark_is_read() {
-        let cases: [(&[u8], Mark); 14] = [
+        let ended = |exit, duration_ms| Mark::Ended(Ended { exit, duration_ms });
+        let cases: [(&[u8], Mark); 23] = [
             (b"\x1b]133;A\x07", Mark::PromptStart),
             (b"\x1b]133;B\x1b\\", Mark::InputStart),
             (b"\x1b]133;C\x07", Mark::CommandStart),
@@ -305,6 +328,15 @@ mod tests {
             (b"\x1b]633;E;git status;nonce123\x07", Mark::CommandLine("git status".into())),
             (b"\x1b]633;P;Cwd=C:\\work\x07", Mark::Directory("C:/work".into())),
             (b"\x1b]633;P;Shell=pwsh\x07", Mark::Shell("pwsh".into())),
+            (b"\x1b]633;P;UtCommandEnded=0,1234\x1b\\", ended(Some(0), Some(1234))),
+            (b"\x1b]633;P;UtCommandEnded=-1,5\x07", ended(Some(-1), Some(5))),
+            (b"\x1b]633;P;UtCommandEnded=2,\x07", ended(Some(2), None)),
+            (b"\x1b]633;P;UtCommandEnded=,40\x07", ended(None, Some(40))),
+            (b"\x1b]633;P;UtCommandEnded=\x07", ended(None, None)),
+            (b"\x1b]633;P;UtCommandEnded=7\x07", ended(Some(7), None)),
+            (b"\x1b]633;P;UtCommandEnded=x,-3\x07", ended(None, None)),
+            (b"\x1b]633;P;UtCommandEnded=2147483648,99999999999999999999\x07", ended(None, None)),
+            (b"\x1b]633;P;UtCommandEnded= 3 , 9223372036854775807 \x07", ended(Some(3), Some(i64::MAX))),
         ];
         for (bytes, mark) in cases {
             assert_eq!(marks(bytes), std::slice::from_ref(&mark), "{:?}", String::from_utf8_lossy(bytes));
@@ -346,12 +378,12 @@ mod tests {
     }
 
     /// Prompt, typing, a command and its end, with text between.
-    const SESSION: &[u8] = b"out\x1b]133;D;0\x07\x1b]133;A\x07PS C:/x> \x1b]133;B\x07ls\r\n\x1b]633;E;ls\x07\x1b]133;C\x07a b\r\n\x1b]133;D;2\x1b\\";
+    const SESSION: &[u8] = b"out\x1b]133;D;0\x07\x1b]133;A\x07PS C:/x> \x1b]133;B\x07ls\r\n\x1b]633;E;ls\x07\x1b]133;C\x07a b\x1b]633;P;UtCommandEnded=1,250\x1b\\\r\n\x1b]133;D;2\x1b\\";
 
     #[test]
     fn pieces_of_any_size_give_the_same_marks_at_the_same_places() {
         let whole: Vec<(usize, Mark)> = Scanner::default().scan(SESSION);
-        assert_eq!(whole.len(), 6);
+        assert_eq!(whole.len(), 7);
         for size in [1, 2, 3, 7, 16] {
             let mut scanner = Scanner::default();
             let mut found = Vec::new();
