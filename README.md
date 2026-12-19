@@ -318,7 +318,7 @@ What moves in the window is `[effects]`, in the settings file or in a theme's fi
 - The picture behind stops while the window is not in front; the blink stops 15 seconds after the last key. With nothing moving, no frame is drawn.
 - `effects.enabled = false` turns all of it off. So does the system's own setting for less motion: Windows' "Animation effects" off, macOS' "Reduce motion", GNOME's animations off. It is read when UnifyTerm starts and whenever the settings file changes.
 - The note and the light at the edge need the shell hook, as the history does: `history.enabled = false` turns them off.
-- In keepane's panes the cursor's effects and the sparks are as in a tab. The picture behind is hidden by keepane's own background, and keepane does not pass the end of a command on, so there is no light at the edge there.
+- In keepane's panes the cursor's effects and the sparks are as in a tab. keepane's themes fill the background, which hides the picture behind; with keepane's `terminal` theme, or `set -g window-style bg=default` and `pane-dim` off, it shows through. keepane does not pass the end of a command in a pane on, so there is no light at the edge there.
 
 A tab starts in your home directory, however UnifyTerm was started: from the Dock, the Start menu, a launcher or another shell. `unifyterm --cwd DIRECTORY` starts the tabs in another one (`unifyterm --cwd .` for the directory you are in).
 
