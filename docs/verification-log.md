@@ -1,5 +1,24 @@
 # 验收记录
 
+## 2026-12-20 · macOS 和 Linux 上窗口不画字（0.44.1）
+
+用户："mac 下根本看不到一个字，什么都看不到"。Mac 上 UnifyTerm 的日志：`gpui_platform_macos was compiled without the font-kit feature, so no text will be rendered.`
+
+定性：
+- 共性：GPUI 0.3.0（0.42.0 升级）把各系统的部件放进 `gpui_platform` 的 feature，不点名就不编。逐个查了三个系统的平台 crate 里退回 `NoopTextSystem` 的地方：macOS 要 `font-kit`（缺）；Linux 要 `wayland` 或 `x11`（`gpui_platform` 依赖 `gpui_platform_linux` 时 `default-features = false`，也缺；打开后 `Cargo.lock` 多 510 行，说明以前的 Linux 包确实没带）；Windows 只有 headless 才退回，默认带 `d3d11`，不受影响。0.42.0 到 0.44.0 在 macOS 和 Linux 上都不画字。
+- 结构缺陷：没有任何检查经过真正的文字系统，CI 三个系统全绿也看不出来。收敛成一个检查：`crates/unifyterm/tests/text.rs`（自己的 main，macOS 只在主线程建平台），按窗口的做法建平台，要求文字系统认识至少一种字体（`NoopTextSystem` 一种也不认识）。CI 在三个系统上都跑它。
+
+做了什么：`gpui_platform` 加 `features = ["font-kit", "wayland", "x11"]`；新测试；`THIRD-PARTY-NOTICES` 重新生成（376 种许可文本、1009 处使用）。
+
+会不会引入新 bug：Windows 的依赖不变（feature 只作用于 macOS、Linux 的平台 crate）。Linux 多链接 fontconfig、xkbcommon、wayland、xcb：CI 和发版都已经装着这些开发包（ci.yml、release.yml 的 apt 一步），.deb 的依赖由 dpkg-shlibdeps 自动算。
+
+轮次：
+1. 机制通路（干净 1）：Mac 上去掉 `font-kit` 后测试失败（`knows no font`），加上后通过（1014 种字体）；WSL 上去掉 `wayland`、`x11` 后同样失败。Windows 通过（121 种）。
+2. 真实窗口（干净 2）：Mac 上用临时配置、临时数据目录启动修好的程序 12 秒，日志里 `font-kit` 警告 0 条，`gpui_platform_apple::text_system` 在加载字体（修之前用户自己的 0.44.0 日志每次启动都有那条警告）。
+3. 静态（干净 3）：Mac clippy `-D warnings` 0（第一版在 main.rs 里放的 macOS 专用编译检查已经换成这个测试，那一版 clippy 报 1 个错，没有发出去）；Windows clippy 0；fmt 0；notices `-Check` 通过。
+
+未验证：Linux 上带 `wayland`、`x11` 的正向测试（WSL 没有 fontconfig 的开发包，也没有免密码 sudo），交给 CI 的 ubuntu 任务。Mac 上看得见字要用户看一眼（从 pane 里截不到屏）。
+
 ## 2026-12-20 · keepane 的 pane 里命令结束：`OSC 633;P;UtCommandEnded`
 
 用户同意和 keepane 一起做（"做吧，和 keepane 一起把 UtCommandEnded 做了"）。
