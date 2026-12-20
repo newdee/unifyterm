@@ -17,7 +17,13 @@
 2. 原行为不变 + review（干净 2）：开着钩子，后台标签里跑 `Start-Sleep 11; 不存在的命令`，标签上出现小点（和 0.43.0 一样）。unifyterm 测试 393 过（新增 1 个：转来的结束不结束外层命令，外层 `keepane` 结束时历史只记一条、退出码 0）。fmt 0 差异，clippy 0。
 3. 边界（干净 3）：`2147483648`（超出 i32）和 20 位的时长都当作不知道，`i64::MAX` 收下，两边带空格的数字收下；序列放进 SESSION 后按 1、2、3、7、16 字节切开，标记和位置都一样（7 个）。marks 测试 23 种写法全过。
 
-连续三轮干净。未验证：真正的 keepane 发出的序列（keepane 那边还没做；做完在窗口里用真的 keepane 再验一次再发版）。
+连续三轮干净。
+
+真正的 keepane（1.19.0，GitHub Release 的 Windows zip，SHA256 对得上）：自己的 server（`-L` 自己的名字，`KEEPANE_CONFIG` 指向空的临时配置，会话、历史、日志都放临时目录），在临时配置、临时数据目录的窗口里：
+- 聚焦的 pane 里 `Start-Sleep 2; not-a-command`：边缘红（左边一条平均 R 76 / G 45，平时 23 / 23），提示 `✗ exit 1 · 2.2s`。`Start-Sleep 1`：边缘绿（G 37.5），提示 `✓ exit 0 · 1.0s`。ST 结尾的序列穿过 ConPTY 到了。
+- `split-window -d` 后往没聚焦的 pane 送 `Start-Sleep 3; not-a-command`：那个 pane 里报错出来了；它结束前后 3.6 秒里 6 张图，边缘和提示都没变（R 23 / G 23）。
+- 换到新标签，从那里给 keepane 聚焦的 pane 送 `Start-Sleep 11; not-a-command`：后台的 keepane 标签上出现红点。
+- 历史里只有一条：新标签自己的 `bg.ps1`。pane 里的命令一条没有；外层的 `kp.ps1`（keepane 客户端）收到 5 次结束也没有被结束掉。
 
 ## 2026-12-20 · 会动的主题与动效 `[effects]`（0.43.0）
 

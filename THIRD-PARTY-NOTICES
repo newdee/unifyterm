@@ -10480,19 +10480,19 @@ SOFTWARE.
 ====================================================================
 MIT License (MIT)
 Used by:
-  unifyterm-assist 0.43.0
-  unifyterm-config 0.43.0
-  unifyterm-history 0.43.0
-  unifyterm-mail 0.43.0
-  unifyterm-pdf 0.43.0
-  unifyterm-plugin 0.43.0
-  unifyterm-process 0.43.0
-  unifyterm-programs 0.43.0
-  unifyterm-rich 0.43.0
-  unifyterm-secrets 0.43.0
-  unifyterm 0.43.0
-  ut 0.43.0
-  unifyterm-video 0.43.0
+  unifyterm-assist 0.44.0
+  unifyterm-config 0.44.0
+  unifyterm-history 0.44.0
+  unifyterm-mail 0.44.0
+  unifyterm-pdf 0.44.0
+  unifyterm-plugin 0.44.0
+  unifyterm-process 0.44.0
+  unifyterm-programs 0.44.0
+  unifyterm-rich 0.44.0
+  unifyterm-secrets 0.44.0
+  unifyterm 0.44.0
+  ut 0.44.0
+  unifyterm-video 0.44.0
   accesskit 0.24.1  https://github.com/AccessKit/accesskit
   accesskit_consumer 0.38.0  https://github.com/AccessKit/accesskit
   accesskit_macos 0.26.3  https://github.com/AccessKit/accesskit
