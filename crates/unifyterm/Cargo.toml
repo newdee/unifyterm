@@ -29,11 +29,18 @@ assets = [
 [lints]
 workspace = true
 
+# Its own main: macOS makes GPUI's platform only on the main thread.
+[[test]]
+name = "text"
+harness = false
+
 [dependencies]
 # The window, text and input (Zed's UI framework).
 gpui = "0.3.0"
-# GPUI's window and input on each system (Windows, macOS, Linux).
-gpui_platform = "0.3.0"
+# GPUI's window and input on each system (Windows, macOS, Linux). Its parts for macOS and Linux
+# are off unless named: font-kit is macOS's text, wayland and x11 Linux's windows and text.
+# Without them GPUI draws no text at all there (tests/text.rs checks each system has it).
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 # The terminal's screen: escape sequences in, a grid of cells out.
 alacritty_terminal = "0.26"
 # The shell's pty: ConPTY on Windows, a Unix pty elsewhere.
@@ -93,7 +100,6 @@ raw-window-handle = "0.6"
 # The window's own view, to hide and show the system's three buttons with the row of tabs.
 raw-window-handle = "0.6"
 objc2 = "0.6"
-
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
