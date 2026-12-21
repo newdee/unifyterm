@@ -92,7 +92,7 @@ try {
         ics      = 'Calendars from ICS links, by day and by week'
         rss      = 'RSS and Atom feeds, articles read as text'
         feishu   = 'Feishu chats: a conversation read before shows at once'
-        install_end = 'Windows &middot; macOS &middot; Linux &middot; MIT License'
+        install_end = 'Windows &middot; macOS &middot; Linux &middot; MITNC-1.0'
     } } else { @{
         subtitle = 'One terminal for Windows, macOS and Linux'
         points   = '99+ Unix commands &middot; Searchable history &middot; Media previews &middot; Agent sidebar'
@@ -132,7 +132,7 @@ try {
             ics    = '日历插件读取 ICS 链接，按天或者按周显示日程。'
             rss    = 'RSS 插件订阅网站，文章以纯文本显示，没读过的排在前面。'
             feishu = '飞书插件把聊天带进终端。切回读过的会话，内容马上显示。'
-            end    = '支持 Windows、macOS 和 Linux，采用 MIT 协议开源。'
+            end    = '支持 Windows、macOS 和 Linux，采用 MITNC-1.0 许可证。'
         }
         en = @{
             engine = 'voicestudio'
@@ -144,7 +144,7 @@ try {
             ics    = 'The calendar plugin reads ICS links, and shows the events by day or by week.'
             rss    = 'The RSS plugin follows websites. Articles are shown as text, the unread ones first.'
             feishu = 'The Feishu plugin brings your chats into the terminal. A conversation you read before shows at once.'
-            end    = 'Available on Windows, macOS, and Linux, under the MIT License.'
+            end    = 'Available on Windows, macOS, and Linux, under the MITNC-1.0.'
         }
     } } else { [ordered]@{
         zh = @{

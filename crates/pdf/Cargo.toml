@@ -4,7 +4,7 @@ description = "A PDF's pages as pictures, drawn by hayro: for ut view and the wi
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish = false
 
 [lints]

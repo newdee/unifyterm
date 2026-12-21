@@ -18,7 +18,7 @@
       "ics": "日历插件读取 ICS 链接，支持按天或按周查看日程。不同日历使用不同颜色区分。",
       "rss": "RSS 插件用于订阅网站。未读文章排在前面，打开文章后以纯文本显示。",
       "feishu": "飞书插件将聊天和日历接入终端。发送回复前，会先请求确认。",
-      "end": "UnifyTerm 免费开源，采用 MIT 协议。项目网址显示在画面上，也可以在视频简介中找到。"
+      "end": "UnifyTerm 采用 MITNC-1.0 许可证。项目网址显示在画面上，也可以在视频简介中找到。"
     },
     "en": {
       "title": "UnifyTerm 0.37 is a terminal for Windows, macOS and Linux. It comes with fourteen plugins. Let's take a look at each one.",
@@ -37,7 +37,7 @@
       "ics": "The Calendar plugin reads ICS links and displays events by day or by week. Each calendar has its own color.",
       "rss": "The RSS plugin lets you subscribe to websites. Unread articles appear first, and articles open in plain text.",
       "feishu": "The Feishu plugin brings chats and calendar events into the terminal. It asks for confirmation before sending a reply.",
-      "end": "UnifyTerm is free and open source under the MIT License. You can find the project URL on screen and in the video description."
+      "end": "UnifyTerm is available under MITNC-1.0. You can find the project URL on screen and in the video description."
     }
   },
   "captions": {
@@ -59,7 +59,7 @@
       "ics": "Calendars: events from ICS links",
       "rss": "RSS and Atom: subscriptions and unread articles",
       "feishu": "Feishu: chats and calendar events",
-      "install_end": "Windows &middot; macOS &middot; Linux &middot; MIT License"
+      "install_end": "Windows &middot; macOS &middot; Linux &middot; MITNC-1.0"
     },
     "zh": {
       "subtitle": "一个终端，十四个插件",
@@ -79,7 +79,7 @@
       "ics": "日历：从 ICS 链接读取日程",
       "rss": "RSS 和 Atom：订阅和未读文章",
       "feishu": "飞书：聊天和日历",
-      "install_end": "Windows &middot; macOS &middot; Linux &middot; MIT 协议"
+      "install_end": "Windows &middot; macOS &middot; Linux &middot; MITNC-1.0 许可证"
     }
   }
 }

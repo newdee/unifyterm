@@ -525,4 +525,4 @@ The history is one SQLite file, `history.db`; a copy works on every system. `upd
 
 ## License
 
-MIT (`LICENSE`). The licenses of everything built in are in `THIRD-PARTY-NOTICES`.
+[MITNC-1.0](LICENSE). The licenses of everything built in are in `THIRD-PARTY-NOTICES`.

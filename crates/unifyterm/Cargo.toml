@@ -4,7 +4,7 @@ description = "One terminal for Windows, macOS and Linux."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 # `cargo deb -p unifyterm --no-build` after `cargo build --release`: the .deb with both programs.
 [package.metadata.deb]

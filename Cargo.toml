@@ -6,7 +6,7 @@ members = ["crates/assist", "crates/config", "crates/history", "crates/mail", "c
 version = "0.44.1"
 edition = "2024"
 rust-version = "1.100"
-license = "MIT"
+license-file = "LICENSE"
 
 # Lints for every crate: BeautifulRust's set (https://github.com/morganlinton/BeautifulRust,
 # lints/lints.toml), without the ones it marks as for libraries only (missing_docs, the
